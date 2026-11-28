@@ -6,10 +6,6 @@ funnier, then ours, because that is fairer.
 The rule for an entry: it has to be a *checkable* claim, it has to be wrong, and
 the receipt has to be a command in this repository rather than an opinion.
 
-For the arguments that are not checkable claims at all -- the "diffusion is
-basically better than human artists" genre, which arrives with no unit and leaves
-with no receipt -- see [HUMAN.md](HUMAN.md).
-
 ---
 
 ## 1. "The 'hey Claude vibeslop me a CUDA Anubis solver' route is fundamentally dead"

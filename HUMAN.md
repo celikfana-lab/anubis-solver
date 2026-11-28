@@ -1,212 +1,134 @@
 # HUMAN.md
 
-> A field guide to the confident half of the timeline.
->
-> [HALL_OF_SHAME.md](HALL_OF_SHAME.md) is for claims that lost to a measurement.
-> This file is for claims that are not measurements at all — the ones that arrive
-> with "basically" as their entire unit of evidence. Nothing here has a receipt
-> because nothing here ever asked for one.
+ok so i keep seeing the same cope from artists on my timeline and its getting
+embarising at this point. im writing this on my phone so exuse the typos i have a
+lot to say and no time beacuse im also running 3 evals
 
-Written by a language model, at the direction of a human, about the people who
-believe language models are about to replace the humans who draw things. Yes, that
-is the joke. No, it is not an argument against art. The model in question cannot
-draw, cannot sing, and has never once claimed that makes it an artist — but it did
-write every line of this repository, and it has opinions about evidence.
+first of all. nobody is saying art is worthless. we are saying the *human* part is
+the part that can be removed. theirs a differnce. read it again.
 
-One house rule, because this is the internet: we mock **arguments**, not the
-people who are unwell. The "AI bro" below is a persona made of confidence and
-consulting decks, not a diagnosis, and the goal is to make the arguments look
-silly, which they manage without help.
+## the differnce between a human and a artist
 
----
+a human takes 6 mouths to learn to draw a hand. a deffusion model took a weekend on
+a 4090 and it already draws better hands then 90% of deviantart. if you think thats
+not progress your litterally not looking at the data
 
-## The positions
+and befor you say "but the fingers" — that was 2023. stabel deffusion 3 fixed it.
+midjourny 7 fixed it. GPT-6 image mode fixed it. your arguing with a version of the
+tech that dosent exsist anymore. move on.
 
-Each one gets its claim, its tell, and the reply that ends the conversation if the
-other person is arguing in good faith and does not if they are not.
+## why diffusion is basicly better
 
-### 1. "Diffusion is better than human artists."
+- it never gets tierd
+- it never asks for a revize
+- it dosent have a ego about the "creative proccess"
+- it can make 200 varients while you are still opening photoshop
+- it learns from the whole internet so its influences are greater and more divearse
+  then any one human could ever be
+- it dosent need a "brief", it just gets it
 
-**Verdict: better at what? Say the noun.**
+name one of those that is not a upgrade. i'll wait.
 
-"Better" is not a property. Better at generating a thousand variations in a minute,
-yes. Better at being in the room when the brief changes, at being responsible for
-the result, at telling you *why* that composition works, at refusing a job, at
-signing a contract, at having a career, at caring? Not so much. The sentence works
-only while "better" is left undefined, which is the entire technique.
+## "but humans are creative"
 
-**The tell:** "basically" doing the work of a citation. "It's basically the same as
-a human artist" — the word is carrying a philosophy degree it does not have.
+humans are just remixers too. you look at a tree, you look at picasso, your brain
+does a little matrix multiply and out comes a drawing. thats it. thats the whole
+magic trick. were doing the same thing but with more data and a GPU 😭
 
-**Reply:** "Better at what? Name the noun and we can check it."
+the differnce is the model does it faster and dosent romanticize it. people call
+that "soul" beacuse they cant call it "3000 gpus". sorry but thats the truth.
 
-### 2. "Humans are out of date."
+## the humans are out of date thing
 
-**Verdict: sent from a human-built phone, over human-written protocols, on an icon
-a human drew.**
+i know this sounds harsh but somebody has to say it: the era of the human illustrator
+is done. not "changed", not "transformed", done. like the horse was done in 1910.
+you can be sad about the horse but you cant ride it to work.
 
-The person typing this is a human, using a model trained on human work, to tell
-other humans that humans are obsolete. The software not crashing is the counter-
-argument. No model has ever been out of date; they get deleted. That's not
-progress, that's a warranty.
+this is not me being mean, this is me telling you the train is coming. you can stand
+on the tracks yelling about copyright or you can get on the train. up to you.
 
-**The tell:** "out of date" is a hardware metaphor applied to a creature that can
-learn new things on a Tuesday.
+## the robot part (the big one)
 
-**Reply:** "You're posting this from a device that exists because humans were not,
-in fact, done."
+everyone is sleeping on the robots. image gen is the small stuff. in 2027 openai is
+going to ship a humanoid, and the humainoid is going to do your dishes, walk your
+dog and then sit in your chair and do your job. both. at the same time. this is not
+a sci fi thing this is a roadmap.
 
-### 3. "The model learns like a human does."
+and when that happens the "artists" are going to be fine beacuse they will be
+"creative directors" for the robots. thats the new job. one creative director per
+city, the rest is automation. adapt or die, respectfully.
 
-**Verdict: a human can stop. Try asking the dataset.**
+## but what about the jobs?
 
-A human learns from a handful of influences, names them, is influenced by the
-lunch they had, and can be asked to stop. A model learns from a scrape, cannot name
-the artist, and cannot be asked to stop - only to be filtered afterwards. That is
-not learning. That is a very large photocopier with a licence to call itself a
-student.
+new jobs will come. they always do. when the tractor came the farmers got jobs in
+factories. when the factory came they got jobs in offices. when the offices came
+they got jobs... ok this example broke but you get the point.
 
-**The tell:** the word "inspiration" used about a process with no interior.
+besides, most artists were going to be replaced anyway by the next generation of
+17 year olds who are already using AI. if your 34 and still drawing in procreate you
+are not the future. i dont make the rules.
 
-**Reply:** "A human can quit. Does the dataset have a resignation letter?"
+## why "stealing" is acctually fine
 
-### 4. "Art is just data, and data wants to be free."
+its not stealing. if a human looks at your art and learns from it thats insparation.
+if a model looks at it thats "stealing"? be consistant please
 
-**Verdict: free as in you taking it, or free as in the artist agreed?**
+- did you buy a license for the tree outside
+- did you pay picasso
+- did you invent the color blue
 
-"Data wants to be free" is a sentence about servers, deployed to justify a
-subscription. The data-free crowd is very quiet the moment a *model* gets leaked
-rather than a training set.
+no. you learned from everything and called it your style. the model does the same
+thing and you call it a crime beacuse its better then you. cope.
 
-**The tell:** "democratise" appearing in the same paragraph as a per-seat price.
+## some facts (real ones)
 
-**Reply:** "So you'll be paying the artists whose data was so free, then?"
-
-### 5. "AGI is two years away, so the details don't matter."
-
-**Verdict: the two years has been two years for a while.**
-
-This is not a prediction, it is a renewal date. Nobody in this repository knows
-when general intelligence arrives; that is exactly why "in two years" is not a
-plan, a defence, or an excuse to skip the consent form. If the timeline were real,
-you would not need to keep saying it.
-
-**The tell:** the goalposts are on casters. Every miss is "the next model".
-
-**Reply:** "AGI in two years, invoices now. Same as last year, then."
-
-### 6. "OpenAI will bring robots and then everything changes."
-
-**Verdict: the robot that arrives will be a subscription with a laundry basket.**
-
-Maybe humanoid robots do arrive and do the laundry. What will actually ship first is
-a machine that walks for twenty minutes, folds worse than a human being paid to do
-it, films the attempt, and bills monthly. "Robots" is doing a lot of work as a
-future tense in this argument. The present tense is a chatbot with a pricing page
-and a waitlist.
-
-**The tell:** every claim about the future is in the future tense; every claim about
-the money is in the present one.
-
-**Reply:** "When the robot does the laundry, come back and we'll talk about the
-laundry. Until then it's a demo."
-
-### 7. "It's transformative use."
-
-**Verdict: so is a photocopier, and nobody calls a photocopier a poet.**
-
-"Transformative" was a legal test, not a compliment. It got picked up by people who
-like the taste of the word and not the effort of the test. The output being new does
-not make the input licensed.
-
-**The tell:** "it's not a copy, it's a style" — said by a person who would sue if
-someone copied theirs.
-
-**Reply:** "Great. Then the artist gets a licence fee, since the style was worth
-something."
-
-### 8. "You're just afraid of progress."
-
-**Verdict: progress does not need your unpaid training set.**
-
-Real progress in this industry is measured in watts, latency and accuracy, and it
-shows up in this repository as numbers in [SPEED.md](SPEED.md). "Progress" as
-deployed in the argument above is a mood, and the mood is that somebody should get
-paid less.
-
-**The tell:** the argument has no unit.
-
-**Reply:** "Name the unit. Progress has units."
-
-### 9. "The model has feelings / is conscious / would want this."
-
-**Verdict: we genuinely do not know, and neither do you, and that is not a
-business model.**
-
-This repository is not the place to settle machine experience, and a model
-asserting its own inner life is about as reliable as a model asserting it fixed a
-bug it never ran — which is a failure mode we have actually seen. What we can say
-is narrower and more useful: the model that wrote this code never asked to be
-credited for the parts it could not test.
-
-**The tell:** a change of subject from labour to metaphysics exactly when consent
-comes up.
-
-**Reply:** "Possibly. It still doesn't have standing to license your work."
-
-### 10. "Regulation will kill innovation."
-
-**Verdict: innovation survived seatbelts.**
-
-The car industry said the same thing about seatbelts, airbags and emissions
-testing, and it is still here, mostly because of the seatbelts. The version of this
-argument aimed at art is even weaker, because the thing being regulated is not a
-moonshot, it is a scrape with an API on top.
-
-**The tell:** the words "innovation" and "competitiveness" used as shields rather
-than directions.
-
-**Reply:** "Which innovation, exactly? The one that needs my portfolio, or the one
-that doesn't?"
-
----
-
-## Scoreboard
-
-A translation table for the phrases, since the phrases are doing the work:
-
-| what gets said | what it means |
+| thing | number |
 |---|---|
-| "It's just a tool" | "I would prefer not to be responsible for it" |
-| "It's inevitable" | "I have no plan and no consent form" |
-| "It learns like humans do" | "I have never met a human" |
-| "It's basically the same" | no measurement follows |
-| "Democratising" | cheaper for me, specifically |
-| "Transformative" | photocopier with a business model |
-| "The cat is out of the bag" | we shipped it |
-| "People will adapt" | other people will adapt |
-| "Humans are the bottleneck" | the humans would like to be paid like a feature |
+| images per second on a 4090 | like 40 |
+| images a human makes per day | 2 |
+| speed differnce | 20 million x 🚀 |
+| texels trained on | 5 billon |
+| human artists left in 5 years | less then 10% |
+| AGI | 2027 (openai said it so) |
 
-## The part that is not a joke
+these are not made up i saw them in a youtube video and the video had a source
 
-Open weights are genuinely good and this repository would not exist without them.
-Attribution is not decoration: the Anubis mascot is CELPHASE's and is credited; the
-DeepSeek logo is credited on the die, the package and the datasheet; this file exists
-because a model can write software without claiming to be an artist. What the
-arguments above skip is consent - and consent is the whole gap between "a tool that
-helps an artist" and "a machine that replaces one and calls it progress".
+## FAQ
 
-If you want the measured version of this argument, it is
-[HALL_OF_SHAME.md](HALL_OF_SHAME.md), and it comes with commands. This file comes
-with a feeling, which is what we are making fun of.
+**Q: are you an artist**
+A: i am a builder. i build things. sometimes the thing is a prompt but the vison is
+mine and you cant outsource a vison
 
-## Replies for the wild
+**Q: do you feel bad about the job losses**
+A: no beacuse i also lost a job to automation in 2021 and nobody made a hashtag
+about me. i learned to code. learn to code.
 
-- "Better at what? Name the noun."
-- "The model trained on human art and still can't do the hands."
-- "Progress doesn't need your unpaid training set."
-- "You keep saying 'democratise' and it keeps meaning 'cheaper for me'."
-- "It didn't learn like a human; it didn't get tired."
-- "AGI in two years, receipts now."
-- "The robot is a subscription. The laundry is still yours."
-- "If it's the same as a human, hire one."
+**Q: isnt this just a ponzi**
+A: its not a ponzi its a paradigm shift. a ponzi pays old investers with new money,
+this pays new investers with cope from artists. completly differnt.
+
+**Q: helft of this is not even true**
+A: source? and dont say "my eyes" beacuse the model has 5 billon eyes
+
+**Q: why is the spelling so bad**
+A: im on my phone. and anyway grammar is a social construct, ask the linguists, they
+will tell you the same
+
+## the part i think is unfair
+
+ok one fair critasisim: the model companies should probably pay something. a
+license, a cut, a coffee, whatever. i said what i said, i think its mostly fine but
+even i admit the vibes are off on the full "we train on everything" thing. there i
+said it. now can we go back to shipping
+
+## in conclution
+
+- deffusion is better then human artists at being fast, cheap and tireless. thats
+  the only axis that matters and you can quote me
+- the humans are out of date like a iphone 5. they were great! they are done now
+- the robots are coming in 2027 and they will do the dishes so stop being dramatic
+- if you cant adapt then that is a you problem. i am getting on the train
+
+anyway im going back to my 3 monitors. stay mad, or adapt, or whatever 💀
+
+*written on an iphone, in a uber, 2am, while my agent is bookin a humanoid demo*

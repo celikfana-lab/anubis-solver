@@ -97,6 +97,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `include/anubis-solver.h` | public C/C++ header — keep in sync with exports |
 | `anubis_solver.py` | Python library, requests client, CLI |
 | `docs/` | user and developer documentation |
+| `HUMAN.md` | the discourse file: the "diffusion is better than artists" arguments, their tells, and the replies that end them |
 | `results/` | committed benchmark JSON |
 | `wasm/` | WebAssembly kernels (HashX interpreter and a runtime compiler, SHA-256 4-wide, Argon2id fill) + benchmarks + the module tests |
 | `web/` | the static documentation site: beginner guide, algorithms, comparison, benchmarks. `cd web && make check` |

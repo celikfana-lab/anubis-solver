@@ -355,6 +355,15 @@ solver' route ... on its way to being fundamentally dead": this repository is th
 solver, it was written entirely by an AI, and `results/argon2id-cuda-t4.json` has it
 running Argon2id at **20.7x** a CPU core on a T4.
 
+## [HUMAN.md](HUMAN.md)
+
+The same energy pointed at the other direction: a field guide to the arguments that
+"diffusion is better than human artists", "humans are out of date" and "OpenAI will
+bring robots". Each one gets its tell and a reply, plus a scoreboard of translations
+("Democratising" = cheaper for me, specifically). It is not a measurement file; it
+says so in the first paragraph, which is one more sentence than the arguments it
+covers manage.
+
 ## Documentation site
 
 **[celikfana-lab.github.io/anubis-solver](https://celikfana-lab.github.io/anubis-solver/)**

@@ -214,6 +214,25 @@ int main(void) {
 }
 ```
 
+## Provider detection
+
+Before choosing a protocol, ask the body which gate it is:
+
+```c
+#define ANUBIS_PROVIDER_UNKNOWN   0
+#define ANUBIS_PROVIDER_ANUBIS    0x01
+#define ANUBIS_PROVIDER_CROWDSEC  0x02
+
+int mask = anubis_detect_provider(body, body_len);
+if (mask & ANUBIS_PROVIDER_ANUBIS)   { /* parse the anubis_challenge JSON */ }
+if (mask & ANUBIS_PROVIDER_CROWDSEC) { /* parse _powD/_powP/_powM + module */ }
+printf("%s\n", anubis_provider_name(mask));   /* anubis, crowdsec, ... */
+```
+
+`anubis_provider_name()` returns `unknown`, `anubis`, `crowdsec` or
+`anubis+crowdsec`. An ordinary page and a vendor block page (no challenge) are
+`unknown`; the detection is marker-based, not a proof that the page will parse.
+
 ## CrowdSec AppSec challenge
 
 Five entry points cover `pkg/appsec/challenge`; see

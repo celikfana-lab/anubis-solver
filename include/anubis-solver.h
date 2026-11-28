@@ -402,6 +402,20 @@ ANUBIS_API int anubis_tpu_solve(const uint8_t *challenge, uint32_t challenge_len
                                 char *out_hex, double *out_ms);
 
 /* ------------------------------------------------------------------ *
+ * Provider detection
+ *
+ * One call, before choosing a protocol: which gate is this page from?
+ * The result is a bitmask (both vendors can be present in a lab page);
+ * anubis_provider_name() renders it for a log or a UI.
+ * ------------------------------------------------------------------ */
+#define ANUBIS_PROVIDER_UNKNOWN  0
+#define ANUBIS_PROVIDER_ANUBIS  0x01
+#define ANUBIS_PROVIDER_CROWDSEC 0x02
+
+ANUBIS_API int anubis_detect_provider(const char *body, size_t len);
+ANUBIS_API const char *anubis_provider_name(int mask);
+
+/* ------------------------------------------------------------------ *
  * CrowdSec AppSec challenge mode
  *
  * The PoW family is sha256(salt || base36(nonce)) with `difficulty`

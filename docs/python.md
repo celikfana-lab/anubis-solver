@@ -116,6 +116,17 @@ with a.AnubisClient("http://127.0.0.1:8923", solver=solver) as client:
 `get(path="/", **kwargs)`, `pass_challenge(page_url="/")`, `close()`, and the
 context-manager protocol.
 
+## Detecting the gate
+
+```python
+solver = AnubisSolver()
+solver.detect_provider(html)        # "anubis", "crowdsec", "anubis+crowdsec", "unknown"
+solver.detect_provider_mask(html)   # the same as ANUBIS_PROVIDER_* bits
+```
+
+The bitmask is the C `anubis_detect_provider()` result: a lab page carrying both
+vendors reports both rather than picking one.
+
 ## CrowdSec AppSec challenges
 
 ```python

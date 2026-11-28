@@ -145,12 +145,26 @@ def main() -> int:
     check("module captured", "CSEC_CHALLENGE_HOOK" in challenge.module_js)
     check("ordinary page is not a challenge", parse_crowdsec_challenge("<h1>hi</h1>") is None)
 
+    print("provider detection")
+    anubis_html = (
+        '<script id="anubis_challenge" type="application/json">'
+        '{"challenge": {"id": "x", "randomData": "00"}, "rules": {}}</script>'
+    )
+    check("detect anubis", solver.detect_provider(anubis_html) == "anubis")
+    check("detect crowdsec", solver.detect_provider(html) == "crowdsec")
+    check("detect neither", solver.detect_provider("<h1>hello</h1>") == "unknown")
+    check("detect both", solver.detect_provider(anubis_html + html) == "anubis+crowdsec")
+    check("mask anubis", solver.detect_provider_mask(anubis_html) == 0x01)
+    check("mask crowdsec", solver.detect_provider_mask(html) == 0x02)
+
     url = os.environ.get("CROWDSEC_URL")
     if not url:
         print("e2e: skipped (set CROWDSEC_URL to run it)")
     else:
         print(f"e2e against {url}")
         with CrowdSecClient(url, solver=solver) as client:
+            probe = client.session.get(url.rstrip("/") + "/", timeout=10)
+            check("e2e detects crowdsec", solver.detect_provider(probe.text) == "crowdsec")
             page = client.get("/")
             check("challenge solved", page.status_code == 200 and "_powD=" not in page.text,
                   page.text[:80])

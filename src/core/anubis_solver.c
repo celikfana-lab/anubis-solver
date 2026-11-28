@@ -4494,6 +4494,81 @@ int anubis_crowdsec_verify(const char *salt, const char *nonce, int difficulty) 
     return bits_ok(digest, difficulty) ? ANUBIS_OK : ANUBIS_ERR_UNSOLVED;
 }
 
+/* ------------------------------------------------------------------ */
+/* Provider detection: Anubis or CrowdSec?                            */
+/*                                                                    */
+/* The page is the only thing a caller has before it decides which    */
+/* protocol to speak. These markers are stable across the supported   */
+/* versions: Anubis embeds its JSON challenge or the /.within.website  */
+/* assets, CrowdSec injects the _powD/_powP/_powM script and the       */
+/* challenge block. A page matching both is reported as both; a        */
+/* vendor block page (no challenge) reports unknown.                   */
+/* ------------------------------------------------------------------ */
+
+static int body_has(const char *body, size_t len, const char *needle) {
+    size_t m = strlen(needle);
+    size_t i;
+
+    if (m == 0 || m > len) {
+        return 0;
+    }
+    for (i = 0; i + m <= len; i++) {
+        if (memcmp(body + i, needle, m) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+ANUBIS_EXPORT
+int anubis_detect_provider(const char *body, size_t len) {
+    int mask = ANUBIS_PROVIDER_UNKNOWN;
+
+    if (!body) {
+        return mask;
+    }
+    if (len == 0) {
+        len = strlen(body);
+    }
+
+    /* Anubis: v1.17+ JSON challenge, the legacy assets, or the version tag. */
+    if (body_has(body, len, "anubis_challenge") ||
+        body_has(body, len, "/.within.website/x/cmd/anubis/") ||
+        body_has(body, len, "anubis_version") ||
+        (body_has(body, len, "\"randomData\"") &&
+         body_has(body, len, "\"rules\""))) {
+        mask |= ANUBIS_PROVIDER_ANUBIS;
+    }
+
+    /* CrowdSec: the plain global script is the strongest marker; the block's
+     * own status helper is the fallback for a page that only carries the
+     * engine (custom template without the script). */
+    if (body_has(body, len, "_powD=") &&
+        (body_has(body, len, "_powP=") ||
+         body_has(body, len, "__CSEC_CHALLENGE_HOOK_v1__"))) {
+        mask |= ANUBIS_PROVIDER_CROWDSEC;
+    } else if (body_has(body, len, "crowdsecSetChallengeStatus") &&
+               body_has(body, len, "crowdsec-internal/challenge")) {
+        mask |= ANUBIS_PROVIDER_CROWDSEC;
+    }
+
+    return mask;
+}
+
+ANUBIS_EXPORT
+const char *anubis_provider_name(int mask) {
+    switch (mask & (ANUBIS_PROVIDER_ANUBIS | ANUBIS_PROVIDER_CROWDSEC)) {
+    case ANUBIS_PROVIDER_ANUBIS:
+        return "anubis";
+    case ANUBIS_PROVIDER_CROWDSEC:
+        return "crowdsec";
+    case (ANUBIS_PROVIDER_ANUBIS | ANUBIS_PROVIDER_CROWDSEC):
+        return "anubis+crowdsec";
+    default:
+        return "unknown";
+    }
+}
+
 /* CrowdSec submission body: derive s and emit f and sig. */
 ANUBIS_EXPORT
 int anubis_crowdsec_submit(const char *key_hex, const char *r, const char *ts,

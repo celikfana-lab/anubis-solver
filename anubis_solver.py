@@ -99,6 +99,11 @@ ANUBIS_ERR_UNSUPPORTED = 4
 ANUBIS_ERR_TIMEOUT = 5
 
 # Backend bits, mirroring ANUBIS_BACKEND_* in include/anubis-solver.h.
+# Provider bits, mirroring ANUBIS_PROVIDER_* in include/anubis-solver.h.
+ANUBIS_PROVIDER_UNKNOWN = 0
+ANUBIS_PROVIDER_ANUBIS = 0x01
+ANUBIS_PROVIDER_CROWDSEC = 0x02
+
 BACKEND_BITS = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20)
 BACKEND_ORDER = ("cpu", "cuda", "levelzero", "vulkan", "opencl", "tpu")
 
@@ -406,7 +411,7 @@ class _Native:
                 ctypes.c_double, ctypes.c_double,
             ]
 
-        # CrowdSec AppSec challenge (2.51). Optional: an older .so lacks it.
+        # CrowdSec AppSec challenge. Optional: an older .so lacks it.
         self._has_crowdsec = hasattr(lib, "anubis_crowdsec_pow")
         if self._has_crowdsec:
             lib.anubis_crowdsec_js_available.restype = ctypes.c_int
@@ -433,6 +438,27 @@ class _Native:
                 ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
                 ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
             ]
+
+        # Provider detection (2.60). Optional: older .so lacks it.
+        self._has_detect = hasattr(lib, "anubis_detect_provider")
+        if self._has_detect:
+            lib.anubis_detect_provider.restype = ctypes.c_int
+            lib.anubis_detect_provider.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+            lib.anubis_provider_name.restype = ctypes.c_char_p
+            lib.anubis_provider_name.argtypes = [ctypes.c_int]
+
+    # -- provider detection ----------------------------------------------
+    def detect_provider_mask(self, body: str | bytes) -> int:
+        if not self._has_detect:
+            return 0
+        data = body.encode() if isinstance(body, str) else body
+        return int(self.lib.anubis_detect_provider(data, len(data)))
+
+    def provider_name(self, mask: int) -> str:
+        if not self._has_detect:
+            return "unknown"
+        name = self.lib.anubis_provider_name(int(mask))
+        return name.decode() if name else "unknown"
 
     # -- CrowdSec AppSec challenge ---------------------------------------
     def crowdsec_js_available(self) -> bool:
@@ -1158,6 +1184,15 @@ class AnubisSolver:
         # default (on), so the environment variable is not silently overridden.
         if verify_tpu is not None:
             self._native.set_tpu_verify(verify_tpu)
+
+    # -- provider detection ----------------------------------------------
+    def detect_provider_mask(self, body: str | bytes) -> int:
+        """Bitmask: ANUBIS_PROVIDER_ANUBIS and/or ANUBIS_PROVIDER_CROWDSEC."""
+        return self._native.detect_provider_mask(body)
+
+    def detect_provider(self, body: str | bytes) -> str:
+        """'anubis', 'crowdsec', 'anubis+crowdsec' or 'unknown'."""
+        return self._native.provider_name(self._native.detect_provider_mask(body))
 
     # -- CrowdSec AppSec challenge ---------------------------------------
     @property

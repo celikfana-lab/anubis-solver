@@ -411,9 +411,25 @@ ANUBIS_API int anubis_tpu_solve(const uint8_t *challenge, uint32_t challenge_len
 #define ANUBIS_PROVIDER_UNKNOWN  0
 #define ANUBIS_PROVIDER_ANUBIS  0x01
 #define ANUBIS_PROVIDER_CROWDSEC 0x02
+#define ANUBIS_PROVIDER_GOAWAY  0x04
 
 ANUBIS_API int anubis_detect_provider(const char *body, size_t len);
 ANUBIS_API const char *anubis_provider_name(int mask);
+
+/* ------------------------------------------------------------------ *
+ * go-away js-pow-sha256
+ *
+ * The server's /make-challenge returns {"challenge": <hex>, "target":
+ * <hex>, "difficulty": d}. The token is <challenge>||<8-byte nonce> as
+ * hex, accepted when sha256(token_bytes) has d leading zero bits.
+ * goaway_pow writes that token; goaway_verify re-checks one.
+ * ------------------------------------------------------------------ */
+ANUBIS_API int anubis_goaway_pow(const char *challenge_hex, int difficulty,
+                                 int threads, double budget_ms,
+                                 char *out_token, size_t token_cap,
+                                 double *out_ms);
+ANUBIS_API int anubis_goaway_verify(const char *challenge_hex,
+                                    const char *token_hex, int difficulty);
 
 /* ------------------------------------------------------------------ *
  * CrowdSec AppSec challenge mode

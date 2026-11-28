@@ -50,10 +50,11 @@ import subprocess
 import sys
 import time
 import warnings
+from html import unescape
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -85,6 +86,14 @@ __all__ = [
     "SolverError",
     "UnsupportedAlgorithm",
     "parse_challenge",
+    "CrowdSecChallenge",
+    "CrowdSecSolution",
+    "CrowdSecClient",
+    "parse_crowdsec_challenge",
+    "crowdsec_fingerprint",
+    "GoAwayChallenge",
+    "GoAwaySolution",
+    "GoAwayClient",
 ]
 
 # ---------------------------------------------------------------------------
@@ -103,6 +112,7 @@ ANUBIS_ERR_TIMEOUT = 5
 ANUBIS_PROVIDER_UNKNOWN = 0
 ANUBIS_PROVIDER_ANUBIS = 0x01
 ANUBIS_PROVIDER_CROWDSEC = 0x02
+ANUBIS_PROVIDER_GOAWAY = 0x04
 
 BACKEND_BITS = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20)
 BACKEND_ORDER = ("cpu", "cuda", "levelzero", "vulkan", "opencl", "tpu")
@@ -447,6 +457,20 @@ class _Native:
             lib.anubis_provider_name.restype = ctypes.c_char_p
             lib.anubis_provider_name.argtypes = [ctypes.c_int]
 
+        # go-away js-pow-sha256. Optional: an older .so lacks it.
+        self._has_goaway = hasattr(lib, "anubis_goaway_pow")
+        if self._has_goaway:
+            lib.anubis_goaway_pow.restype = ctypes.c_int
+            lib.anubis_goaway_pow.argtypes = [
+                ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_double,
+                ctypes.c_char_p, ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.anubis_goaway_verify.restype = ctypes.c_int
+            lib.anubis_goaway_verify.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int,
+            ]
+
     # -- provider detection ----------------------------------------------
     def detect_provider_mask(self, body: str | bytes) -> int:
         if not self._has_detect:
@@ -459,6 +483,31 @@ class _Native:
             return "unknown"
         name = self.lib.anubis_provider_name(int(mask))
         return name.decode() if name else "unknown"
+
+    def goaway_pow(self, challenge_hex: str, difficulty: int, threads: int = 0,
+                   budget_ms: float = 0.0) -> tuple[str, float]:
+        if not self._has_goaway:
+            raise SolverError("this libanubis_solver.so has no go-away support")
+        challenge_len = len(challenge_hex)
+        token = ctypes.create_string_buffer(challenge_len + 32)
+        elapsed = ctypes.c_double(0.0)
+        rc = self.lib.anubis_goaway_pow(
+            challenge_hex.encode(), int(difficulty), int(threads),
+            float(budget_ms), token, len(token), ctypes.byref(elapsed),
+        )
+        if rc != ANUBIS_OK:
+            raise SolverError(f"go-away pow failed: {_RC_TEXT.get(rc, rc)}")
+        return token.value.decode(), float(elapsed.value)
+
+    def goaway_verify(self, challenge_hex: str, token_hex: str, difficulty: int) -> bool:
+        if not self._has_goaway:
+            raise SolverError("this libanubis_solver.so has no go-away support")
+        rc = self.lib.anubis_goaway_verify(
+            challenge_hex.encode(), token_hex.encode(), int(difficulty)
+        )
+        if rc not in (ANUBIS_OK, ANUBIS_ERR_UNSOLVED):
+            raise SolverError(f"go-away verify failed: {_RC_TEXT.get(rc, rc)}")
+        return rc == ANUBIS_OK
 
     # -- CrowdSec AppSec challenge ---------------------------------------
     def crowdsec_js_available(self) -> bool:
@@ -1191,8 +1240,23 @@ class AnubisSolver:
         return self._native.detect_provider_mask(body)
 
     def detect_provider(self, body: str | bytes) -> str:
-        """'anubis', 'crowdsec', 'anubis+crowdsec' or 'unknown'."""
+        """'anubis', 'crowdsec', 'goaway', a combination, or 'unknown'."""
         return self._native.provider_name(self._native.detect_provider_mask(body))
+
+    # -- go-away js-pow-sha256 -------------------------------------------
+    def goaway_pow(self, challenge_hex: str, difficulty: int,
+                   threads: int | None = None,
+                   budget_ms: float | None = None) -> tuple[str, float]:
+        """Return the go-away verify token (<challenge>||<8-byte nonce> hex)."""
+        return self._native.goaway_pow(
+            challenge_hex,
+            int(difficulty),
+            self.threads if threads is None else int(threads),
+            self.budget_ms if budget_ms is None else float(budget_ms),
+        )
+
+    def goaway_verify(self, challenge_hex: str, token_hex: str, difficulty: int) -> bool:
+        return self._native.goaway_verify(challenge_hex, token_hex, difficulty)
 
     # -- CrowdSec AppSec challenge ---------------------------------------
     @property
@@ -1864,6 +1928,176 @@ class CrowdSecClient:
                     "were found"
                 )
             self._solve_and_submit(challenge)
+            resp = self.session.get(url, **kwargs)
+
+        return resp
+
+
+# ---------------------------------------------------------------------------
+# go-away js-pow-sha256
+# ---------------------------------------------------------------------------
+
+GOAWAY_MAKE_SUFFIX = "/make-challenge"
+GOAWAY_VERIFY_SUFFIX = "/verify-challenge"
+
+_GOAWAY_SCRIPT_RE = re.compile(
+    r'<script[^>]*\bsrc="([^"]*script\.mjs[^"]*)"', re.I
+)
+_GOAWAY_PATH_RE = re.compile(r'\bPath:\s*"([^"]+)"')
+_GOAWAY_NAME_RE = re.compile(r'__goaway_challenge:\s*"([^"]+)"')
+_GOAWAY_ID_RE = re.compile(r'__goaway_id:\s*"([0-9a-fA-F]+)"')
+
+
+@dataclass
+class GoAwayChallenge:
+    """The fields a go-away challenge page hands to its loader."""
+
+    path: str          # e.g. /.goaway/challenge/js-pow-sha256
+    name: str          # e.g. js-pow-sha256
+    request_id: str    # __goaway_id, 16 bytes as hex
+    script_url: str
+    page_url: str
+
+
+@dataclass
+class GoAwaySolution:
+    challenge: GoAwayChallenge
+    token: str
+    difficulty: int
+    elapsed_ms: float
+    payload: dict[str, str]
+
+
+class GoAwayClient:
+    """A requests-compatible session that solves go-away's js-pow-sha256.
+
+    go-away binds the challenge key to the client's /24 or /64 plus a fixed
+    header set (User-Agent, Accept-Language, Accept-Encoding, Sec-Ch-Ua,
+    Sec-Ch-Ua-Platform), so every step must go through the same session and
+    headers. That is all the client layer has to preserve.
+    """
+
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8930",
+        *,
+        solver: AnubisSolver | None = None,
+        session: requests.Session | None = None,
+        user_agent: str = "anubis-goaway-client/1.0 (+python-ctypes)",
+        timeout: float = 30.0,
+        max_attempts: int = 4,
+        lib_path: str | os.PathLike | None = None,
+        threads: int | None = None,
+        verify_gpu: bool = True,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.session = session if session is not None else requests.Session()
+        self.session.headers.setdefault("User-Agent", user_agent)
+        self.timeout = timeout
+        self.max_attempts = max_attempts
+        self.threads = threads
+        self.solver = solver or AnubisSolver(
+            lib_path=lib_path, threads=threads, verify_gpu=verify_gpu
+        )
+        self.solutions: list[GoAwaySolution] = []
+
+    def close(self) -> None:
+        close = getattr(self.session, "close", None)
+        if callable(close):
+            close()
+
+    def __enter__(self) -> GoAwayClient:
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        self.close()
+        return False
+
+    def _abs(self, url: str) -> str:
+        if url.startswith(("http://", "https://")):
+            return url
+        return self.base_url + ("" if url.startswith("/") else "/") + url
+
+    def is_challenge(self, resp: requests.Response) -> bool:
+        return bool(
+            self.solver.detect_provider_mask(resp.text) & ANUBIS_PROVIDER_GOAWAY
+        )
+
+    def _parse_challenge(self, resp: requests.Response) -> GoAwayChallenge:
+        match = _GOAWAY_SCRIPT_RE.search(resp.text)
+        if match is None:
+            raise ChallengeError("go-away page has no script.mjs loader")
+        script_url = urljoin(resp.url, unescape(match.group(1)))
+        script = self.session.get(script_url, timeout=self.timeout).text
+
+        path = _GOAWAY_PATH_RE.search(script)
+        name = _GOAWAY_NAME_RE.search(script)
+        request_id = _GOAWAY_ID_RE.search(script)
+        if path is None or name is None or request_id is None:
+            raise ChallengeError(
+                "go-away loader is missing Path/__goaway_challenge/__goaway_id"
+            )
+        return GoAwayChallenge(
+            path=unescape(path.group(1)),
+            name=unescape(name.group(1)),
+            request_id=request_id.group(1),
+            script_url=script_url,
+            page_url=resp.url,
+        )
+
+    def _solve(self, challenge: GoAwayChallenge) -> GoAwaySolution:
+        make_url = self._abs(challenge.path + GOAWAY_MAKE_SUFFIX)
+        made = self.session.post(make_url, timeout=self.timeout)
+        try:
+            payload = made.json()
+            challenge_hex = str(payload["challenge"])
+            difficulty = int(payload["difficulty"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ChallengeError(
+                f"go-away make-challenge returned no challenge: {made.text[:200]}"
+            ) from exc
+
+        token, elapsed_ms = self.solver.goaway_pow(
+            challenge_hex, difficulty, threads=self.threads
+        )
+        params = {
+            "__goaway_token": token,
+            "__goaway_challenge": challenge.name,
+            "__goaway_redirect": challenge.page_url,
+            "__goaway_id": challenge.request_id,
+            "__goaway_elapsedTime": str(int(elapsed_ms)),
+        }
+        verify_url = self._abs(challenge.path + GOAWAY_VERIFY_SUFFIX)
+        self.session.get(
+            verify_url, params=params, timeout=self.timeout, allow_redirects=True
+        )
+        solution = GoAwaySolution(
+            challenge=challenge,
+            token=token,
+            difficulty=difficulty,
+            elapsed_ms=elapsed_ms,
+            payload=params,
+        )
+        self.solutions.append(solution)
+        return solution
+
+    def pass_challenge(self, page_url: str = "/") -> GoAwaySolution:
+        """Fetch a challenge page, solve it, verify, return the solution."""
+        resp = self.session.get(self._abs(page_url), timeout=self.timeout)
+        if not self.is_challenge(resp):
+            raise ChallengeError("no go-away challenge at " + page_url)
+        return self._solve(self._parse_challenge(resp))
+
+    def get(self, path: str = "/", **kwargs: Any) -> requests.Response:
+        """GET a URL, solving a go-away challenge on the way."""
+        url = self._abs(path)
+        kwargs.setdefault("timeout", self.timeout)
+        resp = self.session.get(url, **kwargs)
+
+        for _ in range(self.max_attempts):
+            if not self.is_challenge(resp):
+                return resp
+            self._solve(self._parse_challenge(resp))
             resp = self.session.get(url, **kwargs)
 
         return resp

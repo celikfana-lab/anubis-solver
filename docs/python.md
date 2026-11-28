@@ -127,6 +127,20 @@ solver.detect_provider_mask(html)   # the same as ANUBIS_PROVIDER_* bits
 The bitmask is the C `anubis_detect_provider()` result: a lab page carrying both
 vendors reports both rather than picking one.
 
+## go-away challenges
+
+```python
+from anubis_solver import GoAwayClient
+
+with GoAwayClient("http://127.0.0.1:8930") as client:
+    resp = client.get("/")          # challenge -> make-challenge -> verify -> GET
+    print(resp.status_code, resp.text[:80])
+```
+
+`AnubisSolver` exposes `goaway_pow` / `goaway_verify`, and
+`detect_provider(html)` reports `goaway` for any go-away page. Only the built-in
+`js-pow-sha256` runtime is solved; see [goaway.md](goaway.md).
+
 ## CrowdSec AppSec challenges
 
 ```python

@@ -229,9 +229,24 @@ if (mask & ANUBIS_PROVIDER_CROWDSEC) { /* parse _powD/_powP/_powM + module */ }
 printf("%s\n", anubis_provider_name(mask));   /* anubis, crowdsec, ... */
 ```
 
-`anubis_provider_name()` returns `unknown`, `anubis`, `crowdsec` or
-`anubis+crowdsec`. An ordinary page and a vendor block page (no challenge) are
+`anubis_provider_name()` returns `unknown`, `anubis`, `crowdsec`, `goaway`,
+or a `+` combination of those. An ordinary page and a vendor block page (no challenge) are
 `unknown`; the detection is marker-based, not a proof that the page will parse.
+
+## go-away js-pow-sha256
+
+```c
+int anubis_goaway_pow(const char *challenge_hex, int difficulty, int threads,
+                      double budget_ms, char *out_token, size_t token_cap,
+                      double *out_ms);
+int anubis_goaway_verify(const char *challenge_hex, const char *token_hex,
+                         int difficulty);
+```
+
+The token is `<challenge hex>||<8-byte nonce as hex>`; it is accepted when
+`sha256(token_bytes)` has `difficulty` leading zero bits. The nonce itself is
+free-form. `anubis_goaway_pow` writes the full token (needs
+`2 * (challenge_len + 8) + 1` bytes). See [goaway.md](goaway.md).
 
 ## CrowdSec AppSec challenge
 

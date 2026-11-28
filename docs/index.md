@@ -6,6 +6,7 @@ Start with [BEGINNER.md](../BEGINNER.md) if this is your first run.
 |---|---|
 | [python.md](python.md) | the Python library: solver, challenges, client, sessions |
 | [c-api.md](c-api.md) | the C ABI: solve/verify/utility functions, linking, dlopen |
+| [goaway.md](goaway.md) | go-away `js-pow-sha256`: challenge/token, header-bound key, client |
 | [crowdsec.md](crowdsec.md) | CrowdSec AppSec challenge: PoW, K_epoch via QuickJS, submit signing |
 | [bindings.md](bindings.md) | Node (koffi FFI) and Go (cgo) bindings over the same .so |
 | [mcp.md](mcp.md) | the C MCP server: tools, browser TLS impersonation, registering it with a client |

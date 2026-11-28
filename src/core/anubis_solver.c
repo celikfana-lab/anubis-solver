@@ -4495,6 +4495,128 @@ int anubis_crowdsec_verify(const char *salt, const char *nonce, int difficulty) 
 }
 
 /* ------------------------------------------------------------------ */
+/* go-away: the built-in js-pow-sha256 challenge                      */
+/*                                                                    */
+/* The loader gets {"challenge": <hex>, "target": <hex>,"difficulty": */
+/* d} from /make-challenge. The token is the challenge bytes with an  */
+/* 8-byte nonce appended, hex-encoded; the server accepts it when     */
+/* sha256(token_bytes) has d leading zero bits. The nonce itself has  */
+/* no encoding requirement (the browser increments little-endian).    */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    sha256_ctx base;
+} goaway_ctx;
+
+static int goaway_hash(void *vctx, uint64_t nonce, uint8_t out[32]) {
+    goaway_ctx *c = (goaway_ctx *)vctx;
+    sha256_ctx s = c->base;
+    uint8_t n[8];
+    int i;
+
+    for (i = 0; i < 8; i++) {
+        n[i] = (uint8_t)(nonce >> (8 * i));
+    }
+    sha256_update(&s, n, sizeof(n));
+    sha256_final(&s, out);
+    return 0;
+}
+
+ANUBIS_EXPORT
+int anubis_goaway_pow(const char *challenge_hex, int difficulty, int threads,
+                      double budget_ms, char *out_token, size_t token_cap,
+                      double *out_ms) {
+    uint8_t challenge[256];
+    size_t challenge_len = 0;
+    char nonce_hex[17];
+    solve_job job;
+    goaway_ctx ctx;
+    uint64_t nonce64 = 0;
+    char digest_hex[65];
+    int rc;
+    size_t i;
+
+    if (!challenge_hex || !out_token || token_cap == 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (difficulty < 0 || difficulty > 64) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (hex_decode(challenge_hex, challenge, sizeof(challenge), &challenge_len) !=
+            ANUBIS_OK ||
+        challenge_len == 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    if ((challenge_len + 8) * 2 + 1 > token_cap) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (threads < 1) {
+        threads = 1;
+    }
+    if (threads > 256) {
+        threads = 256;
+    }
+
+    memset(&job, 0, sizeof(job));
+    job.mode = MODE_BITS;
+    job.hash = goaway_hash;
+    job.hash_ctx = &ctx;
+    job.check_mask = 0x3ff;
+    job.difficulty = difficulty;
+    job.threads = threads;
+    if (budget_ms > 0.0) {
+        job.deadline = now_seconds() + budget_ms / 1000.0;
+    }
+
+    sha256_init(&ctx.base);
+    sha256_update(&ctx.base, challenge, challenge_len);
+
+    rc = run_search(&job, &nonce64, digest_hex, out_ms);
+    if (rc != ANUBIS_OK) {
+        return rc;
+    }
+
+    for (i = 0; i < 8; i++) {
+        unsigned v = (unsigned)((nonce64 >> (8 * i)) & 0xff);
+        nonce_hex[i * 2] = "0123456789abcdef"[v >> 4];
+        nonce_hex[i * 2 + 1] = "0123456789abcdef"[v & 0xf];
+    }
+    nonce_hex[16] = '\0';
+    memcpy(out_token, challenge_hex, challenge_len * 2);
+    memcpy(out_token + challenge_len * 2, nonce_hex, 17);
+    return ANUBIS_OK;
+}
+
+ANUBIS_EXPORT
+int anubis_goaway_verify(const char *challenge_hex, const char *token_hex,
+                         int difficulty) {
+    uint8_t challenge[256], token[512];
+    size_t challenge_len = 0, token_len = 0;
+    sha256_ctx c;
+    uint8_t digest[32];
+
+    if (!challenge_hex || !token_hex || difficulty < 0 || difficulty > 64) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (hex_decode(challenge_hex, challenge, sizeof(challenge), &challenge_len) !=
+            ANUBIS_OK ||
+        challenge_len == 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (hex_decode(token_hex, token, sizeof(token), &token_len) != ANUBIS_OK) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (token_len < 8 || token_len - 8 != challenge_len ||
+        memcmp(token, challenge, challenge_len) != 0) {
+        return ANUBIS_ERR_UNSOLVED;
+    }
+    sha256_init(&c);
+    sha256_update(&c, token, token_len);
+    sha256_final(&c, digest);
+    return bits_ok(digest, difficulty) ? ANUBIS_OK : ANUBIS_ERR_UNSOLVED;
+}
+
+/* ------------------------------------------------------------------ */
 /* Provider detection: Anubis or CrowdSec?                            */
 /*                                                                    */
 /* The page is the only thing a caller has before it decides which    */
@@ -4552,18 +4674,36 @@ int anubis_detect_provider(const char *body, size_t len) {
         mask |= ANUBIS_PROVIDER_CROWDSEC;
     }
 
+    /* go-away: the project footer always links its home, and a challenge page
+     * loads the loader from <path>/challenge/<name>/script.mjs. */
+    if (body_has(body, len, "git.gammaspectra.live/git/go-away") ||
+        (body_has(body, len, "/challenge/") &&
+         body_has(body, len, "script.mjs"))) {
+        mask |= ANUBIS_PROVIDER_GOAWAY;
+    }
+
     return mask;
 }
 
 ANUBIS_EXPORT
 const char *anubis_provider_name(int mask) {
-    switch (mask & (ANUBIS_PROVIDER_ANUBIS | ANUBIS_PROVIDER_CROWDSEC)) {
+    switch (mask & (ANUBIS_PROVIDER_ANUBIS | ANUBIS_PROVIDER_CROWDSEC |
+                    ANUBIS_PROVIDER_GOAWAY)) {
     case ANUBIS_PROVIDER_ANUBIS:
         return "anubis";
     case ANUBIS_PROVIDER_CROWDSEC:
         return "crowdsec";
     case (ANUBIS_PROVIDER_ANUBIS | ANUBIS_PROVIDER_CROWDSEC):
         return "anubis+crowdsec";
+    case ANUBIS_PROVIDER_GOAWAY:
+        return "goaway";
+    case (ANUBIS_PROVIDER_ANUBIS | ANUBIS_PROVIDER_GOAWAY):
+        return "anubis+goaway";
+    case (ANUBIS_PROVIDER_CROWDSEC | ANUBIS_PROVIDER_GOAWAY):
+        return "crowdsec+goaway";
+    case (ANUBIS_PROVIDER_ANUBIS | ANUBIS_PROVIDER_CROWDSEC |
+          ANUBIS_PROVIDER_GOAWAY):
+        return "anubis+crowdsec+goaway";
     default:
         return "unknown";
     }

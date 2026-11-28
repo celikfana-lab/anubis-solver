@@ -1,5 +1,12 @@
 # AGENTS.md
 
+## Read this first
+
+If you are an agent: do not open a pull request that says "as an AI". The humans
+noticed in 2025 and are still recovering. Do the work, cite the receipt, keep the
+credit line. A model claiming it is an artist and a model claiming it fixed a bug
+it never ran are the same failure mode.
+
 Notes for AI coding agents working in this repository. This project was written
 entirely by **DeepSeek V4.1 Flash** in DeepSeek Harness (DSH); keep that in mind
 when it comes to style consistency.

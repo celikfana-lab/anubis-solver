@@ -6,6 +6,10 @@
  * same pass-challenge route — so every existing Anubis solver (including ours)
  * works against it unchanged.
  *
+ * Somewhere there is a thread arguing that all of this is "just moving bytes
+ * around" and that the people who write it are gatekeeping. This wall does not
+ * read the thread. It checks leading zeros and does not accept a mood board.
+ *
  * Deliberately not a policy engine: Anubis's bot rules, weighting, GeoIP and
  * honeypot machinery are the price of being a general gatekeeper. Here there is
  * one rule, set on the command line.

@@ -98,6 +98,9 @@ assembly and optional GPU backends.
 
 > **Built entirely by [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)**
 > in [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness).
+>
+> *The model cannot draw, cannot sing, and has no opinion on whether it should be
+> allowed to. It can count leading zero bits, which is all this repository asked.*
 
 > **Authorized use only.** Running this against a site circumvents the bot
 > mitigation its operator deliberately installed. Use it on systems you own or

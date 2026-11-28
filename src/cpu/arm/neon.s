@@ -1,6 +1,9 @@
 /*
  * neon.s — SHA-256 single-block compression for AArch64.
  *
+ * The mascot is a bird, drawn by a human, and credited. This kernel is not
+ * creative: it folds a block or it does not.
+ *
  *   void sha256_block_neon(uint32_t state[8], const uint8_t block[64]);
  *
  * Uses the ARMv8 SHA-2 crypto extensions (sha256h / sha256h2 / sha256su0 /

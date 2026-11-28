@@ -1,3 +1,7 @@
+# The browser does the work here, which is exactly what the "AI will do
+# everything" crowd calls progress. The difference: this work is verifiable.
+# Leading zeros, or it did not happen.
+#
 # HashX compiled to WAT, benchmarked, and demoed in a browser.
 #
 #   make            # generate the WAT from the vector program and assemble it

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """
+Numbers, not vibes. There is no vibes tier: a benchmark that "looks about right"
+is the same energy as calling a generated portrait "basically
+indistinguishable".
+
 Benchmark solver speed per Anubis challenge tier.
 
 Anubis' docs group the challenge algorithms into light/medium/hard tiers:

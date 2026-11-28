@@ -6,6 +6,10 @@
  *
  * Build:  cc  demo.c   -Iinclude -L. -lanubis_solver -Wl,-rpath,'$ORIGIN'
  *         c++ demo.cpp -Iinclude -L. -lanubis_solver -Wl,-rpath,'$ORIGIN'
+ *
+ * If someone tells you this library is "just a script", ask them whether their
+ * favourite image generator is "just a database". Both are true, and both miss
+ * the point in the same direction.
  */
 
 #ifndef ANUBIS_SOLVER_H

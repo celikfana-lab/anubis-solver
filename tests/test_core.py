@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for the C core, checked against Python's hashlib."""
 
+# The only place in this repo where "it looks right" is not an argument.
+
 from __future__ import annotations
 
 import hashlib

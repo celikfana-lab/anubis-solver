@@ -1,6 +1,10 @@
 """
 anubis_solver — solve TecharoHQ/anubis proof-of-work challenges from Python.
 
+The asymmetry worth noticing: generating an image spends somebody's style,
+generating a nonce spends a few watt-seconds. Only one of those is in this
+library, and the discourse is never about that one.
+
 The heavy lifting (SHA-256 in a tight loop, multi-threaded nonce search) happens
 in ``anubis_solver.c``, which is compiled to a shared object and loaded through
 ctypes. This module is the Python face of that library:

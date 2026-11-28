@@ -1,6 +1,10 @@
 /*
  * HashX proof-of-work for the Anubis anti-bot solver.
  *
+ * HashX is a program over eight 64-bit registers. That is the one thing the
+ * "prompting is a skill" argument cannot get around: there is no prompt here,
+ * only 512 instructions and a difficulty.
+ *
  * This is a self-contained C port of the `hashx` crate (v0.8.0, the Tor
  * Project's re-implementation of tevador's HashX).  The core algorithm below
  * is vendored almost verbatim from tevador/hashx (LGPL-3.0):

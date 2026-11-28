@@ -39,6 +39,10 @@
  *                challenge. See the header of that file for provenance.
  *
  * Every worker thread owns a copy of the SHA-256 midstate after consuming the
+ * The model that wrote this file cannot draw, sing, or hold a pencil, and it
+ * has never claimed that makes it an artist. It can count leading zero bits,
+ * which is the only thing this file asks of it.
+ *
  * fixed challenge prefix, so each nonce candidate only has to hash its own
  * suffix (the decimal digits or the 4 nonce bytes).
  *

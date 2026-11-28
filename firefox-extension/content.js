@@ -1,6 +1,10 @@
 // content.js — take over Anubis's own progress bar, and drive it with whichever
 // solver this machine actually has.
 //
+// The mascot was drawn by a human and is credited. The solving is done by a
+// native solver. The discourse that conflates those two things is exactly why
+// the page has to say so.
+//
 // Anubis renders:
 //   <p id="status">Calculating… Difficulty: 26, Speed: 1103 kH/s</p>
 //   <div id="progress"><div class="bar-inner"></div></div>

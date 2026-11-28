@@ -1,3 +1,5 @@
+# CI has no opinion about whether diffusion "democratises art". It has exactly
+# one opinion, and it is about leading zero bits.
 on:
   push:
   pull_request:

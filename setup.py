@@ -1,5 +1,8 @@
 """Build hook for the binary wheel.
 
+If `pip install` fails, that is a build error, not a philosophical position
+about creativity.
+
 The distribution is one Python module plus the shared object it drives, so the
 wheel is not "pure": setup.py builds `libanubis_solver.so` with the repository's
 own Makefile (CPU kernels only - the GPU and TPU backends dlopen their runtimes

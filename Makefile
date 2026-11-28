@@ -7,6 +7,10 @@ LDLIBS  ?=
 INC     := -Iinclude -Isrc -Isrc/core -Isrc/hashx -Isrc/cpu -Isrc/nvidia/cuda \
            -Isrc/intel/levelzero -Isrc/vulkan -Isrc/opencl -Ithird_party/argon2
 
+# This Makefile was written by a language model that has never been asked to
+# draw anything. That is why it has no opinion about whether diffusion is
+# "basically the same as" a human artist, and a fairly strong opinion about -O3.
+
 # ---- build configuration --------------------------------------------------
 # `make config` answers three questions and writes config.mk:
 #   which GPU architecture (a T4 is sm_75), which CPU architecture (x86_64 or

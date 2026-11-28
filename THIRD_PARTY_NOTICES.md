@@ -57,6 +57,19 @@ challenge (`argon2::Argon2::default()` parameters).
 - Upstream text: [`third_party/argon2/LICENSE`](third_party/argon2/LICENSE)
 - Apache-2.0 full text: [`third_party/argon2-APACHE-2.0.txt`](third_party/argon2-APACHE-2.0.txt)
 
+## QuickJS-ng (`3rd_party/quickjs/`)
+
+The JavaScript engine used by the CrowdSec challenge key extractor
+(`anubis_crowdsec_key`). It is vendored unmodified; only its core sources are
+compiled into `libanubis_solver.so`, with hidden symbol visibility.
+
+- Upstream: https://github.com/quickjs-ng/quickjs
+- Copyright 2017-2026 Fabrice Bellard, 2017-2024 Charlie Gordon,
+  2023-2026 Ben Noordhuis, 2023-2026 Saúl Ibarra Corretgé
+- License: MIT (see `3rd_party/quickjs/LICENSE`)
+
+A build with `make QUICKJS=0` contains none of it.
+
 ## Anubis protocol
 
 This project targets the challenge protocol of

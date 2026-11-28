@@ -211,6 +211,25 @@ endif
 endif
 endif
 
+# The per-epoch key extractor: QuickJS-ng runs the module the CrowdSec
+# challenge page serves, under memory/stack/interrupt caps. `make QUICKJS=0`
+# drops it and the .so then solves the PoW but cannot recover K_epoch.
+QUICKJS ?= auto
+HAVE_QUICKJS :=
+QJS_DIR  := 3rd_party/quickjs
+QJS_OBJ  :=
+ifneq ($(QUICKJS),0)
+ifneq ($(wildcard $(QJS_DIR)/quickjs.c),)
+QJS_SRC  := $(QJS_DIR)/quickjs.c $(QJS_DIR)/libregexp.c $(QJS_DIR)/libunicode.c $(QJS_DIR)/dtoa.c
+QJS_OBJ  := $(patsubst $(QJS_DIR)/%.c,$(BUILD)/quickjs/%.o,$(QJS_SRC))
+CFLAGS   += -I$(CURDIR)/$(QJS_DIR) -DANUBIS_HAVE_QUICKJS
+LDLIBS   += -lm
+HAVE_QUICKJS := 1
+else ifeq ($(QUICKJS),1)
+$(error QUICKJS=1 but $(QJS_DIR)/quickjs.c is missing; fetch 3rd_party/quickjs or build with QUICKJS=0)
+endif
+endif
+
 # ---- what a universal build actually contains -----------------------------
 # Each line is "yes" or the reason it is not. Kept next to the blocks so a new
 # backend has to add its own row and cannot be skipped silently.
@@ -220,6 +239,7 @@ VULKAN_ROW := $(if $(HAVE_VULKAN),yes,$(if $(filter 0,$(VULKAN)),no (VULKAN=0),n
 OPENCL_ROW := $(if $(HAVE_OPENCL),yes,$(if $(filter 0,$(OPENCL)),no (OPENCL=0),no (CL/cl.h not found)))
 TPU_ROW    := $(if $(HAVE_TPU),yes,$(if $(filter 0,$(TPU)),no (TPU=0),no (src/google/tpu/tpu_backend.c not found)))
 FETCH_ROW  := $(if $(HAVE_FETCH),yes,$(if $(filter 0,$(FETCH)),no (FETCH=0),no (openssl/ssl.h not found)))
+QUICKJS_ROW := $(if $(HAVE_QUICKJS),yes,$(if $(filter 0,$(QUICKJS)),no (QUICKJS=0),no (3rd_party/quickjs missing)))
 BACKENDS_IN := $(strip $(if $(HAVE_CUDA),cuda) $(if $(HAVE_L0),levelzero) \
                   $(if $(HAVE_VULKAN),vulkan) $(if $(HAVE_OPENCL),opencl) \
                   $(if $(HAVE_TPU),tpu) $(if $(HAVE_FETCH),fetch) cpu)
@@ -253,7 +273,7 @@ endif
 endif
 endif
 $(info [anubis] universal build: $(BACKENDS_IN))
-$(foreach r,CUDA L0 VULKAN OPENCL TPU FETCH,$(if $(filter no%,$($(r)_ROW)),$(info [anubis]   $(r): $($(r)_ROW))))
+$(foreach r,CUDA L0 VULKAN OPENCL TPU FETCH QUICKJS,$(if $(filter no%,$($(r)_ROW)),$(info [anubis]   $(r): $($(r)_ROW))))
 endif
 
 ARGON2_ALL := $(wildcard third_party/argon2/*.c third_party/argon2/blake2/*.c)
@@ -267,7 +287,8 @@ endif
 OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC)) \
        $(patsubst src/%.s,$(BUILD)/%.o,$(ASM_SRC)) \
        $(patsubst src/%.cu,$(BUILD)/%.o,$(CUDA_SRC)) \
-       $(patsubst third_party/argon2/%.c,$(BUILD)/argon2/%.o,$(ARGON2_SRC))
+       $(patsubst third_party/argon2/%.c,$(BUILD)/argon2/%.o,$(ARGON2_SRC)) \
+       $(QJS_OBJ)
 
 DEP := $(OBJ:.o=.d)
 -include $(DEP)
@@ -316,6 +337,13 @@ $(BUILD)/%.o: src/%.s | $(BUILD)
 
 $(BUILD)/argon2/%.o: third_party/argon2/%.c | $(BUILD)
 	$(CC) $(CFLAGS) $(NATIVE) $(INC) -pthread -MMD -MP -c $< -o $@
+
+# QuickJS symbols stay local to the .so: compile it hidden so the 400+ JS_*
+# entry points do not join the public ABI, and do not pass NATIVE (the engine
+# has its own dispatch and -march=native buys nothing here).
+$(BUILD)/quickjs/%.o: $(QJS_DIR)/%.c | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fvisibility=hidden -D_GNU_SOURCE -DQUICKJS_NG_BUILD -MMD -MP -c $< -o $@
 
 $(LIB): $(OBJ)
 	$(LINK) $(LDFLAGS) -o $@ $(OBJ) $(LDLIBS)
@@ -394,6 +422,7 @@ test: $(LIB) test-tpu
 	python3 tests/test_core.py
 	python3 tests/test_tensor_v.py
 	python3 tests/test_tensor_v_gate.py
+	python3 tests/test_crowdsec.py
 
 # First contact with an Intel VPU/NPU ("Versatile Processing Unit", the
 # Meteor Lake+ neural accelerator): does Level Zero see one, and does its

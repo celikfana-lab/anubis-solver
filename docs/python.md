@@ -116,6 +116,28 @@ with a.AnubisClient("http://127.0.0.1:8923", solver=solver) as client:
 `get(path="/", **kwargs)`, `pass_challenge(page_url="/")`, `close()`, and the
 context-manager protocol.
 
+## CrowdSec AppSec challenges
+
+```python
+from anubis_solver import AnubisSolver, CrowdSecClient, parse_crowdsec_challenge
+
+client = CrowdSecClient("https://protected.example", threads=8)
+resp = client.get("/")                 # challenge -> solve -> submit -> GET
+print(resp.status_code, resp.text[:200])
+```
+
+Or one challenge at a time:
+
+```python
+challenge = parse_crowdsec_challenge(html)     # CrowdSecChallenge | None
+sol = challenge.solve(AnubisSolver())
+print(sol.epoch, sol.nonce, sol.payload["sig"])
+```
+
+`AnubisSolver` exposes `crowdsec_pow`, `crowdsec_verify`, `crowdsec_key` and
+`crowdsec_submit`; `solver.crowdsec_js` is False in a `QUICKJS=0` build. The key
+rotates per epoch (5 minutes by default) — extract it once and reuse it.
+
 ## Examples
 
 - [`examples/basic.py`](../examples/basic.py) — fetch a page.

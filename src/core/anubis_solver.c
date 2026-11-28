@@ -4269,3 +4269,490 @@ const char *anubis_backend_name(int backend) {
         return NULL;
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* CrowdSec AppSec challenge mode                                     */
+/*                                                                    */
+/* The gate (crowdsec/pkg/appsec/challenge) proves work with          */
+/*                                                                    */
+/*     sha256(poWSalt || base36(nonce))  has d leading zero bits      */
+/*                                                                    */
+/* and then requires a submission signed with                            */
+/*                                                                    */
+/*     s   = HMAC-SHA256(K_epoch, r)                                  */
+/*     f   = base64( fpJson XOR HMAC-SHA256(s, "fpenc"||r) )          */
+/*     sig = HMAC-SHA256(s, r || ts || nonce || f)                    */
+/*                                                                    */
+/* K_epoch is not transmitted: the server embeds it in a per-epoch    */
+/* module compiled by javascript-obfuscator and served inside the     */
+/* page's <script type="module">. anubis_crowdsec_key() runs that      */
+/* module under a capped QuickJS runtime and captures the key from    */
+/* the hook it calls.                                                  */
+/*                                                                    */
+/* Built only when QuickJS was compiled in; the PoW and submit paths  */
+/* work either way.                                                    */
+/* ------------------------------------------------------------------ */
+
+#ifdef ANUBIS_HAVE_QUICKJS
+#include "quickjs.h"
+#endif
+
+/* Lowercase base36, no leading zeros, "0" for zero. 11 digits cover the
+ * whole uint64 space; CrowdSec difficulty never needs that many (d <= 22). */
+static int u64_to_base36(uint64_t v, char out[16]) {
+    static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    char tmp[16];
+    int n = 0;
+    int i;
+
+    if (v == 0) {
+        out[0] = '0';
+        return 1;
+    }
+    while (v) {
+        tmp[n++] = digits[v % 36];
+        v /= 36;
+    }
+    for (i = 0; i < n; i++) {
+        out[i] = tmp[n - 1 - i];
+    }
+    return n;
+}
+
+/* HMAC-SHA256 over arbitrary bytes. key may exceed the 64-byte block. */
+static void hmac_sha256(const uint8_t *key, size_t key_len,
+                        const uint8_t *msg, size_t msg_len,
+                        uint8_t out[32]) {
+    uint8_t k[64], ipad[64], opad[64], inner[32];
+    sha256_ctx c;
+    size_t i;
+
+    memset(k, 0, sizeof(k));
+    if (key_len > 64) {
+        sha256_init(&c);
+        sha256_update(&c, key, key_len);
+        sha256_final(&c, k);
+    } else if (key_len) {
+        memcpy(k, key, key_len);
+    }
+    for (i = 0; i < 64; i++) {
+        ipad[i] = (uint8_t)(k[i] ^ 0x36);
+        opad[i] = (uint8_t)(k[i] ^ 0x5c);
+    }
+    sha256_init(&c);
+    sha256_update(&c, ipad, 64);
+    sha256_update(&c, msg, msg_len);
+    sha256_final(&c, inner);
+    sha256_init(&c);
+    sha256_update(&c, opad, 64);
+    sha256_update(&c, inner, 32);
+    sha256_final(&c, out);
+}
+
+/* Standard base64 with padding, as btoa() emits and Go's
+ * base64.StdEncoding expects. Returns the length, or 0 when cap is short. */
+static size_t base64_std(const uint8_t *in, size_t n, char *out, size_t cap) {
+    static const char t[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t i = 0, o = 0;
+
+    if (cap < (n + 2) / 3 * 4 + 1) {
+        return 0;
+    }
+    while (i + 3 <= n) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
+        out[o++] = t[(v >> 18) & 63];
+        out[o++] = t[(v >> 12) & 63];
+        out[o++] = t[(v >> 6) & 63];
+        out[o++] = t[v & 63];
+        i += 3;
+    }
+    if (i + 1 == n) {
+        uint32_t v = (uint32_t)in[i] << 16;
+        out[o++] = t[(v >> 18) & 63];
+        out[o++] = t[(v >> 12) & 63];
+        out[o++] = '=';
+        out[o++] = '=';
+    } else if (i + 2 == n) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8);
+        out[o++] = t[(v >> 18) & 63];
+        out[o++] = t[(v >> 12) & 63];
+        out[o++] = t[(v >> 6) & 63];
+        out[o++] = '=';
+    }
+    out[o] = '\0';
+    return o;
+}
+
+/* The salt is invariant across candidates, so each worker hashes only the
+ * base36 suffix on top of the salt's midstate. */
+typedef struct {
+    sha256_ctx base;
+} crowdsec_ctx;
+
+static int crowdsec_hash(void *vctx, uint64_t nonce, uint8_t out[32]) {
+    crowdsec_ctx *c = (crowdsec_ctx *)vctx;
+    sha256_ctx s = c->base;
+    char num[16];
+    int n = u64_to_base36(nonce, num);
+
+    sha256_update(&s, num, (size_t)n);
+    sha256_final(&s, out);
+    return 0;
+}
+
+/* PoW: find base36(nonce) such that sha256(salt||nonce) has `difficulty`
+ * leading zero bits. difficulty 0 returns "0" (the gate's "disabled"). */
+ANUBIS_EXPORT
+int anubis_crowdsec_pow(const char *salt, int difficulty, int threads,
+                        double budget_ms, char *out_nonce, size_t nonce_cap,
+                        char *out_digest_hex, double *out_ms) {
+    solve_job job;
+    crowdsec_ctx ctx;
+    uint64_t nonce64 = 0;
+    char hex[65];
+    char b36[16];
+    int n;
+    int rc;
+
+    if (!salt || !out_nonce || nonce_cap == 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (difficulty < 0 || difficulty > 64) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (threads < 1) {
+        threads = 1;
+    }
+    if (threads > 256) {
+        threads = 256;
+    }
+
+    if (difficulty == 0) {
+        sha256_ctx c;
+        uint8_t d[32];
+        n = u64_to_base36(0, b36);
+        if ((size_t)n + 1 > nonce_cap) {
+            return ANUBIS_ERR_ARG;
+        }
+        memcpy(out_nonce, b36, (size_t)n + 1);
+        sha256_init(&c);
+        sha256_update(&c, salt, strlen(salt));
+        sha256_update(&c, b36, (size_t)n);
+        sha256_final(&c, d);
+        if (out_digest_hex) {
+            to_hex(d, 32, out_digest_hex);
+        }
+        if (out_ms) {
+            *out_ms = 0.0;
+        }
+        return ANUBIS_OK;
+    }
+
+    memset(&job, 0, sizeof(job));
+    job.mode = MODE_BITS;
+    job.hash = crowdsec_hash;
+    job.hash_ctx = &ctx;
+    job.check_mask = 0x3ff;
+    job.difficulty = difficulty;
+    job.threads = threads;
+    if (budget_ms > 0.0) {
+        job.deadline = now_seconds() + budget_ms / 1000.0;
+    }
+
+    sha256_init(&ctx.base);
+    sha256_update(&ctx.base, salt, strlen(salt));
+
+    rc = run_search(&job, &nonce64, hex, out_ms);
+    if (rc != ANUBIS_OK) {
+        return rc;
+    }
+    n = u64_to_base36(nonce64, b36);
+    if ((size_t)n + 1 > nonce_cap) {
+        return ANUBIS_ERR_ARG;
+    }
+    memcpy(out_nonce, b36, (size_t)n + 1);
+    if (out_digest_hex) {
+        memcpy(out_digest_hex, hex, 65);
+    }
+    return ANUBIS_OK;
+}
+
+/* Re-check one candidate: sha256(salt||nonce) leading zero bits. */
+ANUBIS_EXPORT
+int anubis_crowdsec_verify(const char *salt, const char *nonce, int difficulty) {
+    sha256_ctx c;
+    uint8_t digest[32];
+
+    if (!salt || !nonce || difficulty < 0 || difficulty > 64) {
+        return ANUBIS_ERR_ARG;
+    }
+    sha256_init(&c);
+    sha256_update(&c, salt, strlen(salt));
+    sha256_update(&c, nonce, strlen(nonce));
+    sha256_final(&c, digest);
+    return bits_ok(digest, difficulty) ? ANUBIS_OK : ANUBIS_ERR_UNSOLVED;
+}
+
+/* CrowdSec submission body: derive s and emit f and sig. */
+ANUBIS_EXPORT
+int anubis_crowdsec_submit(const char *key_hex, const char *r, const char *ts,
+                           const char *nonce, const char *fp_json,
+                           char *out_f, size_t f_cap,
+                           char *out_sig, size_t sig_cap) {
+    uint8_t key[64];
+    size_t key_len = 0;
+    char s[65];
+    char enc_hex[65];
+    char mac[65];
+    uint8_t mac_raw[32];
+    char *fpenc = NULL;
+    uint8_t *xored = NULL;
+    char *msg = NULL;
+    size_t fp_len, f_len, msg_len, i;
+
+    if (!key_hex || !r || !ts || !nonce || !fp_json || !out_f || !out_sig) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (f_cap == 0 || sig_cap < 65) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (hex_decode(key_hex, key, sizeof(key), &key_len) != ANUBIS_OK ||
+        key_len != 32) {
+        return ANUBIS_ERR_ARG;
+    }
+
+    hmac_sha256(key, key_len, (const uint8_t *)r, strlen(r), mac_raw);
+    to_hex(mac_raw, 32, s);
+
+    fpenc = (char *)malloc(strlen(r) + 6);
+    if (!fpenc) {
+        return ANUBIS_ERR_INTERNAL;
+    }
+    memcpy(fpenc, "fpenc", 5);
+    memcpy(fpenc + 5, r, strlen(r) + 1);
+    hmac_sha256((const uint8_t *)s, 64, (const uint8_t *)fpenc, strlen(fpenc),
+                mac_raw);
+    to_hex(mac_raw, 32, enc_hex);
+
+    fp_len = strlen(fp_json);
+    xored = (uint8_t *)malloc(fp_len ? fp_len : 1);
+    if (!xored) {
+        free(fpenc);
+        return ANUBIS_ERR_INTERNAL;
+    }
+    for (i = 0; i < fp_len; i++) {
+        xored[i] = (uint8_t)fp_json[i] ^ (uint8_t)enc_hex[i % 64];
+    }
+    f_len = base64_std(xored, fp_len, out_f, f_cap);
+    free(xored);
+    if (f_len == 0) {
+        free(fpenc);
+        return ANUBIS_ERR_ARG;
+    }
+
+    msg_len = strlen(r) + strlen(ts) + strlen(nonce) + f_len;
+    msg = (char *)malloc(msg_len + 1);
+    if (!msg) {
+        free(fpenc);
+        return ANUBIS_ERR_INTERNAL;
+    }
+    i = 0;
+    memcpy(msg + i, r, strlen(r));
+    i += strlen(r);
+    memcpy(msg + i, ts, strlen(ts));
+    i += strlen(ts);
+    memcpy(msg + i, nonce, strlen(nonce));
+    i += strlen(nonce);
+    memcpy(msg + i, out_f, f_len);
+    i += f_len;
+
+    hmac_sha256((const uint8_t *)s, 64, (const uint8_t *)msg, msg_len, mac_raw);
+    to_hex(mac_raw, 32, mac);
+    memcpy(out_sig, mac, 65);
+    free(msg);
+    free(fpenc);
+    return ANUBIS_OK;
+}
+
+#ifdef ANUBIS_HAVE_QUICKJS
+typedef struct {
+    double deadline;
+    int timed_out;
+} crowdsec_irq;
+
+static int crowdsec_interrupt(JSContext *ctx, void *opaque) {
+    crowdsec_irq *irq = (crowdsec_irq *)opaque;
+    (void)ctx;
+    if (now_seconds() > irq->deadline) {
+        irq->timed_out = 1;
+        return 1;
+    }
+    return 0;
+}
+#endif /* ANUBIS_HAVE_QUICKJS */
+
+ANUBIS_EXPORT
+int anubis_crowdsec_js_available(void) {
+#ifdef ANUBIS_HAVE_QUICKJS
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/* The prelude installs the capture hook in front of the static bundle's own
+ * assignment, so the dynamic module's call lands on us; debugProtection's
+ * deliberate stack recursion is caught by the JS try/catch once QuickJS's
+ * stack limit trips, which is why the limit is small (512 KiB). */
+#define CROWDSEC_PRELUDE \
+    "globalThis.__anubis_captured=null;" \
+    "Object.defineProperty(globalThis,'__CSEC_CHALLENGE_HOOK_v1__',{" \
+    "configurable:true," \
+    "get:function(){return function(p){globalThis.__anubis_captured=p;};}," \
+    "set:function(v){}});" \
+    "globalThis.window=globalThis;globalThis.self=globalThis;" \
+    "globalThis.navigator={hardwareConcurrency:4};" \
+    "globalThis.document={readyState:'complete',addEventListener:function(){}," \
+    "dispatchEvent:function(){},cookie:''};" \
+    "globalThis.location={pathname:'/'};" \
+    "globalThis.setTimeout=function(){return 0;};" \
+    "globalThis.clearTimeout=function(){};" \
+    "globalThis.setInterval=function(){return 0;};" \
+    "globalThis.clearInterval=function(){};" \
+    "globalThis.console={log:function(){},error:function(){},warn:function(){}," \
+    "info:function(){}};" \
+    "globalThis.fetch=function(){return Promise.reject(new Error('network disabled'));};" \
+    "globalThis.Worker=function(){throw new Error('workers disabled');};" \
+    "globalThis.CustomEvent=function(){};"
+
+/* Extract K_epoch from the module script served inside the challenge page.
+ * module_js may be either the whole <script type="module"> body (static
+ * bundle + dynamic module) or just the dynamic module. */
+ANUBIS_EXPORT
+int anubis_crowdsec_key(const char *module_js, char *out_key_hex,
+                        size_t out_key_cap, int *out_epoch, double timeout_ms,
+                        char *errbuf, size_t errbuf_cap) {
+#ifdef ANUBIS_HAVE_QUICKJS
+    JSRuntime *rt;
+    JSContext *ctx;
+    JSValue r, g, cap, key, ep;
+    crowdsec_irq irq;
+    const char *ks = NULL;
+    double ms = timeout_ms > 0.0 ? timeout_ms : 2500.0;
+    int rc = ANUBIS_OK;
+    int i;
+    int epoch = 0;
+
+    if (errbuf && errbuf_cap) {
+        errbuf[0] = '\0';
+    }
+    if (!module_js || !out_key_hex || out_key_cap < 65) {
+        return ANUBIS_ERR_ARG;
+    }
+
+    rt = JS_NewRuntime();
+    if (!rt) {
+        return ANUBIS_ERR_INTERNAL;
+    }
+    JS_SetMemoryLimit(rt, 128u << 20);
+    JS_SetMaxStackSize(rt, 512u << 10);
+    irq.deadline = now_seconds() + ms / 1000.0;
+    irq.timed_out = 0;
+    JS_SetInterruptHandler(rt, crowdsec_interrupt, &irq);
+
+    ctx = JS_NewContext(rt);
+    if (!ctx) {
+        JS_FreeRuntime(rt);
+        return ANUBIS_ERR_INTERNAL;
+    }
+
+    r = JS_Eval(ctx, CROWDSEC_PRELUDE, strlen(CROWDSEC_PRELUDE),
+                "<crowdsec-prelude>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(r)) {
+        rc = ANUBIS_ERR_INTERNAL;
+        goto fail;
+    }
+    JS_FreeValue(ctx, r);
+
+    r = JS_Eval(ctx, module_js, strlen(module_js), "<crowdsec-module>",
+                JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(r)) {
+        rc = irq.timed_out ? ANUBIS_ERR_TIMEOUT : ANUBIS_ERR_INTERNAL;
+        goto fail;
+    }
+    JS_FreeValue(ctx, r);
+
+    g = JS_GetGlobalObject(ctx);
+    cap = JS_GetPropertyStr(ctx, g, "__anubis_captured");
+    if (JS_IsNull(cap) || JS_IsUndefined(cap)) {
+        rc = ANUBIS_ERR_ARG;
+        goto fail_cap;
+    }
+    key = JS_GetPropertyStr(ctx, cap, "key");
+    ep = JS_GetPropertyStr(ctx, cap, "epoch");
+    ks = JS_ToCString(ctx, key);
+    if (!ks || strlen(ks) != 64) {
+        rc = ANUBIS_ERR_ARG;
+        goto fail_key;
+    }
+    for (i = 0; i < 64; i++) {
+        char c = ks[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F'))) {
+            rc = ANUBIS_ERR_ARG;
+            break;
+        }
+        out_key_hex[i] = c;
+    }
+    if (rc == ANUBIS_OK) {
+        out_key_hex[64] = '\0';
+        JS_ToInt32(ctx, &epoch, ep);
+        if (out_epoch) {
+            *out_epoch = epoch;
+        }
+    }
+
+fail_key:
+    if (ks) {
+        JS_FreeCString(ctx, ks);
+    }
+    JS_FreeValue(ctx, key);
+    JS_FreeValue(ctx, ep);
+fail_cap:
+    JS_FreeValue(ctx, cap);
+    JS_FreeValue(ctx, g);
+    if (rc == ANUBIS_OK) {
+        JS_FreeContext(ctx);
+        JS_FreeRuntime(rt);
+        return rc;
+    }
+fail:
+    if (errbuf && errbuf_cap) {
+        if (rc == ANUBIS_ERR_TIMEOUT) {
+            snprintf(errbuf, errbuf_cap, "timed out after %.0f ms", ms);
+        } else {
+            JSValue e = JS_GetException(ctx);
+            const char *s = JS_ToCString(ctx, e);
+            if (s) {
+                snprintf(errbuf, errbuf_cap, "%s", s);
+                JS_FreeCString(ctx, s);
+            }
+            JS_FreeValue(ctx, e);
+        }
+    }
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    return rc;
+#else
+    (void)module_js;
+    (void)out_key_hex;
+    (void)out_key_cap;
+    (void)out_epoch;
+    (void)timeout_ms;
+    if (errbuf && errbuf_cap) {
+        snprintf(errbuf, errbuf_cap, "built without QuickJS");
+    }
+    return ANUBIS_ERR_UNSUPPORTED;
+#endif
+}

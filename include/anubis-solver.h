@@ -27,6 +27,8 @@ extern "C" {
 #define ANUBIS_ERR_ARG 1
 #define ANUBIS_ERR_UNSOLVED 2
 #define ANUBIS_ERR_INTERNAL 3
+#define ANUBIS_ERR_UNSUPPORTED 4
+#define ANUBIS_ERR_TIMEOUT 5
 
 #if defined(_WIN32) && defined(ANUBIS_BUILD_SHARED)
 #  define ANUBIS_API __declspec(dllexport)
@@ -398,6 +400,51 @@ ANUBIS_API int anubis_tpu_solve(const uint8_t *challenge, uint32_t challenge_len
                                 int difficulty, int use_le, uint64_t max_nonce,
                                 double budget_ms, uint32_t *out_nonce,
                                 char *out_hex, double *out_ms);
+
+/* ------------------------------------------------------------------ *
+ * CrowdSec AppSec challenge mode
+ *
+ * The PoW family is sha256(salt || base36(nonce)) with `difficulty`
+ * leading zero bits (crowdsec/pkg/appsec/challenge). A complete
+ * submission also needs the per-epoch key K, which the server only
+ * delivers inside an obfuscated <script type="module">; when built
+ * with QuickJS, anubis_crowdsec_key() runs that module under caps and
+ * returns the key. The PoW and submit helpers are always present.
+ *
+ * salt / nonce / r / ts / fingerprint are the values from the page.
+ * out_f and out_sig are the exact form fields to POST; 65 bytes is
+ * enough for sig, f needs base64(4/3 of the JSON) + 1.
+ * ------------------------------------------------------------------ */
+ANUBIS_API int anubis_crowdsec_js_available(void);
+
+/* Returns ANUBIS_OK with out_nonce filled (base36). difficulty 0 emits "0".
+ * budget_ms <= 0 means no deadline. out_digest_hex is optional (65 bytes). */
+ANUBIS_API int anubis_crowdsec_pow(const char *salt, int difficulty, int threads,
+                                   double budget_ms, char *out_nonce,
+                                   size_t nonce_cap, char *out_digest_hex,
+                                   double *out_ms);
+
+/* Re-check one candidate nonce. */
+ANUBIS_API int anubis_crowdsec_verify(const char *salt, const char *nonce,
+                                      int difficulty);
+
+/* Run module_js (whole module script or just the dynamic module) and capture
+ * the {key, epoch} it hands to the hook. Returns ANUBIS_ERR_TIMEOUT on the JS
+ * deadline, ANUBIS_ERR_UNSUPPORTED without QuickJS, ANUBIS_ERR_ARG on a bad or
+ * missing capture. errbuf is optional. */
+ANUBIS_API int anubis_crowdsec_key(const char *module_js, char *out_key_hex,
+                                   size_t out_key_cap, int *out_epoch,
+                                   double timeout_ms, char *errbuf,
+                                   size_t errbuf_cap);
+
+/* s = HMAC(K, r); f = base64(fp XOR HMAC(s, "fpenc"||r));
+ * sig = HMAC(s, r||ts||nonce||f). key_hex is 64 hex chars. */
+ANUBIS_API int anubis_crowdsec_submit(const char *key_hex, const char *r,
+                                      const char *ts, const char *nonce,
+                                      const char *fp_json, char *out_f,
+                                      size_t f_cap, char *out_sig,
+                                      size_t sig_cap);
+
 
 #ifdef __cplusplus
 } /* extern "C" */

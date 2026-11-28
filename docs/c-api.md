@@ -214,6 +214,33 @@ int main(void) {
 }
 ```
 
+## CrowdSec AppSec challenge
+
+Five entry points cover `pkg/appsec/challenge`; see
+[crowdsec.md](crowdsec.md) for the protocol.
+
+```c
+int anubis_crowdsec_js_available(void);
+int anubis_crowdsec_pow(const char *salt, int difficulty, int threads,
+                        double budget_ms, char *out_nonce, size_t nonce_cap,
+                        char *out_digest_hex, double *out_ms);
+int anubis_crowdsec_verify(const char *salt, const char *nonce, int difficulty);
+int anubis_crowdsec_key(const char *module_js, char *out_key_hex,
+                        size_t out_key_cap, int *out_epoch, double timeout_ms,
+                        char *errbuf, size_t errbuf_cap);
+int anubis_crowdsec_submit(const char *key_hex, const char *r, const char *ts,
+                           const char *nonce, const char *fp_json,
+                           char *out_f, size_t f_cap, char *out_sig,
+                           size_t sig_cap);
+```
+
+`anubis_crowdsec_pow` returns `ANUBIS_OK` with a base36 nonce; `difficulty 0`
+emits `"0"`. `anubis_crowdsec_key` needs a build with QuickJS and returns
+`ANUBIS_ERR_UNSUPPORTED` otherwise, `ANUBIS_ERR_TIMEOUT` when the JS deadline
+expires. `out_f` should be at least `base64(4/3 * strlen(fp_json)) + 4`;
+`out_sig` is 65 bytes. All of these are thread-safe; the key extractor creates
+its own runtime per call.
+
 ## GPU behaviour
 
 GPU use is opt-in through the environment (see [gpu.md](gpu.md)); the C API

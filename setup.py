@@ -33,7 +33,7 @@ NATIVE = os.path.join(HERE, "_anubis_solver_native")
 LIB = "libanubis_solver.so"
 # GPU/TPU backends are dlopen()ed, so the wheel carries CPU kernels only.
 MAKE_FLAGS = ["CUDA=0", "VULKAN=0", "L0=0", "OPENCL=0"]
-TREE = ("Makefile", "src", "include", "third_party")
+TREE = ("Makefile", "src", "include", "third_party", "3rd_party/quickjs")
 
 
 class BinaryDistribution(Distribution):
@@ -50,8 +50,9 @@ class BuildPy(build_py):
             for name in TREE:
                 src = os.path.join(HERE, name)
                 dst = os.path.join(td, name)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
                 if os.path.isdir(src):
-                    shutil.copytree(src, dst)
+                    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git"))
                 else:
                     shutil.copy2(src, dst)
             jobs = str(os.cpu_count() or 1)

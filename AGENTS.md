@@ -35,6 +35,8 @@ python3 tests/test_core.py
 python3 tests/test_tensor_v.py      # tensor-v: root, sample, witness, tamper
 python3 tests/test_tensor_v_gate.py # the two-request commit/audit protocol
 python3 tests/test_local.py        # needs a local Anubis checkout (ANUBIS_SRC)
+python3 tests/test_crowdsec.py     # CrowdSec PoW/key/submit + optional e2e
+tests/run-crowdsec-gate.sh         # local gate from a CrowdSec checkout (Go)
 python3 tests/test_versions.py
 python3 src/nvidia/ptx/test_ptx.py        # SHA-256 PTX via the simulator
 python3 src/nvidia/ptx/test_hashx_ptx.py  # HashX PTX via the simulator + hashx.c
@@ -86,7 +88,8 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 
 | path | contents |
 |---|---|
-| `src/core/anubis_solver.c` | core: hashing, search loop, backend dispatch, verification |
+| `src/core/anubis_solver.c` | core: hashing, search loop, backend dispatch, verification, CrowdSec PoW/key/submit |
+| `3rd_party/quickjs/` | QuickJS-ng, compiled hidden into the .so for `K_epoch` extraction |
 | `src/hashx/hashx.c/.h` | HashX generator, interpreter, x86-64/AArch64 JITs (LGPL-3.0) |
 | `src/cpu/x64/*.s`, `src/cpu/arm/*.s` | hand-written SHA-256 kernels: AVX2/AVX-512/SHA-NI, and NEON/SVE2 |
 | `src/meatrider/` | the Bitcoin-header tier: the portable reference, `meatrider_*` clones of the CPU kernels, one kernel per accelerator, the backend table, the PTX kernel, and a README that says which byte is what |

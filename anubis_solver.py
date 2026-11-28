@@ -95,6 +95,8 @@ ANUBIS_OK = 0
 ANUBIS_ERR_ARG = 1
 ANUBIS_ERR_UNSOLVED = 2
 ANUBIS_ERR_INTERNAL = 3
+ANUBIS_ERR_UNSUPPORTED = 4
+ANUBIS_ERR_TIMEOUT = 5
 
 # Backend bits, mirroring ANUBIS_BACKEND_* in include/anubis-solver.h.
 BACKEND_BITS = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20)
@@ -104,6 +106,8 @@ _RC_TEXT = {
     ANUBIS_ERR_ARG: "invalid argument",
     ANUBIS_ERR_UNSOLVED: "no solution found",
     ANUBIS_ERR_INTERNAL: "internal error (thread/allocation failure)",
+    ANUBIS_ERR_UNSUPPORTED: "not supported by this build",
+    ANUBIS_ERR_TIMEOUT: "timed out",
 }
 
 _HERE = Path(__file__).resolve().parent
@@ -401,6 +405,96 @@ class _Native:
             lib.anubis_meatrider_difficulty_for_usd.argtypes = [
                 ctypes.c_double, ctypes.c_double,
             ]
+
+        # CrowdSec AppSec challenge (2.51). Optional: an older .so lacks it.
+        self._has_crowdsec = hasattr(lib, "anubis_crowdsec_pow")
+        if self._has_crowdsec:
+            lib.anubis_crowdsec_js_available.restype = ctypes.c_int
+            lib.anubis_crowdsec_js_available.argtypes = []
+            lib.anubis_crowdsec_pow.restype = ctypes.c_int
+            lib.anubis_crowdsec_pow.argtypes = [
+                ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_double,
+                ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.anubis_crowdsec_verify.restype = ctypes.c_int
+            lib.anubis_crowdsec_verify.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int,
+            ]
+            lib.anubis_crowdsec_key.restype = ctypes.c_int
+            lib.anubis_crowdsec_key.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_int), ctypes.c_double,
+                ctypes.c_char_p, ctypes.c_size_t,
+            ]
+            lib.anubis_crowdsec_submit.restype = ctypes.c_int
+            lib.anubis_crowdsec_submit.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+            ]
+
+    # -- CrowdSec AppSec challenge ---------------------------------------
+    def crowdsec_js_available(self) -> bool:
+        if not self._has_crowdsec:
+            return False
+        return bool(self.lib.anubis_crowdsec_js_available())
+
+    def crowdsec_pow(self, salt: str, difficulty: int, threads: int = 0,
+                     budget_ms: float = 0.0) -> tuple[str, str, float]:
+        """sha256(salt||base36(nonce)) with `difficulty` leading zero bits."""
+        if not self._has_crowdsec:
+            raise SolverError("this libanubis_solver.so has no crowdsec support")
+        nonce = ctypes.create_string_buffer(32)
+        digest = ctypes.create_string_buffer(65)
+        elapsed = ctypes.c_double(0.0)
+        rc = self.lib.anubis_crowdsec_pow(
+            salt.encode(), int(difficulty), int(threads), float(budget_ms),
+            nonce, 32, digest, ctypes.byref(elapsed),
+        )
+        if rc != ANUBIS_OK:
+            raise SolverError(f"crowdsec pow failed: {_RC_TEXT.get(rc, rc)}")
+        return nonce.value.decode(), digest.value.decode(), float(elapsed.value)
+
+    def crowdsec_verify(self, salt: str, nonce: str, difficulty: int) -> bool:
+        if not self._has_crowdsec:
+            raise SolverError("this libanubis_solver.so has no crowdsec support")
+        rc = self.lib.anubis_crowdsec_verify(
+            salt.encode(), str(nonce).encode(), int(difficulty)
+        )
+        if rc not in (ANUBIS_OK, ANUBIS_ERR_UNSOLVED):
+            raise SolverError(f"crowdsec verify failed: {_RC_TEXT.get(rc, rc)}")
+        return rc == ANUBIS_OK
+
+    def crowdsec_key(self, module_js: str, timeout_ms: float = 3000.0) -> tuple[str, int]:
+        """Run the page's module in QuickJS and capture {key, epoch}."""
+        if not self._has_crowdsec:
+            raise SolverError("this libanubis_solver.so has no crowdsec support")
+        key = ctypes.create_string_buffer(65)
+        epoch = ctypes.c_int(0)
+        err = ctypes.create_string_buffer(512)
+        rc = self.lib.anubis_crowdsec_key(
+            module_js.encode(), key, 65, ctypes.byref(epoch), float(timeout_ms),
+            err, len(err),
+        )
+        if rc != ANUBIS_OK:
+            detail = err.value.decode() or _RC_TEXT.get(rc, str(rc))
+            raise SolverError(f"crowdsec key extraction failed: {detail}")
+        return key.value.decode(), int(epoch.value)
+
+    def crowdsec_submit(self, key_hex: str, r: str, ts: str, nonce: str,
+                        fingerprint_json: str) -> tuple[str, str]:
+        if not self._has_crowdsec:
+            raise SolverError("this libanubis_solver.so has no crowdsec support")
+        f = ctypes.create_string_buffer(len(fingerprint_json) * 2 + 64)
+        sig = ctypes.create_string_buffer(65)
+        rc = self.lib.anubis_crowdsec_submit(
+            key_hex.encode(), r.encode(), ts.encode(), str(nonce).encode(),
+            fingerprint_json.encode(), f, len(f), sig, 65,
+        )
+        if rc != ANUBIS_OK:
+            raise SolverError(f"crowdsec submit failed: {_RC_TEXT.get(rc, rc)}")
+        return f.value.decode(), sig.value.decode()
 
     @property
     def version(self) -> str:
@@ -884,6 +978,156 @@ def parse_challenge(html: str) -> AnubisChallenge | None:
 
 
 # ---------------------------------------------------------------------------
+# CrowdSec AppSec challenge mode
+# ---------------------------------------------------------------------------
+
+CROWDSEC_SUBMIT_PATH = "/crowdsec-internal/challenge/submit"
+CROWDSEC_DIFFICULTY = {
+    "disabled": 0,
+    "low": 18,
+    "medium": 20,
+    "high": 22,
+    "impossible": 256,
+}
+
+_CROWDSEC_PARAMS_RE = re.compile(
+    r'<script[^>]*>\s*var\s+_powD=(\d+)\s*,\s*_powP="([^"]*)"\s*,'
+    r'\s*_powM="([^"]*)"\s*,\s*_ts="([^"]*)"\s*,\s*_r="([^"]*)"',
+    re.S | re.I,
+)
+_CROWDSEC_MODULE_RE = re.compile(
+    r'<script[^>]*type="module"[^>]*>(.*?)</script>', re.S | re.I
+)
+
+
+@dataclass
+class CrowdSecChallenge:
+    """One CrowdSec AppSec challenge, as served in the page."""
+
+    difficulty: int
+    salt: str              # _powP, the PoW prefix
+    salt_mac: str          # _powM, HMAC over salt/r/ts/difficulty
+    timestamp: str         # _ts, UnixNano as text
+    seed: str              # _r, per-challenge nonce
+    module_js: str         # the <script type="module"> body (K lives here)
+    submit_path: str = CROWDSEC_SUBMIT_PATH
+
+    @classmethod
+    def from_html(cls, html: str,
+                  submit_path: str = CROWDSEC_SUBMIT_PATH) -> CrowdSecChallenge | None:
+        """Parse a challenge page; None when it is not one."""
+        match = _CROWDSEC_PARAMS_RE.search(html)
+        if match is None:
+            return None
+        modules = _CROWDSEC_MODULE_RE.findall(html)
+        if not modules:
+            raise ChallengeError("crowdsec challenge page has no module script")
+        # The per-epoch module is the one that carries the reserved hook name;
+        # the static bundle has it too, so prefer the last occurrence when both
+        # are present as one script (they are concatenated server-side).
+        module = modules[-1]
+        return cls(
+            difficulty=int(match.group(1)),
+            salt=match.group(2),
+            salt_mac=match.group(3),
+            timestamp=match.group(4),
+            seed=match.group(5),
+            module_js=module,
+            submit_path=submit_path,
+        )
+
+    def solve(
+        self,
+        solver: AnubisSolver,
+        *,
+        fingerprint: str | None = None,
+        threads: int | None = None,
+    ) -> CrowdSecSolution:
+        """Recover K_epoch, do the PoW, and build the submit form fields."""
+        started = time.perf_counter()
+        if fingerprint is None:
+            fingerprint = crowdsec_fingerprint()
+        key_hex, epoch = solver.crowdsec_key(self.module_js)
+        nonce, digest, _ = solver.crowdsec_pow(
+            self.salt, self.difficulty, threads if threads is not None else 0
+        )
+        f, sig = solver.crowdsec_submit(
+            key_hex, self.seed, self.timestamp, nonce, fingerprint
+        )
+        payload = {
+            "f": f,
+            "r": self.seed,
+            "ts": self.timestamp,
+            "sig": sig,
+            "n": nonce,
+            "p": self.salt,
+            "m": self.salt_mac,
+            "d": str(self.difficulty),
+            "u": "/",
+        }
+        return CrowdSecSolution(
+            challenge=self,
+            key_hex=key_hex,
+            epoch=epoch,
+            nonce=nonce,
+            digest=digest,
+            fingerprint=fingerprint,
+            payload=payload,
+            elapsed_ms=(time.perf_counter() - started) * 1000.0,
+        )
+
+
+@dataclass
+class CrowdSecSolution:
+    challenge: CrowdSecChallenge
+    key_hex: str
+    epoch: int
+    nonce: str
+    digest: str
+    fingerprint: str
+    payload: dict[str, str]
+    elapsed_ms: float
+
+
+def parse_crowdsec_challenge(html: str) -> CrowdSecChallenge | None:
+    """Extract the CrowdSec challenge from an AppSec challenge page."""
+    return CrowdSecChallenge.from_html(html)
+
+
+def crowdsec_fingerprint(url: str = "/") -> str:
+    """A minimal, internally consistent fingerprint.
+
+    The server only JSON-unmarshals this; it is not proof of anything. The
+    defaults describe an ordinary non-automated browser so rules that look at
+    `fastBotDetection` see a clean value.
+    """
+    return json.dumps(
+        {
+            "signals": {
+                "automation": {
+                    "webdriver": False,
+                    "webdriverWritable": False,
+                    "selenium": False,
+                    "cdp": False,
+                    "playwright": False,
+                },
+                "device": {"cpuCount": 8, "memory": 8, "platform": "Linux x86_64"},
+                "browser": {"userAgent": "", "features": {"bitmask": "0"}},
+                "locale": {"language": "en-US", "timezone": "UTC"},
+                "contexts": {},
+            },
+            "fsid": "anubis-crowdsec-solver",
+            "nonce": "",
+            "time": int(time.time() * 1000),
+            "url": url,
+            "fastBotDetection": False,
+            "fastBotDetectionDetails": {},
+        },
+        separators=(",", ":"),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Solver
 # ---------------------------------------------------------------------------
 
@@ -914,6 +1158,36 @@ class AnubisSolver:
         # default (on), so the environment variable is not silently overridden.
         if verify_tpu is not None:
             self._native.set_tpu_verify(verify_tpu)
+
+    # -- CrowdSec AppSec challenge ---------------------------------------
+    @property
+    def crowdsec_js(self) -> bool:
+        """True when this .so can run the module and recover K_epoch."""
+        return self._native.crowdsec_js_available()
+
+    def crowdsec_pow(self, salt: str, difficulty: int, threads: int | None = None,
+                     budget_ms: float | None = None) -> tuple[str, str, float]:
+        """Mine sha256(salt||base36(nonce)) with `difficulty` zero bits."""
+        return self._native.crowdsec_pow(
+            salt,
+            int(difficulty),
+            self.threads if threads is None else int(threads),
+            self.budget_ms if budget_ms is None else float(budget_ms),
+        )
+
+    def crowdsec_verify(self, salt: str, nonce: str, difficulty: int) -> bool:
+        return self._native.crowdsec_verify(salt, nonce, difficulty)
+
+    def crowdsec_key(self, module_js: str, timeout_ms: float = 3000.0) -> tuple[str, int]:
+        """Recover {K_epoch, epoch} by running the page's module in QuickJS."""
+        return self._native.crowdsec_key(module_js, timeout_ms)
+
+    def crowdsec_submit(self, key_hex: str, r: str, ts: str, nonce: str,
+                        fingerprint_json: str) -> tuple[str, str]:
+        """Build the `f` and `sig` form fields for the submit POST."""
+        return self._native.crowdsec_submit(
+            key_hex, r, ts, str(nonce), fingerprint_json
+        )
 
     # -- introspection ----------------------------------------------------
     @property
@@ -1448,6 +1722,116 @@ class AnubisClient:
             raise ChallengeError("no anubis challenge present at " + page_url)
 
         return self._solve_and_pass(self._abs(page_url), challenge)
+
+
+
+class CrowdSecClient:
+    """A requests-compatible session that solves CrowdSec AppSec challenges.
+
+    The flow is the browser's: GET the page, recover ``K_epoch`` from the
+    obfuscated module with QuickJS, mine ``sha256(salt||base36(nonce))``, sign
+    the submission, POST it, then repeat the GET with the challenge cookie.
+    """
+
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8925",
+        *,
+        solver: AnubisSolver | None = None,
+        session: requests.Session | None = None,
+        user_agent: str = "anubis-crowdsec-client/1.0 (+python-ctypes)",
+        timeout: float = 30.0,
+        max_attempts: int = 4,
+        lib_path: str | os.PathLike | None = None,
+        threads: int | None = None,
+        fingerprint: str | None = None,
+        verify_gpu: bool = True,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.session = session if session is not None else requests.Session()
+        self.session.headers.setdefault("User-Agent", user_agent)
+        self.timeout = timeout
+        self.max_attempts = max_attempts
+        self.threads = threads
+        self.fingerprint = fingerprint
+        self.solver = solver or AnubisSolver(
+            lib_path=lib_path, threads=threads, verify_gpu=verify_gpu
+        )
+        self.solutions: list[CrowdSecSolution] = []
+
+    def close(self) -> None:
+        close = getattr(self.session, "close", None)
+        if callable(close):
+            close()
+
+    def __enter__(self) -> CrowdSecClient:
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        self.close()
+        return False
+
+    def _abs(self, url: str) -> str:
+        if url.startswith(("http://", "https://")):
+            return url
+        return self.base_url + ("" if url.startswith("/") else "/") + url
+
+    @staticmethod
+    def is_challenge(resp: requests.Response) -> bool:
+        """Cheap shape check, so an ordinary page is never parsed as one."""
+        text = resp.text
+        return "_powD=" in text and 'type="module"' in text
+
+    def pass_challenge(self, page_url: str = "/") -> CrowdSecSolution:
+        """Fetch a challenge page, solve it, POST the answer, return it."""
+        resp = self.session.get(self._abs(page_url), timeout=self.timeout)
+        challenge = parse_crowdsec_challenge(resp.text)
+        if challenge is None:
+            raise ChallengeError("no crowdsec challenge at " + page_url)
+        return self._solve_and_submit(challenge)
+
+    def _solve_and_submit(self, challenge: CrowdSecChallenge) -> CrowdSecSolution:
+        solution = challenge.solve(
+            self.solver,
+            fingerprint=self.fingerprint,
+            threads=self.threads,
+        )
+        self.solutions.append(solution)
+        posted = self.session.post(
+            self._abs(challenge.submit_path),
+            data=solution.payload,
+            timeout=self.timeout,
+        )
+        try:
+            status = posted.json().get("status")
+        except ValueError:
+            status = None
+        if status != "ok":
+            raise ChallengeError(
+                f"crowdsec submission rejected ({posted.status_code}): "
+                f"{posted.text[:200]}"
+            )
+        return solution
+
+    def get(self, path: str = "/", **kwargs: Any) -> requests.Response:
+        """GET a URL, solving a CrowdSec challenge on the way."""
+        url = self._abs(path)
+        kwargs.setdefault("timeout", self.timeout)
+        resp = self.session.get(url, **kwargs)
+
+        for _ in range(self.max_attempts):
+            if not self.is_challenge(resp):
+                return resp
+            challenge = parse_crowdsec_challenge(resp.text)
+            if challenge is None:
+                raise ChallengeError(
+                    "page looks like a crowdsec challenge but no parameters "
+                    "were found"
+                )
+            self._solve_and_submit(challenge)
+            resp = self.session.get(url, **kwargs)
+
+        return resp
 
 
 # ---------------------------------------------------------------------------

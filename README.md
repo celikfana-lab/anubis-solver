@@ -1032,6 +1032,75 @@ node betterAnusbis/tests_js_meatrider.mjs    # the page: pure JS, wasm driver, A
 | v1.17.0 – v1.21.3 | `{"challenge": "<hex>", "rules": {...}}` | challenge is a string, no `id` |
 | v1.22.0 – latest | `{"challenge": {"id", "randomData", ...}, "rules": {...}}` | current shape; `id` is sent to `pass-challenge` |
 
+## CrowdSec AppSec challenge mode
+
+CrowdSec's WAF can answer a suspicious request with its own proof-of-work gate
+(`pkg/appsec/challenge`). It is one algorithm, not seven:
+
+- **PoW**: `sha256(powSalt || base36(nonce))` must have `difficulty` leading
+  zero bits. `low`/`medium`/`high` are 18/20/22 bits; `impossible` is 256 and is
+  a hard block, never a puzzle.
+- **The wall**: the submission is signed with `s = HMAC(K_epoch, r)`, and
+  `K_epoch` is only delivered inside a per-epoch module obfuscated by
+  javascript-obfuscator (high preset: RC4 string array, split strings, control
+  flow, debug protection). There is no plaintext or base64 copy of it.
+
+The `.so` now does both. With QuickJS compiled in (`QUICKJS ?= auto`, the
+default when `3rd_party/quickjs/` is present — it is an upstream checkout, like
+`3rd_party/curl_cffi`, so `git clone https://github.com/quickjs-ng/quickjs
+3rd_party/quickjs` before building, or pass `QUICKJS=0`) `anubis_crowdsec_key()`
+runs that module under memory/stack/deadline caps and captures the hook's
+`{key, epoch}`; `anubis_crowdsec_pow()` mines the nonce; `anubis_crowdsec_submit()` derives
+`s`, `f` and `sig`. Nothing about the key or the HTTP flow leaves the library
+except the form fields.
+
+```python
+from anubis_solver import CrowdSecClient
+
+with CrowdSecClient("https://protected.example") as client:
+    resp = client.get("/")
+    print(resp.status_code, resp.text[:200])
+```
+
+Lower level:
+
+```python
+from anubis_solver import AnubisSolver, parse_crowdsec_challenge
+
+challenge = parse_crowdsec_challenge(html)     # None on an ordinary page
+solver = AnubisSolver(threads=8)
+key_hex, epoch = solver.crowdsec_key(challenge.module_js)
+nonce, digest, ms = solver.crowdsec_pow(challenge.salt, challenge.difficulty)
+f, sig = solver.crowdsec_submit(key_hex, challenge.seed, challenge.timestamp,
+                                nonce, fingerprint_json)
+```
+
+C:
+
+```c
+char key[65], nonce[32], f[4096], sig[65];
+int epoch;
+anubis_crowdsec_key(module_js, key, sizeof key, &epoch, 3000, NULL, 0);
+anubis_crowdsec_pow(salt, difficulty, 8, 0, nonce, sizeof nonce, NULL, NULL);
+anubis_crowdsec_submit(key, r, ts, nonce, fingerprint_json, f, sizeof f, sig, sizeof sig);
+```
+
+Notes:
+
+- Keys rotate every 5 minutes by default, and every challenge in an epoch shares
+  the same `K_epoch`; extract once per epoch, not once per request.
+- The PoW and submit helpers exist even in a `QUICKJS=0` build; only the key
+  extractor reports `ANUBIS_ERR_UNSUPPORTED` there.
+- `make QUICKJS=0` keeps the `.so` at its previous size; QuickJS adds roughly
+  1.4 MB and its symbols are compiled hidden, so the public ABI is unchanged.
+- Execution is capped: 128 MB heap, 512 KiB JS stack, 2.5 s wall clock. The
+  module's `debugProtection` recursion is expected and is caught by its own JS
+  `try/catch` at the stack limit.
+- Authorized use only, as with every other tier here.
+
+See [docs/crowdsec.md](docs/crowdsec.md) for the protocol walk-through and the
+end-to-end test harness.
+
 ## GPU backends
 
 GPU use is opt-in and verified; the CPU is always available. Dispatch order:

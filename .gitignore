@@ -38,6 +38,7 @@ bindings/rust/target/
 
 # vendored trees from upstream checkouts; not part of this repository
 /3rd_party/curl_cffi/
+/3rd_party/quickjs/
 /betterAnusbis/3rd_party/
 
 # standalone TPU backend self-test binary (src/google/tpu/Makefile)

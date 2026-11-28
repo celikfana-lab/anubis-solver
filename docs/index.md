@@ -6,6 +6,7 @@ Start with [BEGINNER.md](../BEGINNER.md) if this is your first run.
 |---|---|
 | [python.md](python.md) | the Python library: solver, challenges, client, sessions |
 | [c-api.md](c-api.md) | the C ABI: solve/verify/utility functions, linking, dlopen |
+| [crowdsec.md](crowdsec.md) | CrowdSec AppSec challenge: PoW, K_epoch via QuickJS, submit signing |
 | [bindings.md](bindings.md) | Node (koffi FFI) and Go (cgo) bindings over the same .so |
 | [mcp.md](mcp.md) | the C MCP server: tools, browser TLS impersonation, registering it with a client |
 | [api-service.md](api-service.md) | the C HTTP API service: `/v1/solve`, `/v1/verify`, `/v1/fetch`, `/v1/fetch_raw`, `/v1/dump_headers`, `/v1/backends` |

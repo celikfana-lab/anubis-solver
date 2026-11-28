@@ -4102,12 +4102,12 @@ int anubis_sha256_hex(const char *data, size_t len, char *out_hex) {
 
 ANUBIS_EXPORT
 const char *anubis_solver_version(void) {
-    return "2.50";
+    return "2.60";
 }
 
 ANUBIS_EXPORT
 const char *anubis_solver_codename(void) {
-    return "mule";
+    return "handHold";
 }
 
 /* The sentence the chip answers with when BAR0 0x0FC is probed, kept here

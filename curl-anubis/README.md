@@ -119,7 +119,7 @@ solved again.
 
 ## What it costs
 
-Measured against `betterAnusbis` 2.50 on one core, this machine, three runs each:
+Measured against `betterAnusbis` 2.60 on one core, this machine, three runs each:
 
 | difficulty | expected hashes | solve |
 |---|---:|---:|

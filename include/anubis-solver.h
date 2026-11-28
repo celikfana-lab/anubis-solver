@@ -42,10 +42,10 @@ extern "C" {
  * Introspection
  * ------------------------------------------------------------------ */
 
-/* Library version, e.g. "2.50". */
+/* Library version, e.g. "2.60". */
 ANUBIS_API const char *anubis_solver_version(void);
 
-/* Release codename, e.g. "mule". */
+/* Release codename, e.g. "handHold". */
 ANUBIS_API const char *anubis_solver_codename(void);
 
 /* ------------------------------------------------------------------ *

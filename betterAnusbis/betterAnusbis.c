@@ -76,8 +76,8 @@
 
 /* ----------------------------------------------------------------- config */
 
-#define VERSION "2.50"
-#define CODENAME "mule"
+#define VERSION "2.60"
+#define CODENAME "handHold"
 #define API_PREFIX "/.within.website/x/cmd/anubis/api/"
 #define DEFAULT_COOKIE_PREFIX "techaro.lol-anubis"
 #define MAX_HEADER 32768

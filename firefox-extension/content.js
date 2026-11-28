@@ -190,6 +190,143 @@
     }
   }
 
+  // ---- the 3-second fallback: snake -----------------------------------
+  //
+  // A solve that has taken this long is not going to finish while you watch, so
+  // the page turns into a game instead of a bar that stopped moving. The solve
+  // keeps running in the background; the overlay goes away the moment the answer
+  // lands, and the page navigates. The board logic is snake.js (no DOM).
+  const SNAKE_AFTER_MS = 3000;
+  let snake = null;
+  let snakeArmed = false;
+
+  function drawSnake() {
+    if (!snake) return;
+    const { ctx, game } = snake;
+    const cell = 16;
+    const w = AnubisSnake.COLS * cell;
+    const h = AnubisSnake.ROWS * cell;
+    ctx.fillStyle = "#0b0e13";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.045)";
+    ctx.lineWidth = 1;
+    for (let x = 1; x < AnubisSnake.COLS; x++) {
+      ctx.beginPath(); ctx.moveTo(x * cell + 0.5, 0); ctx.lineTo(x * cell + 0.5, h); ctx.stroke();
+    }
+    for (let y = 1; y < AnubisSnake.ROWS; y++) {
+      ctx.beginPath(); ctx.moveTo(0, y * cell + 0.5); ctx.lineTo(w, y * cell + 0.5); ctx.stroke();
+    }
+    ctx.fillStyle = "#f78166";
+    ctx.fillRect(game.food.x * cell + 3, game.food.y * cell + 3, cell - 6, cell - 6);
+    game.snake.forEach((part, i) => {
+      ctx.fillStyle = i === 0 ? "#8fe3a8" : "#58c8ff";
+      ctx.fillRect(part.x * cell + 1, part.y * cell + 1, cell - 2, cell - 2);
+    });
+    if (game.dead || game.paused) {
+      ctx.fillStyle = "rgba(11, 14, 19, 0.72)";
+      ctx.fillRect(0, h / 2 - 22, w, 44);
+      ctx.fillStyle = "#e6e9f0";
+      ctx.font = "13px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(game.dead ? "game over — r to retry" : "paused — space to resume",
+                   w / 2, h / 2 + 4);
+      ctx.textAlign = "start";
+    }
+    snake.score.textContent = `score ${game.score}`;
+  }
+
+  function snakeTick() {
+    if (!snake) return;
+    const g = snake.game;
+    AnubisSnake.step(g);
+    drawSnake();
+    snake.timer = setTimeout(snakeTick, g.dead ? 900 : AnubisSnake.tickMs(g.score));
+  }
+
+  function onSnakeKey(e) {
+    if (!snake) return;
+    const g = snake.game;
+    if (e.key === " ") {
+      e.preventDefault();
+      g.paused = !g.paused;
+      drawSnake();
+      return;
+    }
+    if (e.key === "r" || e.key === "R") {
+      e.preventDefault();
+      snake.game = AnubisSnake.create();
+      drawSnake();
+      return;
+    }
+    const dir = AnubisSnake.KEYS[e.key];
+    if (dir) {
+      e.preventDefault();
+      AnubisSnake.turn(g, dir);
+    }
+  }
+
+  function showSnake() {
+    if (snake) return;
+    const root = document.createElement("div");
+    root.id = "anubis-snake";
+    root.setAttribute("role", "dialog");
+    root.setAttribute("aria-label", "snake while the challenge finishes");
+    const card = document.createElement("div");
+    card.className = "as-card";
+    const title = document.createElement("p");
+    title.className = "as-title";
+    title.textContent = "solving in the background — snake while you wait";
+    const canvas = document.createElement("canvas");
+    canvas.width = AnubisSnake.COLS * 16;
+    canvas.height = AnubisSnake.ROWS * 16;
+    canvas.tabIndex = 0;
+    canvas.setAttribute("aria-label", "snake board; arrow keys or WASD to steer");
+    const hint = document.createElement("p");
+    hint.className = "as-hint";
+    hint.textContent = "arrows / WASD to steer · space pauses · r restarts";
+    const score = document.createElement("p");
+    score.className = "as-score";
+    card.append(title, canvas, hint, score);
+    root.appendChild(card);
+    document.documentElement.appendChild(root);
+
+    snake = { root, canvas, ctx: canvas.getContext("2d"), score, game: AnubisSnake.create(), timer: 0 };
+    canvas.addEventListener("click", () => canvas.focus());
+    window.addEventListener("keydown", onSnakeKey, true);
+    canvas.focus();
+    drawSnake();
+    snake.timer = setTimeout(snakeTick, AnubisSnake.tickMs(0));
+  }
+
+  function hideSnake() {
+    if (!snake) return;
+    clearTimeout(snake.timer);
+    window.removeEventListener("keydown", onSnakeKey, true);
+    snake.root.remove();
+    snake = null;
+  }
+
+  function maybeSnake() {
+    const solving = state.started && state.phase !== "done" && state.phase !== "error";
+    if (!solving) {
+      hideSnake();
+      return;
+    }
+    const elapsed = performance.now() - state.started;
+    if (elapsed >= SNAKE_AFTER_MS) {
+      showSnake();
+      return;
+    }
+    // The host streams progress frames, but a quiet solver means no repaints, so
+    // arm a timer instead of waiting for the next paint() that may never come.
+    if (!snakeArmed) {
+      snakeArmed = true;
+      setTimeout(() => {
+        if (state.started && state.phase !== "done" && state.phase !== "error") showSnake();
+      }, Math.max(0, SNAKE_AFTER_MS - elapsed));
+    }
+  }
+
   function paint(force) {
     ensureStyle();
     // The page's own solver cannot start (its wasm is cancelled), so it paints
@@ -227,6 +364,7 @@
       panelRefs.pct.textContent = `${pct.toFixed(0)}%`;
       panelRefs.rate.textContent = humanRate(state.rate);
     }
+    maybeSnake();
   }
 
   // A bar cannot show progress it does not know: while the host has no measured
@@ -246,7 +384,24 @@
         background-size: 60% 100%;
         background-repeat: no-repeat;
         animation: anubis-indeterminate 1.4s linear infinite;
-      }`;
+      }
+      /* a slow solve turns the page into snake, see snake.js */
+      #anubis-snake {
+        position: fixed; inset: 0; z-index: 2147483000;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(8, 10, 14, 0.9);
+      }
+      #anubis-snake .as-card {
+        background: #12141a; border: 1px solid #2b3040; border-radius: 12px;
+        padding: 14px 16px 12px; color: #e6e9f0;
+        font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+      }
+      #anubis-snake .as-title { margin: 0 0 8px; color: #98a0b3; }
+      #anubis-snake canvas { display: block; border-radius: 6px; background: #0b0e13; }
+      #anubis-snake canvas:focus { outline: 1px solid #2b3040; }
+      #anubis-snake .as-hint { margin: 8px 0 0; color: #6b7280; }
+      #anubis-snake .as-score { margin: 6px 0 0; color: #8fe3a8; }`;
     document.documentElement.appendChild(style);
   }
 

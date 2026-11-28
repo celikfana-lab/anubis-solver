@@ -36,6 +36,16 @@ alone because it is still true. `node test-copy.js` checks the targeting
 ![the takeover page: Hijacked Anubis headline, the anti-anti-AI mascot, the live
 status line, and Anubis's own prose and credits replaced](../docs/img/firefox-takeover.png)
 
+If a solve takes longer than three seconds -- a high difficulty on a CPU-only
+machine, a host that is restarting, a GPU that decided to have a nap -- the page
+stops pretending the bar is going to move and turns into a playable snake game
+instead (`snake.js` for the board, `content.js` for the canvas). Arrows or WASD
+steer, space pauses, `r` restarts, it speeds up as it grows, and it disappears the
+moment the answer lands and the page navigates. The solve keeps running the whole
+time: the game is not the work, it is what you get instead of a frozen progress
+bar. `node test-snake.js` checks the board (27 checks: growth, walls, a snake
+eating itself, ignored 180s, the speed floor, the key map).
+
 The progress bar no longer invents a denominator. A solve stops at its first
 qualifying nonce, and every `solve` call pays a fixed start-up cost, so probing
 the rate with short searches measured 1.8-127 MH/s on an engine that actually
@@ -200,6 +210,7 @@ node test-block.js --url http://127.0.0.1:8080/  # ...and against a live challen
 node test-stats.js                               # the panel's arithmetic (21 checks)
 node test-look.js                                # the mascot/headline odds (13 checks)
 node test-copy.js                                # the page prose/credits swap (21 checks)
+node test-snake.js                               # the 3-second fallback game (27 checks)
 node test-webgpu.js                              # shader nonce placement vs node crypto (25 checks)
 python3 test-native.py --start-gate              # betterAnusbis, sha256, difficulty 20
 python3 test-native.py --start-anubis            # the real Anubis, built from $ANUBIS_SRC

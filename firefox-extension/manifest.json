@@ -54,6 +54,7 @@
         "stats-store.js",
         "copy.js",
         "look.js",
+        "snake.js",
         "content.js"
       ],
       "run_at": "document_start",

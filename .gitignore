@@ -50,3 +50,7 @@ bindings/rust/target/
 
 dist/
 *.egg-info/
+
+# OC archive build output
+blog/public/
+web/blog/

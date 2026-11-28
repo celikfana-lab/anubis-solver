@@ -10,6 +10,7 @@ on:
     branches: [main]
     paths:
       - "web/**"
+      - "blog/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -60,6 +61,13 @@ jobs:
           exit "$rc"
 
       - uses: actions/configure-pages@v5
+
+      # The OC archive in blog/ is built into the published site as /blog/.
+      # It is generated after the checks above so the hand-written docs site is
+      # what they lint; the builder has its own --check for relative links.
+      - name: Build the blog
+        run: |
+          python3 blog/build.py --out web/blog --check
 
       - uses: actions/upload-pages-artifact@v3
         with:

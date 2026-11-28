@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 340" role="img" aria-labelledby="t">
+  <title id="t">Kex: a brass key with a face and a small asset tag</title>
+  <defs>
+    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0d68a"/>
+      <stop offset=".45" stop-color="#d3a53a"/>
+      <stop offset="1" stop-color="#8a6b23"/>
+    </linearGradient>
+    <linearGradient id="shaft" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#c99a2f"/>
+      <stop offset=".35" stop-color="#efd489"/>
+      <stop offset=".75" stop-color="#c1912a"/>
+      <stop offset="1" stop-color="#7d5f1d"/>
+    </linearGradient>
+  </defs>
+
+  <!-- hanging ring -->
+  <circle cx="100" cy="26" r="12" fill="none" stroke="#8a6b23" stroke-width="5"/>
+  <circle cx="100" cy="40" r="4" fill="#8a6b23"/>
+
+  <!-- bow (the head of the key) -->
+  <circle cx="100" cy="100" r="58" fill="url(#brass)" stroke="#6f5418" stroke-width="2"/>
+  <ellipse cx="80" cy="76" rx="22" ry="12" fill="#f7e6b4" opacity=".35" transform="rotate(-28 80 76)"/>
+
+  <!-- the face -->
+  <circle cx="80" cy="92" r="8" fill="#191309"/>
+  <circle cx="120" cy="92" r="8" fill="#191309"/>
+  <circle cx="77.5" cy="89" r="2.4" fill="#f7e6b4" opacity=".9"/>
+  <circle cx="117.5" cy="89" r="2.4" fill="#f7e6b4" opacity=".9"/>
+  <path d="M86 116 Q100 126 114 116" fill="none" stroke="#191309" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- shaft -->
+  <rect x="88" y="156" width="24" height="146" rx="3" fill="url(#shaft)"/>
+  <rect x="92" y="160" width="5" height="138" fill="#f7e6b4" opacity=".28"/>
+
+  <!-- teeth -->
+  <rect x="110" y="236" width="30" height="15" rx="2" fill="url(#shaft)"/>
+  <rect x="110" y="264" width="22" height="13" rx="2" fill="url(#shaft)"/>
+  <circle cx="100" cy="302" r="2.6" fill="#6f5418"/>
+
+  <!-- asset tag, tied to the shaft -->
+  <g transform="rotate(9 142 186)">
+    <rect x="118" y="172" width="48" height="28" rx="4" fill="#171411" stroke="#d3a53a" stroke-width="1.6"/>
+    <text x="142" y="186" text-anchor="middle" font-family="ui-monospace, monospace"
+          font-size="9" fill="#d3a53a" letter-spacing="1">ASSET</text>
+    <text x="142" y="195" text-anchor="middle" font-family="ui-monospace, monospace"
+          font-size="8" fill="#9b9184" letter-spacing="1">88 MM</text>
+    <path d="M118 186 L112 184" stroke="#8a6b23" stroke-width="1.4"/>
+  </g>
+
+</svg>

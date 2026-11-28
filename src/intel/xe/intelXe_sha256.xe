@@ -4,6 +4,9 @@
 //
 //  Target   : gen12lp (Xe-LP: Tiger Lake, DG1, Alder Lake-P).
 //  Assembler: Intel Graphics Assembler (IGA), `iga64 -p 12p1 -a`.
+//
+//  Note     : no compiler was involved in this lane. Ad astra per aspera:
+//             the aspera is an IGA that is not in apt.
 //  Shape    : lane i solves nonce base+i; one 64-byte tail block with
 //             0x80 and the bit length, the nonce in W[0]; digest over the
 //             block; leading-zero test; branch past the write on a miss.

@@ -9,9 +9,18 @@
  * a hard runtime dependency; a machine without an Intel GPU falls back to
  * Vulkan/CPU.
  *
+ * Xe is fast, but not the human kind. This is the path that lets the iGPU
+ * inside a laptop earn its keep on the same wall the CPU is already climbing.
+ *
+ * Difficulty in this tier counts leading zero *bits*, not hex nibbles: 2x per
+ * step rather than 16x. We read the blog; the fast tier's old string compare
+ * never got the memo.
+ *
  * Environment:
  *   ANUBIS_NO_LEVELZERO=1     disable the backend
  *   ANUBIS_L0_CHUNK=N         work-items per dispatch (default 1<<22)
+ *                             4M work-items per dispatch is a lot of trust to
+ *                             put in a driver nobody here wrote.
  *   ZE_ENABLE_ALT_DRIVERS=... (driver discovery, standard Level Zero)
  */
 

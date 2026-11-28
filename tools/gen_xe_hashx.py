@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """gen_xe_hashx.py - emit the HashX kernel as Intel Xe (gen12lp) assembly.
 
+A program, not a message: this generator is a JIT wearing a trench coat, and the
+listing changes with every challenge. That is the interesting part, not a bug.
+
 The SHA-256 listing next door was written for one message; this one is written
 for one HashX *program*.  A HashX challenge is a program of up to 512
 instructions over eight 64-bit registers, so the honest hand-written form is a

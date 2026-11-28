@@ -3,6 +3,10 @@
  *
  * The HashX program is uploaded once; each work-item interprets it for one
  * nonce. Enabled with ANUBIS_GPU_HASHX=1; hits are re-verified on the CPU.
+ *
+ * Xe don't lie, you also used Claude. That aside was about the diagram, not
+ * the digest: the program here comes from SipHash-2-4 over the challenge
+ * bytes, which is also why this kernel has never once said "vibeslop".
  */
 
 #include <dlfcn.h>

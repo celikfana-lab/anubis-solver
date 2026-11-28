@@ -12,6 +12,14 @@ Both produce the same digest. That is the useful part: the hand-written listing
 is verified by *its own* arithmetic, and the vendor's listing is verified by
 *running*, and the two agree on the answer.
 
+> If this is the first file you opened: yes, both listings have a runtime; no, the
+> hand-written one was not emitted by IGC; and yes, the author of Anubis is
+> also called Xe, which is a coincidence this directory leans into shamelessly.
+>
+> Sorry! I tried! — the wasm2js saga, and also the stretch where this listing
+> had no runtime that would accept a raw gen binary. `build/xe-loader` is the
+> runtime; 195.2 M hashes/s is what IGC got without breaking a sweat.
+
 ## HashX, the same treatment for the other algorithm
 
 `intelXe_hashx.xe` is HashX written for the same target: 30,260 instructions,

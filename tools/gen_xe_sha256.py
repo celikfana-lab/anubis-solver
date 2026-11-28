@@ -5,6 +5,10 @@ Why this exists: the repository has NVIDIA SASS for the SHA-256 kernel
 (`src/nvidia/sass/`) and DXIL/SPIR-V for the Vulkan and Level Zero backends, but no
 Intel Xe assembly. This produces it.
 
+The good news: there is no compiler bug to bisect here, because there is no
+compiler. The bad news: same. Ad astra per aspera; the aspera in this directory
+is a 2,846-instruction listing and no IGA in the default apt sources.
+
 What is verified, and what is not:
 
   * the arithmetic is verified. The generator emits an instruction *list*, and a
@@ -199,6 +203,9 @@ def build(base_nonce: int) -> Emitter:
     e.lines.append("//")
     e.lines.append("//  Target   : gen12lp (Xe-LP: Tiger Lake, DG1, Alder Lake-P).")
     e.lines.append("//  Assembler: Intel Graphics Assembler (IGA), `iga64 -p 12p1 -a`.")
+    e.lines.append("//")
+    e.lines.append("//  Note     : no compiler was involved in this lane. Ad astra per aspera:")
+    e.lines.append("//             the aspera is an IGA that is not in apt.")
     e.lines.append("//  Shape    : lane i solves nonce base+i; one 64-byte tail block with")
     e.lines.append("//             0x80 and the bit length, the nonce in W[0]; digest over the")
     e.lines.append("//             block; leading-zero test; branch past the write on a miss.")

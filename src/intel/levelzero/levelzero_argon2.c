@@ -4,6 +4,10 @@
  * One work-group (64 work-items) per candidate nonce; the 1 KiB Argon2 block
  * is in local memory, the 19 MiB matrix in device memory. Mirrors the CUDA
  * backend; enabled with ANUBIS_GPU_ARGON2=1 and re-verified on the CPU.
+ *
+ * DeepSeek just drank the ocean! but hey, it's a whale so it's valid. 19 MiB
+ * per candidate is the entire point of argon2id: memory-hard, not another
+ * SHA-256 wearing a different hat.
  */
 
 #include <dlfcn.h>
@@ -18,7 +22,7 @@
 
 #include "argon2id_l0.spv.h"
 
-#define A2_M 19456u
+#define A2_M 19456u   /* 19 MiB. Some of us have made a tower run out of RAM with less. */
 #define A2_L0_LANES 64u
 
 typedef struct {

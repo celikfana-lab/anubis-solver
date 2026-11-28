@@ -1,6 +1,6 @@
 # Evolution: where this began
 
-Thirteen days of commits (`2026-11-11` → `2026-11-24`, 339 of them at the time
+Eighteen days of commits (`2026-11-11` → `2026-11-28`, 424 of them at the time
 of writing) plus the two weeks of code before the repository existed. Dates are from `git log`, and each
 chapter names the commits that carry it, so any claim here can be checked with
 `git show`. Nothing in this file is a feature: it is the story of why the
@@ -193,12 +193,66 @@ to turned out to have been right, which is a better ending than being wrong.
 The version string moves for the first time since 2.0.2, to **2.40** — said
 "two-point-forty", because 2.4.0 would understate the jump.
 
+## 13. Another vendor's wall (`11-28`)
+
+The first challenge here that Anubis did not write. CrowdSec's AppSec can answer
+a suspicious request with its own PoW landing page (`pkg/appsec/challenge`), and
+on the wire it looks almost too familiar: `sha256(salt || base36(nonce))` with
+`difficulty` leading zero bits, 18/20/22 for low/medium/high. The PoW took an
+afternoon.
+
+The wall was elsewhere. A submission is signed with `s = HMAC(K_epoch, r)`, and
+`K_epoch` is not in the page, not in a cookie, and not derivable from the salt
+MAC — that is HMAC with `K_epoch` as the *key*. It is delivered inside a
+per-epoch module compiled by javascript-obfuscator's high preset (RC4 string
+array, five-character string splitting, five wrapper layers, control-flow
+flattening, dead code, debug protection), and it reaches the page as executable
+JavaScript. The only thing that can read it is something that runs it.
+
+The static route was measured before it was abandoned: a 63 KB module, zero
+occurrences of the key, zero of its 8-character halves, and no base64 string
+that decoded to it. WebCrack is the right tool if the goal is readable source,
+but porting it to C would mean writing a JavaScript parser and evaluator to
+avoid linking a JavaScript engine. So the engine came in instead.
+
+QuickJS-ng is an optional `3rd_party/` checkout (`QUICKJS=auto|0|1`); its
+objects compile hidden, so none of its `JS_*`/`lre_*` symbols join the ABI. The
+module runs under a 128 MB heap cap, a 512 KiB JS stack and a 2.5 s deadline.
+Two details made it work:
+
+- the hook is installed as a property with a getter that returns the capture
+  function and a setter that swallows the static bundle's own assignment, so
+  the whole module script runs without splitting the bundle from the key
+  module;
+- the high preset's debug protection recurses on purpose. At 512 KiB the
+  recursion trips a catchable `InternalError`, its own `try/catch` eats it, and
+  execution continues to the hook. At the default 8 MB the recursion reached
+  the C stack first and took the process with it.
+
+The rest is arithmetic that was already here: a threaded base36 nonce search,
+and the `s`/`f`/`sig` derivation. d=12 lands in ~2 ms across eight threads; a
+59 KB module yields its key in ~0.3 s and the real page (static bundle plus
+dynamic module) in ~1 s. The `.so` grows from 915 KB to 2.35 MB with QuickJS,
+927 KB with `QUICKJS=0`.
+
+The honest boundary is the one every chapter has: this solves CrowdSec's
+challenge, not CrowdSec. `impossible` is a hard reject, a rule that denies
+instead of challenging leaves nothing to solve, and the fingerprint we send is a
+clean synthetic object rather than a measurement — operator rules that demand
+real signals can still say no. HTTP stayed in the client. The proof is complete;
+the admission decision is not ours.
+
+Commit `1361230`, tested end to end against the real `pkg/appsec/challenge` with
+a small Go gate: page, PoW, key, submit, cookie, protected page.
+
 ## What it is now
 
-- One `.so`, nine tiers (`fast`, `slow`, `sha256`, `argon2id`, `hashx`,
+- One `.so`, nine Anubis tiers (`fast`, `slow`, `sha256`, `argon2id`, `hashx`,
   `meatrider`, `tensor`, `tensor-v`, `metarefresh`), five backends plus a CPU
   fallback, a gate in one C file, and a browser path that needs no native code.
-- 339 commits in thirteen days at the time of writing, every number in
+- A second vendor's challenge: CrowdSec's AppSec PoW gate, including the
+  per-epoch key recovered from its obfuscated module by an embedded QuickJS.
+- 424 commits in eighteen days at the time of writing, every number in
   `SPEED.md` reproducible from a command printed next to it, and a
   `HALL_OF_SHAME.md` for the ones that were wrong — including this project's
   own.

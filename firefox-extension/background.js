@@ -29,20 +29,36 @@ const solving = new Map();
 /** tabIds whose challenge we took over: their own wasm module is cancelled */
 const challenged = new Set();
 
-browser.webRequest.onBeforeRequest.addListener(
-  (details) => {
-    if (details.tabId < 0 || !challenged.has(details.tabId)) return {};
-    // Only the module Anubis's own solver would compile (see block.js). The
-    // page keeps its scripts and its pass-challenge navigation.
-    if (typeof AnubisBlock !== "undefined" && AnubisBlock.isAnubisSolver(details.url)) {
-      console.log(`[anubis-native] blocked the page's wasm: ${details.url}`);
-      return { cancel: true };
-    }
-    return {};
-  },
-  { urls: ["*://*/*"], types: ["script", "xmlhttprequest", "other", "object_subrequest"] },
-  ["blocking"]
-);
+/* The page's own solver is cancelled so it cannot race ours. The blocking form
+ * needs the webRequestBlocking permission, which is privileged on Firefox for
+ * Android: registering with ["blocking"] there throws and would take the whole
+ * background script down with it (no native relay, no fallback tier). Register
+ * defensively and keep an observing listener when blocking is refused - the
+ * extension still works, the page's solver just also keeps running. */
+const anubisBlockFilter = {
+  urls: ["*://*/*"],
+  types: ["script", "xmlhttprequest", "other", "object_subrequest"],
+};
+function onAnubisRequest(details) {
+  if (details.tabId < 0 || !challenged.has(details.tabId)) return {};
+  // Only the module Anubis's own solver would compile (see block.js). The
+  // page keeps its scripts and its pass-challenge navigation.
+  if (typeof AnubisBlock !== "undefined" && AnubisBlock.isAnubisSolver(details.url)) {
+    console.log(`[anubis-native] blocked the page's wasm: ${details.url}`);
+    return { cancel: true };
+  }
+  return {};
+}
+try {
+  browser.webRequest.onBeforeRequest.addListener(onAnubisRequest, anubisBlockFilter, ["blocking"]);
+} catch (err) {
+  console.log(`[anubis-native] webRequest blocking is not available (${err}); observing only`);
+  try {
+    browser.webRequest.onBeforeRequest.addListener(onAnubisRequest, anubisBlockFilter);
+  } catch (err2) {
+    console.log(`[anubis-native] webRequest is not available at all (${err2})`);
+  }
+}
 
 browser.tabs.onRemoved.addListener((tabId) => {
   challenged.delete(tabId);
@@ -86,9 +102,23 @@ function solveForTab(tabId, tabUrl, challenge) {
 
   let port;
   try {
+    // Android has no native messaging at all: the API is missing rather than
+    // failing, so check before calling. The page is told to use its own engine
+    // in the catch block below, which is the same path a desktop without the
+    // host manifest takes.
+    if (typeof browser.runtime.connectNative !== "function") {
+      throw new Error("native messaging is not available in this browser");
+    }
     port = browser.runtime.connectNative(HOST);
   } catch (err) {
     solving.delete(tabId);
+    // connectNative can throw when no host manifest exists at all (rather than
+    // return a port that then disconnects). The page must still be told to use
+    // its own fallback engine, or it waits on a native solve that never starts.
+    relay(tabId, { event: "unavailable" });
+    browser.tabs
+      .sendMessage(tabId, { type: "anubis-native-mode", platform: platform() })
+      .catch(() => {});
     notify("native host not reachable", withInstallHint(String(err)));
     return;
   }
@@ -167,7 +197,10 @@ browser.runtime.onMessage.addListener((message, sender) => {
 
 // The toolbar button: re-run detection on the active tab (useful when the
 // content script ran before the challenge element existed, or for a retry).
-browser.browserAction.onClicked.addListener(async () => {
+// Android has no toolbar button object at all (and browserAction can be absent
+// in other shells); the extension is still usable from the page icon, so the
+// listener is registered conditionally rather than breaking the whole script.
+if (browser.browserAction?.onClicked) browser.browserAction.onClicked.addListener(async () => {
   const tab = await activeTab();
   if (!tab || !tab.id) return;
   if (solving.has(tab.id)) {
@@ -196,7 +229,14 @@ function withInstallHint(message) {
 }
 
 function notify(title, message) {
-  // notifications are best-effort: the call itself can fail on some desktops
-  browser.notifications.create({ type: "basic", title, message: message ?? "" }).catch(() => {});
+  // notifications are best-effort: absent on Android, and the call itself can
+  // fail on some desktops. The console line below is the part that always works.
+  try {
+    if (typeof browser.notifications?.create === "function") {
+      browser.notifications.create({ type: "basic", title, message: message ?? "" }).catch(() => {});
+    }
+  } catch {
+    /* a missing API is not a reason to break the solve path */
+  }
   console.log(`[anubis-native] ${title} — ${message ?? ""}`);
 }

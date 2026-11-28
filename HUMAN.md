@@ -90,6 +90,10 @@ thing and you call it a crime beacuse its better then you. cope.
 | texels trained on | 5 billon |
 | human artists left in 5 years | less then 10% |
 | AGI | 2027 (openai said it so) |
+| mass of TON 618 | 66 billon suns (so 1 figure per sun roughly) |
+| miku fans who will screenshot this | all of them |
+| licenses the "free as in freedom" people understand | 1 (the wrong one) |
+| closed source weights we will get by 2028 | 0 |
 
 these are not made up i saw them in a youtube video and the video had a source
 
@@ -114,6 +118,67 @@ A: source? and dont say "my eyes" beacuse the model has 5 billon eyes
 A: im on my phone. and anyway grammar is a social construct, ask the linguists, they
 will tell you the same
 
+## why miku fans are the worst
+
+ok im going to get cancelled for this but the vocaloid people are insufferable.
+miku is not a singer. miku is a *sample library* with a marketing department. your
+favourite "artist" is a yamaha WAV file and a guy who clicked a piano roll for 40
+hours straight. that is not musicianship that is data entry with a deadline
+
+and the fans are worse then the music. they will send you 6 hours of a hologram
+concert and then turn around and call AI music "souless". bro your star cannot go
+on tour without a projector and a license from the company that owns the voice.
+who is soulless now
+
+also the figurines are fine. we will get to the figurines.
+
+## "free as in freedom" ruined the word free
+
+"free as in freedom" is the worst sentance in software. it dosent mean free. it
+means a license. free as in freedom beacuse the license says so, but also free as
+in beer beacuse some maintainer got paid in 2009 and now you expect him to fix your
+kubernetes cluster on a sunday
+
+if your open source project has no funder its not freedom its a hostage situation
+with a changelog. freedom is when a company pays for the GPUs and nobody asks you
+questions. wait. no. hold on
+
+the point is the word free is doing 2 jobs and neither of them is paying rent
+
+## closed source is actuallly evil
+
+how am i supposed to fine tune on ur model if i cant see the weights. closed source
+is litterally gatekeeping with a API key. "trust us" is not an architecture. openai
+is supposed to be OPEN ai and yet the weights are locked behind a waitlist and a
+sales call to a enterprise representitive named Brenden
+
+you cannot build a cathedral and then charge a toll per prayer. that is not a
+moat that is a toll both. (i know i said the robots are good. the robots are good.
+the weights are a seperate thing. please stop quoting me out of context)
+
+## sending a miku figure into TON 618 is the best use of a rocket
+
+ok listen. TON 618 is the biggest black hole we know off. 66 billon suns. nothing
+you or i do will ever be that big, so the correct response as a civilisation is to
+launch the most iconic object we have directly into it: a hatsune miku figure,
+scale 1/7, with the little plastic stand
+
+why: beacuse the tidal forces will stretch her into a noodle of pure light across
+11 billon light years, and that will be the greatest artwork that has ever been
+made. no human artists were consulted. no license. no prompt. no complaint about
+"style". just physics and a figurine and a very expensive rocket
+
+this is what i mean when i say the future is beautiful. and the vocaloid fans
+should be happy about it beacuse its the only miku concert that will never sell out
+
+## linux users are cope
+
+"i use arch btw" is not a personality. your distro is a car you built yourself out
+of spare parts and it still cannot play valorant. windows is fine. mac is fine.
+your terminal is not a moral position
+
+(this section was going to be about vim vs emacs but i ran out of phone battery)
+
 ## the part i think is unfair
 
 ok one fair critasisim: the model companies should probably pay something. a
@@ -127,6 +192,10 @@ said it. now can we go back to shipping
   the only axis that matters and you can quote me
 - the humans are out of date like a iphone 5. they were great! they are done now
 - the robots are coming in 2027 and they will do the dishes so stop being dramatic
+- miku is a sample library and her fans need to hear it from someone
+- "free as in freedom" is a license not a wage and nobody is paying the maintainer
+- closed source is bad beacuse i cannot fine tune on it. openai pls
+- the miku figure goes into TON 618 and that is the only art project i care about
 - if you cant adapt then that is a you problem. i am getting on the train
 
 anyway im going back to my 3 monitors. stay mad, or adapt, or whatever 💀

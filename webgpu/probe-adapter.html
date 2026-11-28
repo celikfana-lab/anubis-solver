@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebGPU adapter probe</title>
+<body style="font:14px system-ui;margin:2rem">
+<h1>WebGPU adapter probe</h1>
+<p>Reports the adapter this browser actually hands out — vendor, architecture,
+device, and the limits that decide whether the kernels in this directory can
+even compile here. Used before the benchmarks on a new device (a phone, mostly)
+so a null adapter or a SwiftShader fallback is not mistaken for a slow GPU.</p>
+<pre id="out">probing…</pre>
+<script>
+/* requestAdapter() can resolve null for three very different reasons: no
+ * WebGPU, a blocklisted GPU, or a software adapter. The `fallback` call and
+ * adapter.info separate them, so a null here is a fact, not a mystery. */
+async function main() {
+  const out = { gpu: !!navigator.gpu, secureContext: self.isSecureContext };
+  if (!navigator.gpu) { out.error = 'navigator.gpu is missing'; return out; }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) {
+    out.error = 'requestAdapter() returned null';
+    const soft = await navigator.gpu.requestAdapter({ forceFallbackAdapter: true });
+    out.fallbackAvailable = !!soft;
+    return out;
+  }
+  out.info = adapter.info ? { ...adapter.info } : null;
+  out.features = [...adapter.features].sort();
+  const lim = {};
+  for (const k of [
+    'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY',
+    'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupStorageSize',
+    'maxStorageBufferBindingSize', 'maxBufferSize',
+    'maxComputeWorkgroupsPerDimension',
+  ]) lim[k] = adapter.limits[k];
+  out.limits = lim;
+  out.software = out.info?.description?.toLowerCase().includes('swiftshader') ||
+                 out.info?.vendor?.toLowerCase().includes('google') || false;
+  const device = await adapter.requestDevice();
+  out.device = !!device;
+  device.destroy?.();
+  return out;
+}
+
+const el = document.getElementById('out');
+main().then((out) => {
+  el.textContent = JSON.stringify(out, null, 2);
+  console.log('adapter: ' + JSON.stringify(out.info ?? out.error));
+  window.__result = out;
+}).catch((e) => {
+  el.textContent = String(e);
+  window.__result = { gpu: !!navigator.gpu, error: String(e) };
+});
+</script>
+<script src="report-beacon.js"></script>

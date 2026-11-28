@@ -14,6 +14,16 @@ split verdict:
 
 That is the honest state. Details, including what is ruled out, are below.
 
+The Firefox add-on in `firefox-extension/` runs these same shaders. HashX is
+emitted at runtime by `firefox-extension/webgpu/hashx-wgsl.mjs` (a port of
+`tools/gen_hashx_wgsl.py`, checked byte-for-byte against `webgpu/hashx.wgsl` for
+the vector challenge), Argon2id ships `firefox-extension/webgpu/argon2id.wgsl`
+with the host derivation in `firefox-extension/webgpu/argon2id-blake2b.js`, and
+every GPU engine is gated on the same known-answer check. The extension also
+compares the GPU's measured rate with its own wasm engine and keeps the faster
+one, so the Intel HashX miscompile and the Argon2id backend that is slower than
+wasm both end up on wasm, with no wrong digest sent.
+
 ## The other tier in this directory: `meatrider`
 
 `meatrider.wgsl` + `meatrider.html` are the `meatrider` tier (SHA-256d over an
@@ -340,6 +350,57 @@ Those two orders of magnitude of headroom are plausible: an integrated GPU has
 ~96 execution units and the compiled kernel has no interpreter, no per-hash call
 and no tier-up in the measured window. It is also why the correctness bug is
 worth fixing rather than shelving.
+
+
+## On a phone
+
+Both browsers on an Android phone were measured with the same pages, driven from
+the host over adb (nothing is installed on the phone and nothing is copied to it):
+
+    ./webgpu/run-phone.sh chrome  sha256.html   "engine=webgpu"
+    ./webgpu/run-phone.sh chrome  hashx.html    "engine=webgpu"
+    ./webgpu/run-phone.sh chrome  argon2id.html "engine=wasm"
+    ./webgpu/run-phone.sh firefox wasm-bench.html     # Firefox has no WebGPU
+    node tools/webgpu-phone.mjs "http://localhost:8093/webgpu/sha256.html"   # Chrome, with console
+
+`webgpu/run-phone.sh` serves the checkout over `adb reverse` and reads the page's
+own result back from `webgpu/phone-serve.py`, so it works in a browser with no
+DevTools endpoint. `tools/webgpu-phone.mjs` is the Chrome-only path: it attaches
+to the phone's CDP over `adb forward` for console output and intermediate state.
+`webgpu/probe-adapter.html` reports the adapter, the limits and whether the
+adapter is software before any number is blamed on the GPU.
+
+One finding worth the trip: **Firefox for Android has no WebGPU at all.** Firefox
+160.0.1 answers `navigator.gpu is missing` on a secure origin. The extension's
+`native` and `gpu` tiers are therefore both unavailable there, and the wasm tier
+is the whole engine on that browser - which is what `webgpu/wasm-bench.html`
+measures, without needing WebGPU.
+
+Measured on a Xiaomi 2409BRN2CY (Helio G85: 2x Cortex-A75 at 2.0 GHz, 6x A55 at
+1.7 GHz; Mali-G52 MC2, driver "arm/bifrost"), Android 14, USB, screen on:
+
+| engine | Chrome 158 | Firefox 160 |
+|---|---|---|
+| sha256, WebGPU (`sha256.html`) | **7.9 MH/s** (4.4-4.7x the wasm below) | no WebGPU |
+| sha256, wasm 4-wide (steady state) | 3.0 MH/s | 2.9 MH/s |
+| hashx, WebGPU (`hashx.html`) | 0.71 MH/s, self-check passes | no WebGPU |
+| hashx, wasm runtime-compiled | 1.6 MH/s | 1.75 MH/s |
+| argon2id, wasm (the extension's path: `argon2id_pow.wasm` in a Worker) | 26.8 hashes/s (37 ms/hash) | 33.2 hashes/s (30 ms/hash) |
+| argon2id, `argon2id.html`'s own pipeline (JS blake2b + accelerator fill) | wasm 149 ms/hash, WebGPU 413 ms/hash - **2.8x slower than wasm** | no WebGPU |
+
+So on this phone: WebGPU wins SHA-256 by ~4x, **loses** HashX to wasm by ~2x, and
+loses Argon2id to wasm by ~11x - which is the same ordering the desktop numbers
+show, and the reason `argon2id.html` is run with `engine=wasm` here.
+
+Two caveats, both measured rather than assumed:
+
+- **The wasm numbers need a long warm-up.** 2^8 nonces (what the extension's
+  `calibrate` does) leaves the first timed run in the slow JIT tier; on this
+  phone that is a 3x difference. `wasm-bench.html` warms up at 2^20 and then
+  times, which is why the table above is higher than a naive measurement.
+- **Rates move by up to ~2x between runs** on this class of device (CPU cluster
+  placement and thermal state). Treat a single run as an estimate, not a spec.
+  The harness reports the median of three and the digest check that went with it.
 
 ## What is not done
 

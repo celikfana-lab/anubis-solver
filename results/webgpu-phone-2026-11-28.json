@@ -1,0 +1,83 @@
+{
+  "kind": "webgpu-phone",
+  "date": "2026-11-28",
+  "device": {
+    "model": "Xiaomi 2409BRN2CY",
+    "soc": "MediaTek MT6768 (Helio G85)",
+    "cpu": "2x Cortex-A75 @2.0 GHz + 6x Cortex-A55 @1.7 GHz",
+    "gpu": "Mali-G52 MC2 (arm/bifrost)",
+    "android": "14 (SDK 34)",
+    "browsers": {
+      "chrome": "158.0.8127.44",
+      "firefox": "160.0.1"
+    }
+  },
+  "webrtc_note": "no RTC used; adb reverse + adb forward only",
+  "results": {
+    "chrome": {
+      "adapter": {
+        "vendor": "arm",
+        "architecture": "bifrost",
+        "software": false,
+        "features_include": [
+          "subgroups",
+          "shader-f16",
+          "timestamp-query"
+        ],
+        "limits": {
+          "maxComputeInvocationsPerWorkgroup": 256,
+          "maxComputeWorkgroupsPerDimension": 65535,
+          "maxStorageBufferBindingSize": 134217728
+        }
+      },
+      "sha256": {
+        "webgpu_hashes_per_s": 7904832.265,
+        "wasm_batch_hashes_per_s": 1686986.65,
+        "wasm_scalar_hashes_per_s": 1392478.81,
+        "gpu_over_wasm": 4.69,
+        "self_check": "pass",
+        "mismatches": 0
+      },
+      "hashx": {
+        "webgpu_hashes_per_s": 712202.676,
+        "wasm_hashes_per_s": 1632278.95,
+        "self_check": "pass"
+      },
+      "argon2id": {
+        "extension_path_wasm_hashes_per_s": 26.76,
+        "extension_path_wasm_ms_per_hash": 37.4,
+        "page_pipeline": {
+          "wasm_ms_per_hash": 148.733,
+          "webgpu_ms_per_hash": 412.717,
+          "webgpu_over_wasm_ms": 2.77,
+          "self_check": "pass",
+          "forced": "wasm"
+        },
+        "note": "argon2id.html measures JS blake2b + an accelerator fill, not the worker module; the extension path is the wasm_bench number. Both agree that WebGPU is not the win here."
+      },
+      "wasm_bench_steady_state": {
+        "sha256_hashes_per_s": 3031004.48,
+        "hashx_hashes_per_s": 1603305.0,
+        "argon2id_hashes_per_s": 26.76,
+        "digests": "all pass"
+      }
+    },
+    "firefox": {
+      "webgpu": "unsupported: navigator.gpu is missing in 160.0.1 on Android",
+      "wasm_bench_steady_state": {
+        "sha256_hashes_per_s": 2894619.74,
+        "hashx_hashes_per_s": 1746880.71,
+        "argon2id_hashes_per_s": 33.2,
+        "digests": "all pass",
+        "hashx_instructions": 512,
+        "hashx_compile_ms": 27
+      }
+    }
+  },
+  "method": [
+    "webgpu/run-phone.sh <browser> <page> [query] over adb reverse + phone-serve.py",
+    "per-page self-check against the wasm reference must pass for a number to count",
+    "wasm rates are steady state: 2^20-nonce warm-up, then median of 3 runs",
+    "single-run spread on this device is about 2x"
+  ]
+}

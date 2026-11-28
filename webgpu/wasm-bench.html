@@ -1,0 +1,228 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>wasm tier on this device — no WebGPU required</title>
+<body style="font:14px system-ui;margin:2rem;max-width:60rem">
+<h1>The wasm tier on this device</h1>
+<p>Measures the engines a phone actually has when the browser has no WebGPU —
+which is every Firefox for Android, and any Chrome whose GPU is blocklisted. The
+modules are the ones the extension ships: <code>wasm/sha256_pow_batch.wasm</code>,
+the HashX runtime compiler in <code>wasm/hashx_jit.mjs</code>, and
+<code>wasm/argon2id_pow.wasm</code>. Argon2id is measured in wasm on purpose: on a
+GPU it was slower than wasm even on a desktop, so there is no GPU path for it.</p>
+<pre id="out">running…</pre>
+<table id="rates" style="border-collapse:collapse">
+  <thead><tr><th style="text-align:left;padding:2px 10px">engine</th>
+    <th style="text-align:left;padding:2px 10px">hashes/s</th>
+    <th style="text-align:left;padding:2px 10px">note</th></tr></thead>
+  <tbody></tbody>
+</table>
+<p style="color:#666">A rate is <code>2^difficulty / median time</code>, the same
+estimate the extension's progress bar uses: a search at difficulty d is expected
+to take 2^d hashes, and this is the only count the wasm ABI exposes. The digests
+are checked against the difficulty, so a wrong kernel is reported as wrong rather
+than as fast.</p>
+<script src="report-beacon.js"></script>
+<script>
+/* A fixed 32-byte challenge, the shape an Anubis gate issues. The length is
+ * load-bearing: sha256_pow_batch.c keeps a single 64-byte block and only takes
+ * its four-wide path while the message fits in one, so a longer challenge here
+ * measures the scalar fallback and looks 4x slow for no reason. */
+const CHALLENGE = '5cab262b35c03d0e1887bc9486579dc9f8bf42ed5818bacffaaac61d1c87530c';
+const W = '../firefox-extension/wasm/';
+const query = new URLSearchParams(location.search);
+const quick = query.has('quick');
+/* Difficulty is the work per sample, so it is the knob for run time. Defaults
+ * are sized for a phone: a couple of seconds per engine, except argon2id, whose
+ * single hash is the unit of work. */
+const dSha = Number(query.get('d_sha') ?? (quick ? 8 : 22));
+const dHashx = Number(query.get('d_hashx') ?? (quick ? 8 : 20));
+const dArgon2 = Number(query.get('d_argon2') ?? (quick ? 2 : 4));
+
+const out = { ok: false, page: 'wasm-bench', ua: navigator.userAgent, rates: {}, checks: {} };
+const el = document.getElementById('out');
+
+function row(cells, cls) {
+  const tr = document.createElement('tr');
+  for (const c of cells) {
+    const td = document.createElement('td');
+    td.textContent = c;
+    td.style.padding = '2px 10px';
+    if (cls) td.style.color = cls;
+    tr.append(td);
+  }
+  document.getElementById('rates').append(tr);
+}
+
+const hex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
+const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const fmt = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GH/s`
+  : n >= 1e6 ? `${(n / 1e6).toFixed(2)} MH/s` : `${(n / 1e3).toFixed(1)} kH/s`;
+
+/** Leading zero bits of a hex digest, straight from its bytes. */
+function zeroBits(digestHex) {
+  let bits = 0;
+  for (let i = 0; i < digestHex.length; i += 2) {
+    const byte = parseInt(digestHex.slice(i, i + 2), 16);
+    if (byte === 0) { bits += 8; continue; }
+    bits += Math.clz32(byte) - 24;
+    break;
+  }
+  return bits;
+}
+
+/* One request at a time per worker: the workers answer in order and carry no
+ * request ids back that a second in-flight caller could disambiguate. The HashX
+ * worker also posts progress every 2^18 nonces, which is not an answer - a long
+ * search would otherwise look like a failure on the first progress message. */
+function ask(worker, msg) {
+  return new Promise((resolve, reject) => {
+    worker.onmessage = (ev) => {
+      const d = ev.data ?? {};
+      if (d.kind === 'progress') return;
+      if (d.ok === undefined) return;               // not a result packet
+      d.ok ? resolve(d) : reject(new Error(d.error ?? `worker failed (${d.kind})`));
+    };
+    worker.onerror = (ev) => reject(new Error(ev.message ?? 'worker crashed'));
+    worker.postMessage(msg);
+  });
+}
+
+async function benchModule(wasmUrl, algorithm, difficulty, runs) {
+  const worker = new Worker(W + 'pow-worker.js');
+  try {
+    /* One long warm-up before timing. V8 tiers wasm up on an execution budget,
+     * so a 2^8 warm-up (what the extension's own calibrate does) leaves the
+     * first timed run in the slow tier - on this phone that is a 3x difference,
+     * not a rounding error. 2^20 nonces is comfortably past the budget. */
+    /* Argon2id is memory-hard: one hash is the unit, so its warm-up is a couple
+     * of hashes, not 2^20 of them (that would be hours, not milliseconds). */
+    const warm = algorithm === 'argon2id'
+      ? Math.min(difficulty + 1, 8)
+      : Math.max(20, difficulty);
+    await ask(worker, { kind: 'calibrate', wasmUrl, algorithm, challengeHex: CHALLENGE,
+                        difficulty: warm });
+    const ms = [];
+    let digest = '';
+    for (let i = 0; i < runs; i++) {
+      const r = await ask(worker, { kind: 'calibrate', wasmUrl, algorithm, challengeHex: CHALLENGE, difficulty });
+      ms.push(r.ms);
+      digest = r.digest;
+    }
+    const seconds = median(ms) / 1000;
+    const rate = 2 ** difficulty / seconds;
+    return { rate, seconds, digest, ms };
+  } finally {
+    worker.terminate();
+  }
+}
+
+async function benchHashx(difficulty) {
+  const worker = new Worker(W + 'hashx-jit-worker.js');
+  try {
+    const prep = await ask(worker, { kind: 'prepare', challengeHex: CHALLENGE });
+    await ask(worker, { kind: 'solve', challengeHex: CHALLENGE, difficulty: 12 });
+    const solved = await ask(worker, { kind: 'solve', challengeHex: CHALLENGE, difficulty });
+    return { rate: solved.rate, seconds: solved.elapsedMs / 1000, digest: solved.response,
+             hashes: solved.hashes, instructions: prep.ninstr, compileMs: prep.compileMs };
+  } finally {
+    worker.terminate();
+  }
+}
+
+/** The same module, the same difficulty, on the main thread: counting the nonces
+ * a scan consumed (the method sha256.html uses) instead of estimating 2^d. The
+ * extension runs its wasm in a Worker, so if the two contexts disagree by more
+ * than a little, the number the extension will see is the Worker one. */
+async function benchSha256MainThread(difficulty, scans) {
+  const bytesOf = (h) => new Uint8Array((h.match(/.{2}/g) ?? []).map((b) => parseInt(b, 16)));
+  const { instance } = await WebAssembly.instantiate(
+    await (await fetch(new URL('../wasm/sha256_pow_batch.wasm', location.href).href)).arrayBuffer(), {});
+  const ex = instance.exports;
+  const challenge = bytesOf(CHALLENGE);
+  new Uint8Array(ex.memory.buffer).set(challenge, ex.data_ptr());
+  ex.set_data_length(challenge.length);
+  /* A long warm-up on purpose: V8 tiers wasm up to its optimising compiler on
+   * an execution-time budget, and 2^16 nonces is not enough to earn it. The
+   * harness pages warm up at the difficulty they measure, so they inherit
+   * whatever tier they start at; this one deliberately pays the cost first. */
+  ex.anubis_work(20, 0, 1);
+  let hashes = 0;
+  const t0 = performance.now();
+  for (let r = 0; r < scans; r++) {
+    const start = 1000000 + r * 1000000;
+    const ret = ex.anubis_work(difficulty, start, 1) >>> 0;
+    hashes += ((ret - start) >>> 0) + 1;
+  }
+  return { rate: hashes / ((performance.now() - t0) / 1000), hashes };
+}
+
+async function main() {
+  if (typeof WebAssembly !== 'object') return { ...out, error: 'no WebAssembly' };
+  el.textContent = 'loading kernels…';
+
+  const jobs = [
+    { name: 'sha256 (wasm, 4-wide)', run: () => benchModule(new URL('../wasm/sha256_pow_batch.wasm', location.href).href,
+        'sha256', dSha, 3), difficulty: dSha },
+    { name: 'hashx (wasm, runtime-compiled)', run: () => benchHashx(dHashx), difficulty: dHashx },
+    { name: 'argon2id (wasm)', run: () => benchModule(new URL('../wasm/argon2id_pow.wasm', location.href).href,
+        'argon2id', dArgon2, 3), difficulty: dArgon2 },
+  ];
+
+  for (const job of jobs) {
+    try {
+      const r = await job.run();
+      const ok = zeroBits(r.digest) >= job.difficulty;
+      out.rates[job.name] = r.rate;
+      out.checks[job.name] = { digest: r.digest, seconds: r.seconds, check: ok ? 'pass' : 'fail' };
+      if (r.instructions) out.checks[job.name].instructions = r.instructions;
+      if (r.compileMs !== undefined) out.checks[job.name].compileMs = r.compileMs;
+      row([job.name, fmt(r.rate), `${r.seconds.toFixed(3)} s, digest ${ok ? 'ok' : 'WRONG'}`], ok ? '' : '#c33');
+      el.textContent = Object.entries(out.rates).map(([k, v]) => `${k}: ${fmt(v)}`).join('\n');
+    } catch (e) {
+      out.checks[job.name] = { error: String(e) };
+      row([job.name, '-', String(e).slice(0, 90)], '#c33');
+    }
+  }
+
+  /* Wasm in a Worker vs wasm on the main thread, same module and difficulty. */
+  try {
+    const main = await benchSha256MainThread(16, 5);
+    const worker = await benchModule(new URL('../wasm/sha256_pow_batch.wasm', location.href).href,
+      'sha256', 16, 3);
+    const gap = main.rate / worker.rate;
+    out.checks['sha256 main thread vs Worker'] = 'pass';
+    out.threads = { mainThreadRate: main.rate, workerRate: worker.rate, ratio: gap };
+    row(['sha256 wasm, main thread', fmt(main.rate), 'counted nonces at difficulty 16']);
+    row(['sha256 wasm, in a Worker', fmt(worker.rate), `the extension's context; ${gap.toFixed(1)}x vs main thread`]);
+  } catch (e) {
+    out.checks['sha256 main thread vs Worker'] = String(e);
+  }
+
+  /* The two sha256 modules must agree at a fixed nonce; a batch kernel that
+   * disagrees with the scalar one is faster at producing wrong digests. */
+  try {
+    const worker = new Worker(W + 'pow-worker.js');
+    const a = await ask(worker, { kind: 'digest', wasmUrl: new URL('../wasm/sha256_pow.wasm', location.href).href,
+      algorithm: 'sha256', challengeHex: CHALLENGE, nonce: 1 });
+    const b = await ask(worker, { kind: 'digest', wasmUrl: new URL('../wasm/sha256_pow_batch.wasm', location.href).href,
+      algorithm: 'sha256', challengeHex: CHALLENGE, nonce: 1 });
+    worker.terminate();
+    out.checks['sha256 scalar vs batch'] = a.response === b.response ? 'pass' : `fail ${a.response} != ${b.response}`;
+    row(['sha256 scalar vs batched digest', out.checks['sha256 scalar vs batch'],
+         `nonce 1: ${a.response.slice(0, 16)}…`], a.response === b.response ? '' : '#c33');
+  } catch (e) {
+    out.checks['sha256 scalar vs batch'] = String(e);
+  }
+
+  out.ok = Object.values(out.checks).every(
+    (v) => v === 'pass' || (typeof v === 'object' && !v.error && v.check === 'pass'));
+  el.textContent = JSON.stringify({ rates: out.rates, checks: out.checks }, null, 2);
+  return out;
+}
+
+main().then((res) => { window.__result = res; })
+  .catch((e) => {
+    el.textContent = String(e);
+    window.__result = { ok: false, page: 'wasm-bench', error: String(e) };
+  });
+</script>

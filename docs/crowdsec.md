@@ -63,6 +63,25 @@ HTTP is deliberately not in the `.so`. The client layer (Python `requests`, or
 the C fetch layer if a caller wires it up) owns the cookies, the User-Agent and
 the retry loop; the library only produces the proof.
 
+## Coverage
+
+Every challenge the runtime can actually issue is covered:
+
+- `disabled`, `low`, `medium`, `high` (0/18/20/22 bits), and any per-request
+  0–64 a rule sets;
+- `impossible` (256 bits) is not solvable — the server MAC-authenticates the
+  difficulty and then always rejects;
+- the built-in page, and an operator page that includes
+  `{{.CrowdsecChallenge}}`;
+- `SameSite=Lax` and `SameSite=None; Secure; Partitioned` cookies;
+- epoch rotation, difficulty escalation, and the single-use `r`.
+
+Not covered, because it is not the challenge protocol: a rule that denies
+instead of challenging, an `on_challenge_submit` rule that rejects on the
+fingerprint or `custom.js` signals, and the rest of CrowdSec (WAF rules,
+scenarios, LAPI, bouncers). A cryptographically valid submission can still be
+denied by policy.
+
 ## The QuickJS sandbox
 
 `anubis_crowdsec_key` creates a fresh runtime per call:

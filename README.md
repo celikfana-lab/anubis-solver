@@ -1111,6 +1111,21 @@ Notes:
   `try/catch` at the stack limit.
 - Authorized use only, as with every other tier here.
 
+**What is covered.** Every challenge the runtime can actually issue:
+
+| variant | covered |
+|---|---|
+| `disabled` / `low` / `medium` / `high` (0/18/20/22 bits) | yes; a rule's per-request 0–64 too |
+| `impossible` (256 bits) | no — a hard reject by design |
+| built-in page, or a custom page that includes `{{.CrowdsecChallenge}}` | yes |
+| `SameSite=Lax` and `SameSite=None; Secure; Partitioned` cookies | handled by the client |
+| epoch rotation, difficulty escalation, single-use `r` | solved per challenge |
+| `on_challenge_submit` rejecting on fingerprint/custom JS | outside the protocol; no hash to solve |
+
+"All CrowdSec challenges" therefore means the challenge protocol, not every
+deployment: a rule can still deny a cryptographically valid submission, and the
+WAF rules, scenarios, LAPI and bouncers are untouched.
+
 See [docs/crowdsec.md](docs/crowdsec.md) for the protocol walk-through and the
 end-to-end test harness.
 

@@ -198,7 +198,8 @@ word(s) of the result are checked against a mask, so most nonces never
 materialise a full digest; only a hit is verified all 32 bytes.
 
 Measured on a real PAL console (SCPH series, 50 Hz): **3.8 kH/s**, about 8.9k
-cycles per digest. DuckStation on a software renderer claims 4.6 kH/s, so the
+cycles per digest ([`SPEED.md`](../../SPEED.md#sha256-on-a-playstation-1-the-slow-end-with-a-controller)
+has the comparison against the wasm, laptop and TPU kernels). DuckStation on a software renderer claims 4.6 kH/s, so the
 emulator flatters this workload by ~20% - quote the console, not the emulator.
 
 | difficulty | expected hashes | time at 3.8 kH/s |

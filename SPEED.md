@@ -41,6 +41,8 @@ between algorithms is what matters.
 | `tensor` (pure JS, browser fallback) | ~0.4-0.7 GMAC/s | same GEMM in JavaScript; ~10-13x slower |
 | `fast`, `slow` (pure JS, browser) | ~0.36 M/s |
 | `sha256` (Scratch blocks, TurboWarp) | ~1.7 k/s | the same tier written in Scratch blocks; 410,000x below the TPU kernel — see [SHA-256 in Scratch blocks](#sha-256-in-scratch-blocks-the-slow-end) |
+| `sha256` (PlayStation 1, 33 MHz MIPS R3000A) | **3.8 k/s** | real PAL console, 2 MB RAM, one 64-byte block per candidate; see [SHA-256 on a PlayStation 1](#sha256-on-a-playstation-1-the-slow-end-with-a-controller) |
+| `sha256` (DuckStation, software renderer) | 4.6 k/s | the same binary in an emulator: **20% faster than the console**, because the number is host-bound |
 | `meatrider` (native, one core) | ~0.91 M/s | SHA-256d over an 80-byte Bitcoin header: two compressions per hash, no SHA-NI path |
 | `meatrider` (WASM) | ~1.04 M/s | the same `src/meatrider/meatrider.c`, compiled for wasm32 |
 | `meatrider` (pure JS, browser fallback) | ~0.12 M/s | three JS compressions per hash — see [`meatrider`: two compressions and a price tag](#meatrider-two-compressions-and-a-price-tag) |
@@ -796,6 +798,74 @@ interpreter figure is `scratch/tools/verify_sha256.py` timing the same project
 through `scratch-vm`. The wasm figure comes from a compiler that is not part of
 this repository, hence the range.
 
+
+## SHA-256 on a PlayStation 1 (the slow end, with a controller)
+
+The Scratch section above is the slow end of *software*. This is the slow end of
+*hardware that shipped*: a retail PlayStation 1, a MIPS R3000A at 33.8688 MHz with
+2 MB of RAM and a 4 KB instruction cache, booting the solver from a CD-R. The port
+lives in [`src/ps1/`](src/ps1/).
+
+| | |
+|---|---:|
+| clock | 33.8688 MHz |
+| hashes/second, real console (PAL, 50 Hz) | **3,800** |
+| hashes/second, DuckStation + software renderer | 4,600 |
+| cycles per digest | ~8,900 |
+| one digest | one 64-byte block: 32-byte challenge + 4-byte nonce |
+| solver size | 50 KB binary, ~1.1 MB of RAM in use |
+
+```
+ANUBIS PS1                                    SOLVING
+DIFFICULTY 24        NONCE 0X0009FC00
+HASHES      654,336
+RATE        3.8 KH/S
+AVERAGE     3.8 KH/S
+ELAPSED     2M 58S
+ETA         1H 09M
+EXPECTED    16,777,216              DONE 3%
+```
+
+Difficulty costs what the arithmetic says, for once: at 3.8 kH/s, 2^20 is 4m36s,
+2^24 is about 1h10m and 2^30 is three days. The port is faster than a naive one
+would be because the padding is built once (the nonce is the only thing that
+changes), rounds 0-15 skip the message schedule, the scheduled rounds use a 4-deep
+window that fits the register file without a MIPS spill, and the leading-zero test
+is two word compares so most nonces never materialise a digest. This CPU has no
+rotate instruction, so every `ror` is the three-instruction `shl/shr/or` - most of
+why it is 8,900 cycles instead of ~2,000.
+
+Three things this number is good for.
+
+**It is the honest floor for a console.** 3.8 kH/s is 1/2,100,000 of the TPU kernel
+(700.2 MHash/s) and 1/447 of one laptop core's wasm path. All three run the same 64
+SHA-256 rounds; what changes is 33 MHz against 1.4 GHz, plus a register-starved ISA.
+
+**It says what the anti-GPU nonce rule is actually for.** Anubis picks the nonce
+byte order from the last challenge byte (`>= 0x80` means little-endian) so GPU miners
+cannot get a free 2^32 precompute. A console implements that rule in eight lines and
+finds nonces with it - the rule is about *precomputation*, not about making the work
+impossible. Difficulty is what keeps a client out, not byte order.
+
+**And it tells you not to trust emulator numbers.** The same binary on DuckStation
+reports 4.6 kH/s, 20% faster than the console it is emulating, because the figure is
+bounded by the host's frame pacing rather than by an R3000A. Every "it runs at X"
+claim about this generation is fiction until a real one is timed.
+
+One honest correction to the "expected time" convention at the top of this document:
+a difficulty whose ETA said ~20 minutes came home in 45 seconds, which is a 1-in-27
+draw (3.7%), not a bug. The display now says `more (past avg)` instead of sitting at
+`ETA 0s / DONE 100%`, because for a while it looked broken.
+
+Verify the console's arithmetic on a PC, with no SDK and no console:
+
+```bash
+cd src/ps1 && make hosttest   # 8 known-answer vectors, a scan at every difficulty, the response formatter
+```
+
+The console runs the same self-test at boot and refuses to mine if any vector
+disagrees, which is the only acceptable behaviour for a device whose output is
+somebody's proof of work.
 
 ## `meatrider`: two compressions and a price tag
 

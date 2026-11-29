@@ -457,8 +457,10 @@ digests are identical to Anubis's own.
 
 `firefox-extension/` is a Firefox add-on that solves Anubis challenges through
 **native messaging** instead of in-page WebAssembly: a click on the toolbar button
-hands the challenge to a native host that calls `libanubis_solver.so`. Measured on
-the same challenge:
+hands the challenge to a native host that calls `libanubis_solver.so`. If the
+host is not installed it solves in the page instead — WebGPU after a
+known-answer check, or the bundled wasm kernels, for sha256, hashx and argon2id
+alike. Measured on the same sha256 challenge:
 
 | engine | SHA-256 |
 |---|---:|
@@ -587,6 +589,9 @@ src/intel/levelzero/*.cl   their OpenCL C kernels (embedded SPIR-V)
 src/vulkan/vulkan.c        Vulkan backends
 src/vulkan/*.comp          their GLSL kernels (embedded SPIR-V)
 src/opencl/                portable OpenCL host + its sha256 kernel
+src/ps1/                   the solver on a PlayStation 1: PSn00bSDK, pad and
+                           stick UI (SPI driver), one-block SHA-256, response
+                           on screen; see src/ps1/README.md
 src/intel/xe/              Intel Xe (gen12lp) assembly for the SHA-256 kernel,
                            assembled with IGA and verified against hashlib; see
                            src/intel/xe/README.md

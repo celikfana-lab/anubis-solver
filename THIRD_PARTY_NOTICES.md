@@ -46,6 +46,25 @@ If you distribute a binary that includes `hashx.c`, LGPL-3.0 requires that
 recipients can relink it against a modified version — keep the source and this
 notice alongside the binary.
 
+## PSn00bSDK controller example (`src/ps1/spi_pad.c`, `src/ps1/spi_pad.h`)
+
+The PlayStation port's SPI controller driver is adapted from the PSn00bSDK
+controller polling example (`share/psn00bsdk/examples/io/pads/spi.c`), which is
+what makes the analog sticks reachable: the BIOS pad driver cannot send the
+`0x44` analog-mode command, so a DualShock would otherwise stay digital forever.
+The adaptation replaces the malloc'd request queue with a fixed one and exposes
+only the calls the solver uses; the transfer and handshake logic is the
+example's.
+
+- Upstream: https://github.com/Lameguy64/PSn00bSDK
+- Author: spicyjpeg (2021)
+- License: Mozilla Public License 2.0
+- Full text: https://www.mozilla.org/en-US/MPL/2.0/
+
+MPL-2.0 is file-level copyleft: the adapted files stay under MPL-2.0, and their
+headers say so. The rest of the PS1 port (UI, SHA-256, pad layer, formatter) is
+this project's own code under MIT + attribution.
+
 ## Argon2 (`third_party/argon2/`)
 
 The reference implementation of Argon2, as used by Anubis' `argon2id`

@@ -59,7 +59,7 @@ cd curl-anubis && ./build.sh               # curl, with Anubis support (needs ..
 ./firefox-extension/build-xpi.sh           # the Firefox add-on: build/anubis-solver-firefox-<ver>.xpi
 ./firefox-extension/build-dist.sh          # add-on + host + engine for this platform, as a tarball
 python3 firefox-extension/test-native.py --start-gate   # native host vs a real sha256 challenge (--start-anubis for upstream Anubis)
-node firefox-extension/test-webgpu.js       # the WebGPU nonce placement vs node's crypto
+node firefox-extension/test-webgpu.js       # WebGPU nonce placement, HashX WGSL parity, Argon2id host math
 node firefox-extension/test-block.js        # the rule that stops Anubis's own wasm module
 node firefox-extension/test-stats.js        # the toolbar panel's arithmetic
 node firefox-extension/test-look.js         # the takeover mascot and its 1/1000 variant
@@ -100,6 +100,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/google/tpu/` | Google TPU through the PJRT C API, `sha256` tier; `libtpu.so` is `dlopen`ed |
 | `src/vulkan/vulkan.c` | Vulkan backends; kernels in `src/vulkan/*.comp` |
 | `src/opencl/` | portable OpenCL host, wired for SHA-256; its own `sha256_pow.cl` |
+| `src/ps1/` | the solver on a PlayStation 1: PSn00bSDK, pad UI with the analog sticks via an SPI driver (`spi_pad.c` is MPL-2.0, from the SDK example), one-block SHA-256, `make hosttest` runs the KATs on the host |
 | `include/anubis-solver.h` | public C/C++ header — keep in sync with exports |
 | `anubis_solver.py` | Python library, requests client, CLI |
 | `docs/` | user and developer documentation |
@@ -162,6 +163,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `beyond/rtl/periph/deepseek_egg.v`, `beyond/vectors/deepseek_egg.txt`, `beyond/vectors/deepseek_egg_alt.txt` | `python3 beyond/tools/gen_deepseek_egg.py` (both messages are in the generator) |
 | `mascot/deepseek-maid-bubble.png` | `python3 tools/make_maid_bubble.py` (see `MAID.md`) |
 | `src/nvidia/ptx/hashx_interp.ptx` | `python3 src/nvidia/ptx/gen_hashx_ptx.py` |
+| `src/ps1/sha256_ps1_rounds.h` | `python3 tools/gen_ps1_sha256.py` |
 | (none yet) | `sassasm/` is a partial SASS assembler, checked by `python3 sassasm/selftest.py` against ptxas |
 
 ## Pitfalls we hit

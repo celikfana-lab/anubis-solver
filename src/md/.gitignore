@@ -1,0 +1,4 @@
+# SGDK build output and the generated resource headers
+out/
+res/*.h
+host/test_host

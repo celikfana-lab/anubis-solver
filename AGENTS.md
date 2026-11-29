@@ -101,6 +101,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/vulkan/vulkan.c` | Vulkan backends; kernels in `src/vulkan/*.comp` |
 | `src/opencl/` | portable OpenCL host, wired for SHA-256; its own `sha256_pow.cl` |
 | `src/ps1/` | the solver on a PlayStation 1: PSn00bSDK, pad UI with the analog sticks via an SPI driver (`spi_pad.c` is MPL-2.0, from the SDK example), one-block SHA-256, `make hosttest` runs the KATs on the host |
+| `src/md/` | the solver on a Sega Mega Drive / Genesis: SGDK, a 4x4 pad keypad, four drawn BG_B screens, a ten-digit big-number font, Z80 XGM2 music (MIDI -> VGM -> XGC), one-block SHA-256, `make hosttest` runs the KATs on the host |
 | `include/anubis-solver.h` | public C/C++ header — keep in sync with exports |
 | `anubis_solver.py` | Python library, requests client, CLI |
 | `docs/` | user and developer documentation |
@@ -164,6 +165,8 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `mascot/deepseek-maid-bubble.png` | `python3 tools/make_maid_bubble.py` (see `MAID.md`) |
 | `src/nvidia/ptx/hashx_interp.ptx` | `python3 src/nvidia/ptx/gen_hashx_ptx.py` |
 | `src/ps1/sha256_ps1_rounds.h` | `python3 tools/gen_ps1_sha256.py` |
+| `src/md/res/ui/*.png` | `python3 tools/gen_md_ui.py` |
+| `src/md/res/music/candyland.vgm` | `python3 tools/midi2vgm_md.py <midi> src/md/res/music/candyland.vgm` |
 | (none yet) | `sassasm/` is a partial SASS assembler, checked by `python3 sassasm/selftest.py` against ptxas |
 
 ## Pitfalls we hit

@@ -322,7 +322,7 @@ challenge bytes and only falls back to fetching the interpreter.
 
 | algorithm | kernel | size | digest vs Anubis's own module |
 |---|---|---:|---|
-| `sha256` | `sha256_pow_batch.wasm` (four nonces wide) | 38.7 KB | exact, and **1.8-2.1x faster** |
+| `sha256` | `sha256_pow_batch.wasm` (four nonces wide, prepared tail) | 36.7 KB | exact, **1.8-2.1x faster** at 32 bytes, **3.5x** at 64 bytes |
 | `argon2id` | `argon2id_pow.wasm` (our register-resident fill, m=19456 t=2 p=1) | 13.9 KB | **exact, and 1.02-1.05x faster** |
 | `hashx` | compiled in the page from the challenge (`hashx_jit.mjs`), falling back to `hashx_pow.wasm` | 10.4 KB / 14.9 KB | **exact, and 7-8x faster** |
 | `tensor` | `tensor_pow.wasm` (int8 GEMM, SIMD dot) | 49.4 KB | not comparable: Anubis has no such tier. Exact against the C engine and the page's JavaScript |

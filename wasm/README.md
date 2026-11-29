@@ -206,14 +206,18 @@ the schedule: vectorise **across four nonces**. Every round becomes four hashes
 wide, the schedule comes along for free, and the winner is still the smallest
 nonce that satisfies the difficulty — the same answer a sequential scan gives.
 
-`wasm/sha256_pow_batch.c` does that, in `i32x4` lanes, with the padded block built
-once per challenge and only the four nonce bytes differing per lane.
+`wasm/sha256_pow_batch.c` does that, in `i32x4` lanes. Every full 64-byte block
+of the challenge is absorbed once, the tail block (with padding and a zeroed
+nonce slot) is prepared as vectors, and each batch only splices the four nonce
+bytes in before compressing the tail. That last part is Xe Iaso's prepared-state
+design from [TecharoHQ/anubis#2145](https://github.com/TecharoHQ/anubis/pull/2145);
+see *The 64-byte correction* below.
 
 Fixed work, warm, difficulty 23, best of two (`node bench-sha256.mjs`):
 
 | module | rate | per hash | size |
 |---|---:|---:|---:|
-| **ours, 4 nonces wide** | **3936 kH/s** | **0.254 µs** | 38,643 B |
+| **ours, 4 nonces wide** | **3936 kH/s** | **0.254 µs** | 36,720 B |
 | official `simd128` (schedule-vectorised) | 1854 kH/s | 0.539 µs | 18,428 B |
 | ours, scalar schedule | 1682 kH/s | 0.595 µs | 25,924 B |
 | official `baseline` | 1517 kH/s | 0.659 µs | 25,326 B |
@@ -221,6 +225,36 @@ Fixed work, warm, difficulty 23, best of two (`node bench-sha256.mjs`):
 **2.13× the module Anubis ships**, from a 2.6× wider module. Not a compiler trick
 and not a micro-optimisation: it attacks the part neither of us could vectorise
 before, because we were both optimising a single hash instead of the search.
+
+### The 64-byte correction
+
+Anubis issues 64-byte challenges (`lib/anubis.go`), and the original version of
+this kernel only stayed four-wide while the whole message — challenge, nonce and
+padding — fit in one 64-byte block. At 64 bytes it quietly fell back to the
+scalar loop: still correct, but ~0.9 MH/s instead of ~3.2.
+
+The prepared-state port fixes that. Full blocks are compressed once at setup,
+the remainder is padded into one or two tail blocks with a zeroed nonce slot,
+and the search loop only ORs the nonce in and compresses the tail. On the same
+64-byte challenge, pinned core, warm, difficulty 20:
+
+| 64-byte challenge | rate |
+|---|---:|
+| old single-block kernel | 0.92 MH/s |
+| **prepared C kernel** | **3.19 MH/s** |
+| Xe's Rust `simd.rs` (#2145) | 3.28 MH/s |
+
+That is **3.5× the old C kernel**, and within a few percent of the Rust module.
+At 32 bytes (BetterAnubis's challenge size) nothing changes: both kernels are
+~2.7-3.4 MH/s. Absolute rates move with the CPU's clock; the ratio is what the
+change is about.
+
+`wasm/verify-batch.mjs` now sweeps lengths 0-4096 in both nonce byte orders
+against `node:crypto`, and still finds the same nonce as a sequential scan.
+
+Credit for the prepared-state shape goes to **Xe Iaso** and
+[TecharoHQ/anubis#2145](https://github.com/TecharoHQ/anubis/pull/2145); the C
+kernel, ABI and byte-order handling are ours.
 
 ### Why it is still the same answer
 

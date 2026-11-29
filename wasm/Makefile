@@ -12,7 +12,7 @@ REPO    ?= ..
 HASHES  ?= 2000000
 OFFICIAL ?= /media/miku6/kubuntu_2404/home/miku/DOWN/pyani/anubis/web/static/wasm
 
-all: hashx_jit.wasm demo/hashx_jit.wasm argon2_fill.wasm argon2_fill_simd.wasm argon2_fill_c.wasm sha256_pow.wasm
+all: hashx_jit.wasm demo/hashx_jit.wasm argon2_fill.wasm argon2_fill_simd.wasm argon2_fill_c.wasm sha256_pow.wasm sha256_pow_batch.wasm
 all: argon2id_pow.wasm hashx_pow.wasm tensor_pow.wasm meatrider_pow.wasm
 all: meatrider_simd.wasm
 
@@ -63,6 +63,9 @@ verify-module: argon2id_pow.wasm hashx_pow.wasm
 	node verify-a2i-module.mjs
 	node verify-hashx-module.mjs
 
+verify-batch: sha256_pow_batch.wasm
+	node verify-batch.mjs
+
 # the runtime HashX compiler: derive the program, emit wasm bytes, check them
 # against hashx_pow.wasm (the interpreter) and against the committed
 # hashx_jit.wasm. Also fails if the copy inlined in betterAnusbis.c has drifted
@@ -92,6 +95,15 @@ sha256_pow.wasm: sha256_pow.c
 	      -Wl,--export=result_hash_ptr -Wl,--export=result_hash_size \
 	      -Wl,--export=anubis_work -o sha256_pow.wasm sha256_pow.c
 	@ls -l sha256_pow.wasm
+
+# four nonces per pass, with every full 64-byte block absorbed once. The
+# prepared-state shape is Xe Iaso's (TecharoHQ/anubis#2145); see the header.
+sha256_pow_batch.wasm: sha256_pow_batch.c
+	clang --target=wasm32 -O3 -msimd128 -nostdlib -Wl,--no-entry \
+	      -Wl,--export-memory -Wl,--export=data_ptr -Wl,--export=set_data_length \
+	      -Wl,--export=result_hash_ptr -Wl,--export=result_hash_size \
+	      -Wl,--export=anubis_work -o sha256_pow_batch.wasm sha256_pow_batch.c
+	@ls -l sha256_pow_batch.wasm
 
 # the `meatrider` PoW: SHA-256d over an 80-byte Bitcoin header. It shares
 # src/meatrider/meatrider.c with the native library, so the browser kernel and

@@ -5,7 +5,7 @@
  *     sha256(raw || nonce(LE/BE), pad 0x80, 64-bit BE bit length)
  *
  * Do not edit by hand; see src/ps1/README.md for the generator one-liner.
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #pragma once
 

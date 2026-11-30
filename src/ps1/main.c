@@ -18,7 +18,7 @@
  * The challenge is always one SHA-256 block (32 bytes + 4-byte nonce), so
  * sha256_ps1.c can skip the second compression and the 64-bit length math.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include <stdint.h>
 #include <string.h>

@@ -3,7 +3,7 @@
  * One display, double buffered, ordered per frame: boxes on the upper Z
  * layers, text at Z=0 so it is drawn last.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #pragma once
 

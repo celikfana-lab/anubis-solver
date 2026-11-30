@@ -70,7 +70,7 @@ def main() -> None:
  * PS1_SHA16_NOSCHED runs rounds 0..15 (no schedule). PS1_SHA16_SCHED runs 16
  * scheduled rounds; call it three times with kp advancing by 16 each time.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #pragma once
 

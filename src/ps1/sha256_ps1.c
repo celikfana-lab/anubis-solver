@@ -18,7 +18,7 @@
  * words from a patched byte block; it exists so the code is correct for any
  * challenge length, not because it is used in the fast path.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include "sha256_ps1.h"
 

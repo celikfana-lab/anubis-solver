@@ -57,7 +57,7 @@ What differs on Windows, and why:
   `file:`/`bbolt:` store on the way out.
 
 The MSI is not silent-only: it opens on the license page — the anti-anti-ai
-mascot on the left, the project's MIT + attribution text on the right, and the
+mascot on the left, the project's MIT text on the right, and the
 "I accept the terms in the License Agreement" checkbox that enables **Install**.
 Then it installs the same files under `Program Files\betterAnusbis`, appends the
 directory to the machine `PATH`, and is uninstalled through *Apps & features*.
@@ -754,6 +754,4 @@ the real Anubis if you want to compare side by side.
 
 Built with [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
 running [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness),
-per the repository's MIT + attribution license. A silicon implementation also
-owes the [logo](../docs/img/deepseek-logo.svg) and that line on the die and the
-package marking — see `LICENSE` section 4.
+under the repository's MIT license.

@@ -12,7 +12,7 @@
  * This file is plain C with no SDK dependencies, so the same implementation
  * runs on the PS1 and in the host test.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #pragma once
 

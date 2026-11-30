@@ -1,6 +1,6 @@
 /* fmt.c - tiny integer formatters for the PS1 UI.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include "fmt.h"
 

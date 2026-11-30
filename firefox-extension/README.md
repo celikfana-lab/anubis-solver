@@ -502,4 +502,4 @@ this directory and the one number here clearly left on the table.
 
 Built with [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
 running [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness),
-per the repository's MIT + attribution license.
+per the repository's MIT license.

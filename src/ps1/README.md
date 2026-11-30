@@ -256,4 +256,4 @@ header starts at y=16 rather than 0 for that reason, and the keypad, hints and
 notice line all fit above the bottom overscan. Emulators with overscan cropping
 disabled will show the full framebuffer anyway.
 
-Part of anubis-solver; MIT + attribution, see [LICENSE](../../LICENSE).
+Part of anubis-solver; MIT, see [LICENSE](../../LICENSE).

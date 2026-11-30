@@ -9,9 +9,8 @@ verbatim so the demo can compare against the real thing:
 | `hashx-baseline.wasm` | `web/static/wasm/baseline/hashx.wasm` | 35,983 B |
 | `hashx-simd128.wasm` | `web/static/wasm/simd128/hashx.wasm` | 35,863 B |
 
-Copyright (c) 2025 Xe Iaso. MIT licensed (the same grant this repository keeps,
-plus the attribution condition in the root `LICENSE`, which applies only to our
-own code). Built from `wasm/pow/hashx` by `wasm/scripts/build_wasm.sh`.
+Copyright (c) 2025 Xe Iaso. MIT licensed, the same license this repository uses.
+Built from `wasm/pow/hashx` by `wasm/scripts/build_wasm.sh`.
 
 They are here to be measured against, not to be modified. Replace them with your
 own checkout's copies if you want to compare a different Anubis version.

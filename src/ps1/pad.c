@@ -18,7 +18,7 @@
  * left alone after three tries. The counters reset whenever a pad stops
  * answering as a digital pad, which is what unplugging a pad looks like.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include "pad.h"
 #include "spi_pad.h"

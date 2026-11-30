@@ -5,7 +5,7 @@
  * whichever port has a pad. No interrupts of our own and no SPI driver: the
  * solver's main loop reads the buffers between hash chunks.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #pragma once
 

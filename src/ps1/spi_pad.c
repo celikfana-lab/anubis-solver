@@ -17,8 +17,7 @@
  * be used alongside it.
  *
  * Licensed under the Mozilla Public License 2.0, like the example it comes
- * from; see THIRD_PARTY_NOTICES.md. The rest of the PS1 port is MIT +
- * attribution.
+ * from; see THIRD_PARTY_NOTICES.md. The rest of the PS1 port is MIT.
  *
  * Part of anubis-solver.
  */

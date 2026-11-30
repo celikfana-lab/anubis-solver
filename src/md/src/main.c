@@ -16,7 +16,7 @@
  * changes (or once a second while solving), so the 68000 spends its time on
  * the hash, not on the VDP. The Z80 plays the XGM2 music underneath.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include <genesis.h>
 

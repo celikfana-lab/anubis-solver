@@ -56,8 +56,6 @@
                   Source="$(var.StageDir)/README-WINDOWS.txt" KeyPath="yes"/>
             <File Id="License" Name="LICENSE"
                   Source="$(var.StageDir)/LICENSE"/>
-            <File Id="Attribution" Name="ATTRIBUTION.md"
-                  Source="$(var.StageDir)/ATTRIBUTION.md"/>
             <File Id="Migrate" Name="MIGRATE.md"
                   Source="$(var.StageDir)/MIGRATE.md"/>
           </Component>

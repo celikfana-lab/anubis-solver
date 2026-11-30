@@ -7,7 +7,7 @@
  * Do not edit by hand; the same vectors and the one-liner live in
  * src/md/README.md, and `make hosttest` checks them on the host.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #pragma once
 

@@ -164,7 +164,7 @@ changes.
 
 The MSI is not silent-only. It carries the WixUI_Minimal dialogs, so a normal
 install opens the license page: the anti-anti-ai mascot on the left, the
-project's MIT + attribution text (generated from `LICENSE` at build time) on the
+project's MIT text (generated from `LICENSE` at build time) on the
 right, and the *I accept* checkbox that enables **Install**. `wixl-data`
 supplies that dialog set; the build script copies it into
 `build/windows/wixui/`, drops the title font a point, widens `WelcomeEulaDlg`
@@ -188,15 +188,15 @@ has no such requirement.
 
 ## What goes on the release
 
-Per Linux architecture: a tarball with both binaries plus LICENSE,
-ATTRIBUTION.md and MIGRATE.md, and the two raw files. The x86-64 raw files keep
+Per Linux architecture: a tarball with both binaries plus LICENSE and
+MIGRATE.md, and the two raw files. The x86-64 raw files keep
 the canonical names (`betterAnusbis`, `libanubis_solver.so`); the aarch64 ones
 carry a suffix, and `libanubis_solver-aarch64.so` has to be renamed to
 `libanubis_solver.so` next to the binary, because that is the name in
 `DT_NEEDED`.
 
 For Windows: `betterAnusbis-<ver>-x86_64-windows.zip` (the exe, the DLL,
-`README-WINDOWS.txt`, LICENSE, ATTRIBUTION.md, MIGRATE.md),
+`README-WINDOWS.txt`, LICENSE, MIGRATE.md),
 `betterAnusbis-<ver>-x86_64-windows.msi`, and the two raw files
 `betterAnusbis.exe` and `anubis_solver.dll`. The raw Windows pair keeps its
 canonical names and, unlike the Linux pair, must stay side by side: the exe

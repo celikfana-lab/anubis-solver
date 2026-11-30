@@ -1,10 +1,9 @@
 # Third-party notices
 
 This project vendors several third-party components. They remain under their own
-licenses; the `LICENSE` covers only the original code, under **MIT + attribution**
-(see [ATTRIBUTION.md](ATTRIBUTION.md)). The attribution requirement sits on top of
-the terms below and cannot loosen them — where they conflict, the third-party
-license wins for that portion.
+licenses; the `LICENSE` covers only the original code, which is **MIT**. The
+third-party terms below are unaffected by that license — where they conflict,
+the third-party license wins for that portion.
 
 ## The mining clip (`betterAnusbis/web/meatrider-mining.webp`)
 
@@ -63,7 +62,7 @@ example's.
 
 MPL-2.0 is file-level copyleft: the adapted files stay under MPL-2.0, and their
 headers say so. The rest of the PS1 port (UI, SHA-256, pad layer, formatter) is
-this project's own code under MIT + attribution.
+this project's own code under MIT.
 
 ## Argon2 (`third_party/argon2/`)
 
@@ -108,8 +107,7 @@ package and carry the same CC0-1.0 / Apache-2.0 terms.
 `hashx-baseline.wasm` and `hashx-simd128.wasm` are copied verbatim from
 **TecharoHQ/anubis** v1.28.3 (`web/static/wasm/`), MIT licensed, © 2025 Xe Iaso.
 They are used only as the comparison baseline in `wasm/bench.mjs`,
-`wasm/verify.mjs` and the demo page. The attribution condition in `LICENSE`
-section 3 applies to this repository's own work, not to them.
+`wasm/verify.mjs` and the demo page.
 
 ## PCRE2 (`libpcre2-8`, `libpcre2-posix`) — the Windows build
 

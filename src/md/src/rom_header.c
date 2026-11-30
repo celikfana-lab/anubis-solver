@@ -3,7 +3,7 @@
  * Copied from SGDK's project template so the title and serial are this port's
  * rather than "SAMPLE PROGRAM". `make` in this directory owns the rest.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include <genesis.h>
 

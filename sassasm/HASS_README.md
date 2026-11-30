@@ -212,4 +212,4 @@ assembler.assemble(program, 'kernel.bin')
 
 ## License
 
-Part of the anubis-solver project. MIT + attribution.
+Part of the anubis-solver project. MIT.

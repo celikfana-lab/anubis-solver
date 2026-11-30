@@ -14,7 +14,7 @@
 # It also disables the cross toolchain's automatic .note.gnu.build-id section,
 # which would land in the middle of the ROM image.
 #
-# Part of anubis-solver; MIT + attribution, see LICENSE.
+# Part of anubis-solver; MIT, see LICENSE.
 
 GDK ?= ../../../sgdk
 

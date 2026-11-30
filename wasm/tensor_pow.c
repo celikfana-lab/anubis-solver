@@ -101,7 +101,7 @@ static inline uint32_t rotr(uint32_t x, unsigned n) {
     return (x >> n) | (x << (32 - n));
 }
 
-/* Same compression as wasm/sha256_pow.c (same repo, MIT + attribution): a
+/* Same compression as wasm/sha256_pow.c (same repo, MIT): a
  * rolling 16-word schedule, fully unrolled so K becomes immediates. */
 static inline __attribute__((always_inline))
 void compress(uint32_t h[8], uint32_t w[16]) {

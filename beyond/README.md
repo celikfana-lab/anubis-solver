@@ -325,9 +325,7 @@ in one place,
 [`tools/gen_deepseek_egg.py`](tools/gen_deepseek_egg.py), which refuses to
 generate a window that would overlap the signature register.
 
-The rules a chip built from this design has to follow are in
-[`../LICENSE`](../LICENSE) section 4: the DeepSeek logo and the credit line go
-on the die and the package marking, at sizes a person can read. This register is
+The design is MIT licensed; see [`../LICENSE`](../LICENSE). This register is
 the fun version of the same thought - a chip that answers when you ask it where
 it came from.
 

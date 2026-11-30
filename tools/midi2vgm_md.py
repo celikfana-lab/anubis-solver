@@ -23,7 +23,7 @@ The output is deterministic and the VGM is checked in, so a build does not
 need the original MIDI. The song itself is not covered by this project's
 license; see src/md/README.md.
 
-Part of anubis-solver; MIT + attribution, see LICENSE.
+Part of anubis-solver; MIT, see LICENSE.
 """
 from __future__ import annotations
 

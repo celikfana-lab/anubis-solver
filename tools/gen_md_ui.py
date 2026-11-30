@@ -17,7 +17,7 @@ Run from the repository root:
 
     python3 tools/gen_md_ui.py
 
-Part of anubis-solver; MIT + attribution, see LICENSE.
+Part of anubis-solver; MIT, see LICENSE.
 """
 from __future__ import annotations
 

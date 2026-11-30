@@ -1,6 +1,6 @@
 /* ui.c - the PS1 solver's screen.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include "ui.h"
 

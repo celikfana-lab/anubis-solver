@@ -174,7 +174,7 @@ betterAnusbis $VERSION for Windows (x86-64)
 
 betterAnusbis.exe          the gate
 anubis_solver.dll          the proof-of-work engine it links against
-LICENSE, ATTRIBUTION.md, MIGRATE.md, README-WINDOWS.txt
+LICENSE, MIGRATE.md, README-WINDOWS.txt
 
 Keep the .exe and the .dll in the same directory: the executable imports
 anubis_solver.dll by name, so Windows looks for it next to the .exe.
@@ -219,7 +219,7 @@ rm -rf "$stage"
 mkdir -p "$stage"
 cp "$OUT/betterAnusbis.exe" "$OUT/anubis_solver.dll" "$stage/"
 cp "$OUT/README-WINDOWS.txt" "$stage/"
-cp "$ROOT/LICENSE" "$ROOT/ATTRIBUTION.md" "$ROOT/MIGRATE.md" "$stage/"
+cp "$ROOT/LICENSE" "$ROOT/MIGRATE.md" "$stage/"
 
 ZIP=$OUT/betterAnusbis-$VERSION-x86_64-windows.zip
 rm -f "$ZIP"

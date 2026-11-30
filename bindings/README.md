@@ -265,5 +265,4 @@ Errors are a real enum — `Error::Unsolved`, `Error::Argument`, `Error::Interna
 ANUBIS_LIB_DIR=/opt/anubis/lib cargo build
 ```
 
-The crate uses `license-file = "../../LICENSE"` rather than a `license` field,
-because an SPDX expression cannot express MIT + attribution.
+The crate uses a `license = "MIT"` field, matching the root `LICENSE`.

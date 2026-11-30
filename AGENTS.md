@@ -125,12 +125,10 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
   `tools/` scripts rather than editing `.spv`/`.spv.h` by hand.
 - **Docs**: when a feature changes, update `README.md`, the relevant
   `docs/*.md`, and `BEGINNER.md` if the quick start changes.
-- **Licensing**: the project is MIT + attribution, not plain MIT. Do not add a
-  bare `"license": "MIT"` anywhere, and do not strip the credit line from the
-  top-level RTL headers. Hardware is stricter: `LICENSE` section 4 requires the
-  logo (`docs/img/deepseek-logo.svg`) and the credit line on the die, the package
-  marking (line >= 1.2 mm cap height) and the datasheet (>= 4 mm) for any silicon
-  product made from `beyond/` — see `ATTRIBUTION.md`.
+- **Licensing**: original code is MIT (see `LICENSE`). Keep the license and
+  copyright headers intact. Third-party components keep their own licenses; do
+  not relicense them, and add a note to `THIRD_PARTY_NOTICES.md` for any new
+  dependency.
 
 ## Backend rules (important)
 

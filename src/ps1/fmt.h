@@ -4,7 +4,7 @@
  * varargs machinery, so the screens build their lines with these instead.
  * Each function appends to `p` and returns the new end (stpcpy style).
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #pragma once
 

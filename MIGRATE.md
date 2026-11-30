@@ -13,12 +13,10 @@
 # Moving from Anubis to betterAnusbis
 
 > **2.60 "handHold"** is the version this guide describes. Since 2.0.0 the C
-> services moved the fetch layer into `libanubis_solver.so`, the fetch layer can
-> present a browser TLS fingerprint through a `dlopen()`ed libcurl-impersonate,
-> and `LICENSE` section 4 requires the DeepSeek logo and credit line on the die
-> and package marking of any chip built from `beyond/`. The binaries in the
-> 2.0.2 release are rebuilt with those changes, and the MSI licence page shows
-> the new text.
+> services moved the fetch layer into `libanubis_solver.so`, and the fetch layer
+> can present a browser TLS fingerprint through a `dlopen()`ed
+> libcurl-impersonate. The binaries in the 2.0.2 release are rebuilt with those
+> changes, and the MSI licence page shows the project's MIT text.
 
 You are not rewriting anything. Your Anubis config file is the config file. Your
 reverse proxy changes one line. Your users notice that the challenge page is
@@ -171,7 +169,7 @@ packaging and a handful of things Win32 does not have:
 
 - **The pair must stay together.** `betterAnusbis.exe` imports
   `anubis_solver.dll` by name, so both files have to be in the same directory.
-  The MSI opens on a license page (our MIT + attribution text, the
+  The MSI opens on a license page (our MIT text, the
   anti-anti-ai mascot); tick *I accept* and **Install** proceeds. It puts the
   files under `Program Files\betterAnusbis` and adds that directory to the
   machine `PATH`; the zip is enough if you would rather not install. Silent

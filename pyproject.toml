@@ -11,9 +11,7 @@ requires-python = ">=3.9"
 dependencies = ["requests>=2.28"]
 authors = [{ name = "celikfana" }]
 maintainers = [{ name = "celikfana" }]
-# Not plain MIT: the LICENSE requires the credit line. PEP 621 has no way to
-# express that, so the text says it and the README repeats it.
-license = { text = "MIT with attribution requirements - see LICENSE" }
+license = { text = "MIT" }
 keywords = [
     "anubis", "proof-of-work", "pow", "sha256", "argon2id", "hashx", "tensor",
     "cuda", "vulkan", "opencl", "level-zero", "tpu",

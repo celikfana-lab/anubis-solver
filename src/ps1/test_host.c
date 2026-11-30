@@ -3,7 +3,7 @@
  *     cc -O2 -Wall -Wextra -I. sha256_ps1.c test_host.c -o /tmp/ps1-sha
  *     /tmp/ps1-sha
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include <stdio.h>
 #include <string.h>

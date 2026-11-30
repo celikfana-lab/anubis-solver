@@ -4,7 +4,7 @@
  * that mines forever because its hash is wrong is the failure mode this port
  * is built to avoid. `make hosttest` builds and runs this with the host cc.
  *
- * Part of anubis-solver; MIT + attribution, see LICENSE.
+ * Part of anubis-solver; MIT, see LICENSE.
  */
 #include <stdio.h>
 #include <string.h>

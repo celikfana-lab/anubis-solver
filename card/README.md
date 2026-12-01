@@ -77,6 +77,17 @@ Without QEMU, the same RTL can be driven directly:
 beyond/build/obj_vchip/vchip --selftest
 ```
 
+## Benchmark
+
+The RTL scanner is 67 cycles per CrowdSec candidate: **14.9 M candidates/s at
+1 GHz**, or 3.0 M/s at 200 MHz per lane.  Full numbers and the CPU/QEMU
+comparison are in [docs/bench-card.md](../docs/bench-card.md).
+
+```bash
+make -C beyond bench-crowdsec VERILATOR=/path/to/verilator/bin/verilator
+python3 beyond/tools/bench_cpu.py --diff 20 --threads 16
+```
+
 ## The universal `.so` can use the card
 
 `libanubis_solver.so` now carries the userspace client for the driver, so a

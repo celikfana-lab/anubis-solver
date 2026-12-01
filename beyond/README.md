@@ -623,6 +623,7 @@ can run a real CrowdSec challenge through BAR0.
 
 ```bash
 make crowdsec          # Icarus: salt deadbeef…6677, diff 12
+make bench-crowdsec    # Verilator: cycle count, Mhash/s at 1 GHz / 200 MHz
 ```
 
 ```
@@ -639,6 +640,10 @@ anubis-chipctl crowdsec deadbeefcafebabe0011223344556677 12 0 100000
 
 The nonce counter is 32-bit, which covers the server's 18/20/22-bit difficulty
 levels; a search that needs more than 2^32 candidates is out of scope.
+
+Measured: **67 cycles per candidate**, i.e. 14.9 M candidates/s per lane at
+1 GHz (3.0 M/s at 200 MHz).  See [docs/bench-card.md](../docs/bench-card.md)
+for the RTL-vs-CPU table and the QEMU end-to-end number.
 
 ## Notes / next steps
 

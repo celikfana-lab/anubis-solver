@@ -72,7 +72,7 @@ TBS := tb_sha256 tb_pow tb_lpddr6 tb_argon2_fill tb_blake2b tb_blake2b_stream \
         hashx solve solve-hashx mpipe vectors vl64 vlreal synth area clean \
         sync hbm3e-capacity hbm3e-mpipe card-argon2 card-argon2-max tri-chip \
         spi spi-all doctor tri-chip-cmd bench vchip vchip-selftest vchip-real \
-        hx-program crowdsec
+        hx-program crowdsec bench-crowdsec
 .DEFAULT_GOAL := all
 
 all: sim
@@ -387,6 +387,25 @@ vchip-real:
 # Dump the first HashX test program in the format anubis-chipctl reads.
 crowdsec: $(B)/tb_crowdsec
 	$(V) $(B)/tb_crowdsec
+
+# Cycle-accurate CrowdSec benchmark: direct RTL, no PCIe/vfio-user.
+BENCH_SALT ?= deadbeefcafebabe0011223344556677
+BENCH_DIFF ?= 12
+BENCH_MAX  ?= 30000
+CROWD_BENCH_MAIN := $(abspath sim/crowdsec_bench.cpp)
+
+bench-crowdsec: $(B)/obj_crowdsec_bench/crowdsec_bench
+	$(B)/obj_crowdsec_bench/crowdsec_bench --salt $(BENCH_SALT) \
+	    --diff $(BENCH_DIFF) --max $(BENCH_MAX)
+
+$(B)/obj_crowdsec_bench/crowdsec_bench: rtl/sha256/crowdsec_pow.v \
+                                       rtl/sha256/sha256_core.v $(CROWD_BENCH_MAIN) | $(B)
+	$(VERILATOR) -cc --exe --build -j $(VLJOBS) -O3 -Wno-fatal \
+	    -Wno-USEBEFOREDECL \
+	    -CFLAGS "-O3 -march=native" \
+	    --Mdir $(B)/obj_crowdsec_bench --top-module crowdsec_pow \
+	    -o crowdsec_bench rtl/sha256/crowdsec_pow.v rtl/sha256/sha256_core.v \
+	    $(CROWD_BENCH_MAIN)
 
 hx-program: $(B)/gen_hashx_vectors
 	$(PY) tools/export_hashx_program.py vectors/hx_vectors.hex 0 > vectors/hx_prog0.txt

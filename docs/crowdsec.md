@@ -49,7 +49,7 @@ with the per-epoch key module.
 
 | C entry | job |
 |---|---|
-| `anubis_crowdsec_pow` | threaded SHA-256 search over base36 nonces |
+| `anubis_crowdsec_pow` | threaded SHA-256 search over base36 nonces; uses the Anubis card first when `/dev/anubis_pci` is bound |
 | `anubis_crowdsec_verify` | re-check one nonce against the salt |
 | `anubis_crowdsec_key` | run the module in QuickJS and capture `{key, epoch}` |
 | `anubis_crowdsec_submit` | derive `s`, `f`, `sig` |

@@ -31,5 +31,10 @@ Expected:
   ok: SHA-256 tag matches hashlib
   ok: Argon2id tag matches the reference
   ok: HashX program tag matches the C reference
+  ok: CrowdSec PoW tag matches the JS worker
+  ok: CrowdSec nonce 20072 matches the JS worker
+  ok: libanubis_solver.so opened /dev/anubis_pci
+  ok: libanubis_solver.so ran a SHA job through BAR0
+  ok: libanubis_solver.so card client ran the PoW
 RESULT: PASS — QEMU PCIe -> vfio-user -> Verilator RTL -> guest driver
 ```

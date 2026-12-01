@@ -100,7 +100,8 @@ LDFLAGS    += $(ENTRY_FLAG)
 
 LIB      := libanubis_solver.so
 BUILD    := build
-CORE_SRC := src/core/anubis_solver.c src/core/nvidia_boost.c src/core/direct_run.c \
+CORE_SRC := src/core/anubis_solver.c src/core/card_backend.c \
+            src/core/nvidia_boost.c src/core/direct_run.c \
             src/hashx/hashx.c src/meatrider/meatrider.c \
             src/meatrider/meatrider_simd.c src/meatrider/meatrider_backend.c \
             src/meatrider/meatrider_ptx_loader.c

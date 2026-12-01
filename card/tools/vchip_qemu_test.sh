@@ -37,7 +37,9 @@ fi
 say "1/5 build driver and SDK"
 make -s -C "/lib/modules/$KVER/build" M="$CARD/linux" modules >/dev/null
 make -C "$CARD/sdk" -s >/dev/null
-[ -f "$CARD/linux/anubis_pci.ko" ] || die "module build"
+[ -f "$CARD/linux/beyond-anubis-solver.ko" ] || die "module build"
+[ -f "$REPO/libanubis_solver.so" ] || die "missing $REPO/libanubis_solver.so (run: make)"
+make -C "$CARD/sdk" -s so_card_test >/dev/null
 
 say "2/5 build initramfs"
 IRD="$WORK/initrd"
@@ -47,9 +49,19 @@ cp "$BUSYBOX" "$IRD/bin/"
 for a in sh mount insmod poweroff dmesg echo grep cat sleep uname; do
     ln -sf busybox "$IRD/bin/$a"
 done
-cp "$CARD/linux/anubis_pci.ko" "$IRD/"
+cp "$CARD/linux/beyond-anubis-solver.ko" "$IRD/"
 cp "$CARD/sdk/anubis-chipctl" "$IRD/"
 cp "$REPO/beyond/vectors/hx_prog0.txt" "$IRD/"
+cp "$REPO/libanubis_solver.so" "$IRD/"
+cp "$CARD/sdk/so_card_test" "$IRD/"
+mkdir -p "$IRD/lib" "$IRD/lib64"
+for f in $(ldd "$REPO/libanubis_solver.so" "$CARD/sdk/so_card_test" 2>/dev/null |
+           awk '/=> \// {print $3} /^\t\// {print $1}'); do
+    case "$f" in
+        */ld-linux*) cp -L "$f" "$IRD/lib64/" ;;
+        *)           cp -L "$f" "$IRD/lib/" ;;
+    esac
+done
 cat > "$IRD/init" <<'INIT'
 #!/bin/sh
 export PATH=/bin
@@ -61,7 +73,7 @@ for d in /sys/bus/pci/devices/*; do
     echo "  $(basename $d) vendor=$(cat $d/vendor) device=$(cat $d/device) class=$(cat $d/class)"
 done
 echo "VM: loading driver"
-insmod /anubis_pci.ko
+insmod /beyond-anubis-solver.ko
 sleep 1
 dmesg | grep -i anubis
 echo "VM: chipctl selftest"
@@ -74,6 +86,9 @@ echo "VM: hashx program 0 (the chip runs uploaded code)"
 /anubis-chipctl hashx /hx_prog0.txt 0 0
 echo "VM: crowdsec PoW (salt || base36(nonce))"
 /anubis-chipctl crowdsec deadbeefcafebabe0011223344556677 12 0 100000
+echo "VM: libanubis_solver.so card client"
+LD_LIBRARY_PATH=/:/lib /so_card_test
+echo "VM: so card exit=$?"
 echo "VM: done"
 poweroff -f
 INIT
@@ -90,7 +105,11 @@ for i in $(seq 1 200); do [ -S "$SOCK" ] && break; sleep 0.05; done
 echo "  vchip pid=$SRV socket=$SOCK"
 
 say "4/5 boot the VM with the vfio-user card"
-timeout 120 qemu-system-x86_64 \
+ACCEL=""
+if [ -w /dev/kvm ]; then
+    ACCEL="-enable-kvm -cpu host"
+fi
+timeout 120 qemu-system-x86_64 $ACCEL \
     -m 512 -smp 1 -no-reboot \
     -object memory-backend-memfd,id=mem,size=512M,share=on \
     -machine q35,memory-backend=mem \
@@ -125,6 +144,12 @@ check "0003039cf61c52de39921461b7f497b81e687899f7e3d08cc7c091454626f17b" \
       "CrowdSec PoW tag matches the JS worker"
 check "nonce    0000000000004e68" \
       "CrowdSec nonce 20072 matches the JS worker"
+check "CARD available=1" \
+      "libanubis_solver.so opened /dev/anubis_pci"
+check "CARD sha rc=0 match=1" \
+      "libanubis_solver.so ran a SHA job through BAR0"
+check "CARD PASS" \
+      "libanubis_solver.so card client ran the PoW"
 
 if [ "$fail" = 0 ]; then
     echo "RESULT: PASS — QEMU PCIe -> vfio-user -> Verilator RTL -> guest driver"

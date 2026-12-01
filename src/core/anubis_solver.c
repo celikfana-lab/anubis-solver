@@ -1010,6 +1010,7 @@ static int u64_to_dec(uint64_t v, char out[24]) {
     int i;
     if (v == 0) {
         out[0] = '0';
+        out[1] = '\0';
         return 1;
     }
     while (v) {
@@ -1019,6 +1020,7 @@ static int u64_to_dec(uint64_t v, char out[24]) {
     for (i = 0; i < n; i++) {
         out[i] = tmp[n - 1 - i];
     }
+    out[n] = '\0';
     return n;
 }
 
@@ -4307,6 +4309,7 @@ static int u64_to_base36(uint64_t v, char out[16]) {
 
     if (v == 0) {
         out[0] = '0';
+        out[1] = '\0';
         return 1;
     }
     while (v) {
@@ -4316,6 +4319,7 @@ static int u64_to_base36(uint64_t v, char out[16]) {
     for (i = 0; i < n; i++) {
         out[i] = tmp[n - 1 - i];
     }
+    out[n] = '\0';
     return n;
 }
 
@@ -4447,6 +4451,38 @@ int anubis_crowdsec_pow(const char *salt, int difficulty, int threads,
             *out_ms = 0.0;
         }
         return ANUBIS_OK;
+    }
+
+    /* The card's CrowdSec scanner is the fastest path when it is bound.  It
+     * is a 32-bit nonce counter, which covers the server's 18/20/22-bit
+     * levels; the hit is re-checked on the CPU before it is believed. */
+    if (difficulty <= 32 && strlen(salt) <= 44 && anubis_card_available()) {
+        uint32_t card_nonce = 0;
+        uint8_t  card_tag[32];
+        double   card_ms = 0.0;
+        uint64_t expected = 1ull << difficulty;
+        uint64_t tries = expected * 64ull;
+        int card_rc;
+
+        if (tries < 65536ull)
+            tries = 65536ull;
+        if (tries > 100000000ull)
+            tries = 100000000ull;
+        card_rc = anubis_card_crowdsec_pow(salt, difficulty, 0,
+                                           (uint32_t)tries, &card_nonce,
+                                           card_tag, &card_ms);
+        if (card_rc == ANUBIS_OK) {
+            n = u64_to_base36(card_nonce, b36);
+            if ((size_t)n + 1 <= nonce_cap &&
+                anubis_crowdsec_verify(salt, b36, difficulty) == ANUBIS_OK) {
+                memcpy(out_nonce, b36, (size_t)n + 1);
+                if (out_digest_hex)
+                    to_hex(card_tag, 32, out_digest_hex);
+                if (out_ms)
+                    *out_ms = card_ms;
+                return ANUBIS_OK;
+            }
+        }
     }
 
     memset(&job, 0, sizeof(job));

@@ -590,6 +590,10 @@ runs all four algorithms through `/dev/anubis_pci`:
 RESULT: PASS — QEMU PCIe -> vfio-user -> Verilator RTL -> guest driver
 ```
 
+The same client is linked into `libanubis_solver.so` (`anubis_card_*`), and
+`anubis_crowdsec_pow()` uses the card automatically when `/dev/anubis_pci` is
+present.  The kernel module is built as `beyond-anubis-solver.ko`.
+
 The program loader is the "write code for the chip" path: four 64-bit keys and
 512 instructions (8 KiB) go through `PGM_ADDR`/`PGM_DATA`, and all HashX lanes
 execute the same program over different nonce classes.  `card/sdk/anubis_chipctl`

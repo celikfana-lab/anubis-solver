@@ -29,9 +29,9 @@ BAR0.  Argon2id, HashX and SHA-256 all run in RTL on the other side of that BAR.
 | `../beyond/rtl/top/anubis_vchip.v` | the chip top: BAR0, challenge RAM, SHA-256, HashX pool, Argon2id |
 | `../beyond/sim/vchip_main.cpp` | Verilator harness: BAR0 AXI master + vfio-user server + `--selftest` |
 | `linux/anubis_pci.h` | BAR0 contract, ioctls, program/result structs (shared) |
-| `linux/anubis_pci.c` | PCI driver: probe, self-test, `/dev/anubis_pci`, ioctls |
+| `linux/anubis_pci.c` | PCI driver: probe, self-test, `/dev/anubis_pci`, ioctls (module `beyond-anubis-solver.ko`) |
 | `sdk/anubis_chip.[ch]` | small userspace library around the ioctls |
-| `sdk/anubis_chipctl.c` | CLI: `id`, `selftest`, `sha`, `argon2`, `hashx`, `reg` |
+| `sdk/anubis_chipctl.c` | CLI: `id`, `selftest`, `sha`, `argon2`, `hashx`, `crowdsec`, `reg` |
 | `vfio-user/` | locally built libvfio-user (+ `build.sh`, no root needed) |
 | `tools/vchip_qemu_test.sh` | full pipeline: build, boot a VM, run all four algorithms, verify |
 | `qemu/` | the older C register-contract device (kept for comparison/testing QEMU itself) |
@@ -65,6 +65,9 @@ Expected tail:
   ok: HashX program tag matches the C reference
   ok: CrowdSec PoW tag matches the JS worker
   ok: CrowdSec nonce 20072 matches the JS worker
+  ok: libanubis_solver.so opened /dev/anubis_pci
+  ok: libanubis_solver.so ran a SHA job through BAR0
+  ok: libanubis_solver.so card client ran the PoW
 RESULT: PASS — QEMU PCIe -> vfio-user -> Verilator RTL -> guest driver
 ```
 
@@ -72,6 +75,46 @@ Without QEMU, the same RTL can be driven directly:
 
 ```bash
 beyond/build/obj_vchip/vchip --selftest
+```
+
+## The universal `.so` can use the card
+
+`libanubis_solver.so` now carries the userspace client for the driver, so a
+program that already uses the library does not need `card/sdk`:
+
+```c
+#include <anubis-solver.h>
+
+if (anubis_card_available()) {
+    uint32_t nonce;
+    uint8_t  tag[32];
+    anubis_card_crowdsec_pow(salt, 12, 0, 100000, &nonce, tag, NULL);
+}
+```
+
+The public entry points are `anubis_card_available()`,
+`anubis_card_id()`, `anubis_card_run()`, `anubis_card_load_hashx()` and
+`anubis_card_crowdsec_pow()`.  `anubis_crowdsec_pow()` also tries the card
+first and falls back to the CPU path when no card is bound; the card hit is
+re-checked on the CPU before it is accepted.
+
+The kernel driver is still a kernel module — a `.so` cannot contain one.  The
+module is built as:
+
+```bash
+make -C /lib/modules/$(uname -r)/build M=$PWD/card/linux modules
+# -> card/linux/beyond-anubis-solver.ko
+```
+
+The VM test loads the `.so` itself and runs the CrowdSec job through
+`anubis_crowdsec_pow()`:
+
+```
+VM: libanubis_solver.so card client
+CARD available=1
+CARD direct rc=0 nonce=20072 ms=1664.355
+CARD highlevel rc=0 nonce=fhk tag=0003039c... ms=1592.683
+CARD PASS
 ```
 
 ## Writing code for the chip (HashX)

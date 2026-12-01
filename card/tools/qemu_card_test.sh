@@ -95,14 +95,14 @@ IRD="$WORK/initrd"
 rm -rf "$IRD"; mkdir -p "$IRD"/{bin,proc,sys,dev}
 cp /bin/busybox "$IRD/bin/"
 for a in sh mount insmod poweroff dmesg; do ln -sf busybox "$IRD/bin/$a"; done
-cp "$CARD/linux/anubis_pci.ko" "$IRD/"
+cp "$CARD/linux/beyond-anubis-solver.ko" "$IRD/"
 cat > "$IRD/init" <<INIT
 #!/bin/sh
 mount -t proc none /proc
 mount -t sysfs none /sys
 mount -t devtmpfs none /dev
 echo "VM: loading the driver"
-insmod /anubis_pci.ko || echo "VM: insmod failed"
+insmod /beyond-anubis-solver.ko || echo "VM: insmod failed"
 sleep 1
 echo "VM: dmesg tail"
 dmesg | grep -i anubis | tail -20

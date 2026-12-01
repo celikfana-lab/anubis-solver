@@ -1,3 +1,4 @@
 anubis-chipctl
 libanubis_chip.a
 *.o
+so_card_test

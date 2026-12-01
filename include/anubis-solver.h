@@ -432,6 +432,52 @@ ANUBIS_API int anubis_goaway_verify(const char *challenge_hex,
                                     const char *token_hex, int difficulty);
 
 /* ------------------------------------------------------------------ *
+ * Anubis PCIe card
+ *
+ * The kernel driver is card/linux/beyond-anubis-solver.ko and exposes
+ * /dev/anubis_pci.  These calls are the userspace client that is linked into
+ * this .so; when no card is bound they return ANUBIS_ERR_UNSUPPORTED and the
+ * solver's normal CPU/GPU path is used.
+ *
+ * anubis_card_run() submits one job and waits for the card.  For HashX, load
+ * the 8 KiB program first with anubis_card_load_hashx().  Algo ids match the
+ * card's BAR0 contract.
+ * ------------------------------------------------------------------ */
+#define ANUBIS_CARD_ALGO_SHA256   0
+#define ANUBIS_CARD_ALGO_HASHX    1
+#define ANUBIS_CARD_ALGO_ARGON2ID 2
+#define ANUBIS_CARD_ALGO_CROWDSEC 3
+
+/* 1 when /dev/anubis_pci exists, is the Anubis card, and answers ID. */
+ANUBIS_API int anubis_card_available(void);
+
+/* The card's ID (0xA0B15C01 when present). */
+ANUBIS_API int anubis_card_id(uint32_t *out_id);
+
+/* One job. challenge is the challenge/salt bytes, nonce is the start nonce.
+ * Returns ANUBIS_OK when the card completed the job; out_hit says whether the
+ * difficulty target was met.  max_tries is the CrowdSec candidate budget (other
+ * algorithms ignore it).  Any pointer may be NULL except challenge. */
+ANUBIS_API int anubis_card_run(int algo, const void *challenge,
+                               uint32_t challenge_len, uint64_t nonce,
+                               int difficulty, uint32_t max_tries,
+                               uint64_t *out_hit_nonce, uint8_t out_tag[32],
+                               uint32_t *out_hashes, int *out_hit);
+
+/* Upload the HashX program for anubis_card_run(ANUBIS_CARD_ALGO_HASHX, ...).
+ * words is 2048 dwords: four per instruction, {op,dst,src,imm}. */
+ANUBIS_API int anubis_card_load_hashx(const uint32_t *words, uint32_t nwords,
+                                      const uint64_t keys[4], uint32_t ninstr,
+                                      uint32_t tries);
+
+/* CrowdSec's salt || base36(nonce) search on the card.  Returns ANUBIS_OK with
+ * out_nonce set on a hit; ANUBIS_ERR_UNSOLVED when the budget ran out. */
+ANUBIS_API int anubis_card_crowdsec_pow(const char *salt, int difficulty,
+                                        uint32_t start, uint32_t max_tries,
+                                        uint32_t *out_nonce,
+                                        uint8_t out_tag[32], double *out_ms);
+
+/* ------------------------------------------------------------------ *
  * CrowdSec AppSec challenge mode
  *
  * The PoW family is sha256(salt || base36(nonce)) with `difficulty`

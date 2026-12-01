@@ -248,6 +248,36 @@ The token is `<challenge hex>||<8-byte nonce as hex>`; it is accepted when
 free-form. `anubis_goaway_pow` writes the full token (needs
 `2 * (challenge_len + 8) + 1` bytes). See [goaway.md](goaway.md).
 
+## Anubis PCIe card
+
+`libanubis_solver.so` includes the userspace client for the `beyond-anubis-solver.ko`
+driver.  No separate SDK is needed to submit work; if `/dev/anubis_pci` is not
+bound, the calls return `ANUBIS_ERR_UNSUPPORTED` and normal CPU/GPU paths apply.
+
+```c
+int  anubis_card_available(void);
+int  anubis_card_id(uint32_t *out_id);
+
+int  anubis_card_run(int algo, const void *challenge, uint32_t challenge_len,
+                     uint64_t nonce, int difficulty, uint32_t max_tries,
+                     uint64_t *out_hit_nonce, uint8_t out_tag[32],
+                     uint32_t *out_hashes, int *out_hit);
+
+int  anubis_card_load_hashx(const uint32_t *words, uint32_t nwords,
+                            const uint64_t keys[4], uint32_t ninstr,
+                            uint32_t tries);
+
+int  anubis_card_crowdsec_pow(const char *salt, int difficulty,
+                              uint32_t start, uint32_t max_tries,
+                              uint32_t *out_nonce, uint8_t out_tag[32],
+                              double *out_ms);
+```
+
+Algorithms are `ANUBIS_CARD_ALGO_SHA256`, `ANUBIS_CARD_ALGO_HASHX`,
+`ANUBIS_CARD_ALGO_ARGON2ID` and `ANUBIS_CARD_ALGO_CROWDSEC`.  HashX needs the
+8 KiB program uploaded first.  `anubis_crowdsec_pow()` tries the card before
+its CPU search and re-verifies the hit.
+
 ## CrowdSec AppSec challenge
 
 Five entry points cover `pkg/appsec/challenge`; see

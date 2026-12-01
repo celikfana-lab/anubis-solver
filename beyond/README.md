@@ -12,6 +12,7 @@ challenges in simulation.
 rtl/
   sha256/     sha256_core.v       iterative SHA-256 block compressor, 1 round/cycle
               anubis_pow.v        nonce scanner on top of the core
+              crowdsec_pow.v      CrowdSec base36 nonce scanner (salt || nonce)
   blake2b/    blake2b_core.v      BLAKE2b-512 compression, 2 cycles per round
               blake2b_stream.v    byte-streaming BLAKE2b (block buffer, t counter)
               h0.v                Argon2 H0
@@ -35,6 +36,9 @@ rtl/
               anubis_tri_chip.v     one die, three sub-chips: A2I array, HashX
                                     lane pool, SHA-256 pool (each as fast as its
                                     algorithm allows)
+              anubis_vchip.v        the virtual-PCIe chip: BAR0 + SHA-256 +
+                                    HashX + Argon2id, driven by vfio-user
+  vchip/      sha256_stream.v       SHA256(challenge || nonce) front end
   periph/     uart_tx.v           8N1 serial transmitter
               uart_rx.v           8N1 receiver (commands over a console)
               uart_log.v          console: banner, and a HIT line per solve
@@ -44,6 +48,7 @@ rtl/
 
 tb/           one testbench per unit; tb_anubis_solve.v is the end-to-end search
 sim/          sim_top.v + sim_main.cpp, the Verilator harness
+              vchip_main.cpp       vfio-user PCI device + AXI BAR0 master
 tools/        gen_*.py vector generators, verify_solve.py
 vectors/      .hex vectors (generated on demand, except solve_challenge.hex)
 build/        compiled testbenches and Verilator output (git-ignored)
@@ -74,6 +79,9 @@ reference implementation:
 | `rtl/hashx/hashx_top.v` | **verified** — a whole HashX hash, bit-exact against the C reference for 5 challenges at 512 instructions (533 cycles each) |
 | `tb/tb_anubis_solve.v` | **solves** — nonce search on the chip with the Anubis hit rule (see below) |
 | `tb/tb_hashx_solve.v` | **solves** — same for `hashx`: difficulty 8 in 229 nonces |
+| `rtl/vchip/sha256_stream.v` | **verified** — `SHA256(challenge || le64(nonce))` for 0..256-byte challenges, padding and length field checked against hashlib |
+| `rtl/top/anubis_vchip.v` | **verified** — BAR0 drives SHA-256, HashX (uploaded 8 KiB program), Argon2id and CrowdSec; `tb/tb_vchip.v` checks the first three tags |
+| `rtl/sha256/crowdsec_pow.v` | **verified** — finds nonce 20072 for salt `deadbeef…6677` at difficulty 12, matching the CrowdSec `pow-worker.js` |
 
 `make sim` runs every testbench (12 of them, ~1 minute plus the engine's 40k
 cycles per hash). `make stream`, `make hprime`, `make h0` and `make blake2b`
@@ -550,6 +558,83 @@ Two limits worth stating: it tests **one instance of each datapath**, not all
 defective engine), and the HBM test covers the **controller and id path**, not
 DRAM cells — the memory model has no data path, so a stuck bit inside a DRAM
 cell is outside what it can see.
+
+## Virtual PCIe: the chip as a real PCI function
+
+`rtl/top/anubis_vchip.v` is the first top that wires a host register file to
+*engines that produce tags*: SHA-256, the HashX pool, and `argon2_engine`.  The
+`sim/vchip_main.cpp` harness turns it into a vfio-user PCI device, so a guest
+kernel enumerates `1b36:0a0b`, binds `card/linux/anubis_pci.c`, and every BAR0
+read/write becomes an AXI4-Lite transaction against real RTL.
+
+```
+# libvfio-user is built once by card/vfio-user/build.sh
+make vchip VERILATOR=/path/to/verilator/bin/verilator
+build/obj_vchip/vchip --selftest        # host-only BAR0 self-test
+build/obj_vchip/vchip --socket /tmp/anubis.sock
+# QEMU (JSON form is needed on QEMU 10.x for the SocketAddress property):
+#   -object memory-backend-memfd,id=mem,size=512M,share=on
+#   -machine q35,memory-backend=mem
+#   -device '{"driver":"vfio-user-pci","socket":{"type":"unix","path":"/tmp/anubis.sock"}}'
+```
+
+`card/tools/vchip_qemu_test.sh` boots a real kernel with the RTL device and
+runs all four algorithms through `/dev/anubis_pci`:
+
+```
+  ok: SHA-256 tag matches hashlib
+  ok: Argon2id tag matches the reference
+  ok: HashX program tag matches the C reference
+  ok: CrowdSec PoW tag matches the JS worker
+  ok: CrowdSec nonce 20072 matches the JS worker
+RESULT: PASS — QEMU PCIe -> vfio-user -> Verilator RTL -> guest driver
+```
+
+The program loader is the "write code for the chip" path: four 64-bit keys and
+512 instructions (8 KiB) go through `PGM_ADDR`/`PGM_DATA`, and all HashX lanes
+execute the same program over different nonce classes.  `card/sdk/anubis_chipctl`
+submits jobs and loads programs; `make hx-program` exports a reference program
+in the format it reads.
+
+The Verilator model defaults to `M_COST=64` (43k cycles per Argon2id hash) so
+the VM test is interactive.  `make vchip-real` rebuilds it with the real
+19 MiB parameter set; a hash is then ~5.2M cycles.
+
+## CrowdSec PoW
+
+The CrowdSec AppSec challenge asks for the first base36 nonce where
+
+```
+sha256(salt || base36(nonce))
+```
+
+has `difficulty` leading zero bits.  The salt is 32 hex characters, the nonce
+fits one 64-byte block, so the whole search is one SHA-256 compression per
+candidate — exactly what the chip is good at.
+
+`rtl/sha256/crowdsec_pow.v` is that scanner: it renders the base36 nonce,
+builds the padded block, runs `sha256_core`, checks the leading bits, and
+repeats.  The virtual PCIe top exposes it as algorithm 3, so the guest driver
+can run a real CrowdSec challenge through BAR0.
+
+```bash
+make crowdsec          # Icarus: salt deadbeef…6677, diff 12
+```
+
+```
+nonce=20072 hashes=20073 lz=14
+digest=0003039cf61c52de39921461b7f497b81e687899f7e3d08cc7c091454626f17b
+PASS: CrowdSec PoW nonce matches the JS worker
+```
+
+The reference is CrowdSec's own `pow-worker.js`; the host-side CLI form is:
+
+```bash
+anubis-chipctl crowdsec deadbeefcafebabe0011223344556677 12 0 100000
+```
+
+The nonce counter is 32-bit, which covers the server's 18/20/22-bit difficulty
+levels; a search that needs more than 2^32 candidates is out of scope.
 
 ## Notes / next steps
 

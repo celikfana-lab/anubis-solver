@@ -18,3 +18,6 @@ vectors/solve_nonce.txt
 __pycache__/
 *.vcd
 vectors/hx_vectors.hex
+
+# generated HashX program for anubis-chipctl
+vectors/hx_prog0.txt

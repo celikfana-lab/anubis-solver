@@ -1,0 +1,6 @@
+*.deb
+kernel/
+initrd/
+*.cpio.gz
+*.log
+*.sock

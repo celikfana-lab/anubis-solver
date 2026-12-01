@@ -66,12 +66,13 @@ ENGINE := rtl/argon2/argon2_engine.v $(ARGON) $(HASH)
 TBS := tb_sha256 tb_pow tb_lpddr6 tb_argon2_fill tb_blake2b tb_blake2b_stream \
        tb_h_prime tb_h0 tb_argon2_addr tb_argon2_index tb_argon2_engine \
        tb_hashx tb_uart tb_axil tb_argon2_card tb_tri_chip \
-       tb_spi tb_doctor tb_tri_chip_cmd tb_deepseek_egg
+       tb_spi tb_doctor tb_tri_chip_cmd tb_deepseek_egg tb_vchip tb_crowdsec
 
   .PHONY: all sim $(TBS) run-all egg pow argon blake2b stream hprime h0 addr index engine \
         hashx solve solve-hashx mpipe vectors vl64 vlreal synth area clean \
         sync hbm3e-capacity hbm3e-mpipe card-argon2 card-argon2-max tri-chip \
-        spi spi-all doctor tri-chip-cmd bench
+        spi spi-all doctor tri-chip-cmd bench vchip vchip-selftest vchip-real \
+        hx-program crowdsec
 .DEFAULT_GOAL := all
 
 all: sim
@@ -258,6 +259,18 @@ hbm3e-mpipe: $(B)/tb_hbm3e_mpipe
 CARD_NENG ?= 365
 CARD_KCTX ?= 3
 
+# The virtual PCIe chip: the same RTL the vfio-user harness instantiates.
+VCHIP := rtl/top/anubis_vchip.v rtl/periph/vchip_regs.v rtl/periph/deepseek_egg.v \
+         rtl/periph/uart_log.v rtl/periph/uart_tx.v rtl/vchip/sha256_stream.v \
+         rtl/sha256/sha256_core.v rtl/sha256/crowdsec_pow.v $(ENGINE) \
+         rtl/hashx/hashx_pool.v rtl/hashx/anubis_hashx_solve.v $(HASHX)
+
+$(B)/tb_vchip: tb/tb_vchip.v $(VCHIP) vectors/hx_vectors.hex | $(B)
+	$(IVERILOG) -g2012 -o $@ tb/tb_vchip.v $(VCHIP)
+
+$(B)/tb_crowdsec: tb/tb_crowdsec.v rtl/sha256/crowdsec_pow.v $(SHA) | $(B)
+	$(IVERILOG) -g2012 -o $@ $^
+
 $(B)/tb_argon2_card: tb/tb_argon2_card.v $(CARD) | $(B)
 	$(IVERILOG) -g2012 -o $@ tb/tb_argon2_card.v $(CARD)
 
@@ -338,6 +351,45 @@ vl64: $(ENGINE) sim/sim_top.v sim/sim_main.cpp | $(B)
 vlreal: $(ENGINE) sim/sim_top.v sim/sim_main.cpp | $(B)
 	$(VL) -GM_COST=19456 -GDIFF=5
 	$(B)/obj_vlreal/vlreal 25 1 32 0
+
+# ---- the virtual PCIe chip (Verilator + vfio-user) -------------------------
+# The RTL is exposed as a vfio-user PCI function: QEMU attaches with
+#   -device vfio-user-pci,socket=/tmp/anubis.sock
+# and the guest driver talks to real Verilog through BAR0.
+# libvfio-user lives in card/vfio-user/prefix (card/vfio-user/build.sh).
+VFU_PREFIX ?= $(abspath ../card/vfio-user/prefix)
+VFU_INC    := $(VFU_PREFIX)/include/vfio-user
+VFU_LIB    := $(VFU_PREFIX)/lib/x86_64-linux-gnu
+VCHIP_MCOST ?= 64
+VCHIP_NHX   ?= 4
+VCHIP_MAIN  := $(abspath sim/vchip_main.cpp)
+
+VCHIP_VL = $(VERILATOR) -cc --exe --build -j $(VLJOBS) -O3 -Wno-fatal -Wno-USEBEFOREDECL \
+     -CFLAGS "-O3 -march=native -I$(VFU_INC)" \
+     -LDFLAGS "-L$(VFU_LIB) -lvfio-user -Wl,-rpath,$(VFU_LIB)" \
+     --Mdir $(B)/obj_vchip --top-module anubis_vchip -o vchip \
+     -GM_COST=$(VCHIP_MCOST) -GNHX=$(VCHIP_NHX) \
+     $(VCHIP) $(VCHIP_MAIN)
+
+$(B)/vchip: $(VCHIP) sim/vchip_main.cpp | $(B)
+	$(VCHIP_VL)
+
+vchip: $(B)/vchip
+	@echo "built $(B)/obj_vchip/vchip"
+
+vchip-selftest: $(B)/vchip
+	$(B)/obj_vchip/vchip --selftest
+
+# A real 19 MiB Argon2id parameter set: one hash is ~5.2M cycles.
+vchip-real:
+	$(MAKE) vchip VCHIP_MCOST=19456
+
+# Dump the first HashX test program in the format anubis-chipctl reads.
+crowdsec: $(B)/tb_crowdsec
+	$(V) $(B)/tb_crowdsec
+
+hx-program: $(B)/gen_hashx_vectors
+	$(PY) tools/export_hashx_program.py vectors/hx_vectors.hex 0 > vectors/hx_prog0.txt
 
 # ---- misc -----------------------------------------------------------------
 # Generic-cell counts from yosys, for comparing core sizes. These are not

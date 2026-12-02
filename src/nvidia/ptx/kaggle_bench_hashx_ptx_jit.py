@@ -249,25 +249,31 @@ def main():
             ctypes.c_double, ctypes.POINTER(ctypes.c_uint32),
             ctypes.c_char_p, ctypes.POINTER(ctypes.c_double)]
         print("  device:", cl.anubis_cuda_hashx_info().decode())
-        reps = []
-        for _ in range(3):
-            nonce = ctypes.c_uint32(0)
-            out = ctypes.create_string_buffer(65)
-            ms = ctypes.c_double(0.0)
-            rc = cl.anubis_cuda_hashx_solve(shim.state, shim.size, 64,
-                                            total - 1, 0.0,
-                                            ctypes.byref(nonce), out,
-                                            ctypes.byref(ms))
-            if rc != 1:
-                raise SystemExit("CUDA expected exhaustion, rc=%d" % rc)
-            reps.append(ms.value)
-        best = min(reps)
-        cuda_mhps = total / (best / 1000.0) / 1e6
-        print("  %-12s %8.2f ms  %9.2f MH/s  (reps %s)" %
-              ("cuda", best, cuda_mhps,
-               ", ".join("%.2f" % x for x in reps)))
-        result["bench"]["cuda_interp"] = {"scanned": total, "ms": reps,
-                                          "best_ms": best, "mhps": cuda_mhps}
+        try:
+            reps = []
+            for _ in range(3):
+                nonce = ctypes.c_uint32(0)
+                out = ctypes.create_string_buffer(65)
+                ms = ctypes.c_double(0.0)
+                t0 = time.perf_counter()
+                rc = cl.anubis_cuda_hashx_solve(shim.state, shim.size, 64,
+                                                total - 1, 0.0,
+                                                ctypes.byref(nonce), out,
+                                                ctypes.byref(ms))
+                wall_ms = (time.perf_counter() - t0) * 1000.0
+                if rc != 1:
+                    raise RuntimeError("expected exhaustion, rc=%d" % rc)
+                reps.append(ms.value if ms.value > 0 else wall_ms)
+            best = min(reps)
+            cuda_mhps = total / (best / 1000.0) / 1e6
+            print("  %-12s %8.2f ms  %9.2f MH/s  (reps %s)" %
+                  ("cuda", best, cuda_mhps,
+                   ", ".join("%.2f" % x for x in reps)))
+            result["bench"]["cuda_interp"] = {"scanned": total, "ms": reps,
+                                              "best_ms": best, "mhps": cuda_mhps}
+        except Exception as exc:  # noqa: BLE001 - keep the PTX numbers
+            print("  CUDA baseline failed: %s" % exc)
+            result["cuda_skip"] = str(exc)
     else:
         print("\n== CUDA interpreter skipped: %s ==" % cuda_log)
         result["cuda_skip"] = cuda_log

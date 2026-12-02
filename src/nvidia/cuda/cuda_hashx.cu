@@ -395,6 +395,11 @@ int anubis_cuda_hashx_solve(const void *state, size_t state_size, int difficulty
     }
 
 done:
+    /* out_ms used to be set only on a hit, so a caller that exhausts the range
+     * (the benchmark does) divided by zero. Time the whole call either way. */
+    if (out_ms != NULL) {
+        *out_ms = (hx_now() - t0) * 1000.0;
+    }
     for (int d = 0; d < g_hx.ndev; d++) {
         cudaSetDevice(d);
         (void)cudaGetLastError();

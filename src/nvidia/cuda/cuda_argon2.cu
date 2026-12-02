@@ -250,7 +250,7 @@ __device__ uint32_t index_alpha(uint32_t pass, uint32_t slice,
     return (start + rp) % mb;
 }
 
-__global__ void argon2id_kernel(const uint8_t *challenge, uint32_t clen,
+extern "C" __global__ void argon2id_kernel(const uint8_t *challenge, uint32_t clen,
                                 uint32_t use_le, uint32_t difficulty,
                                 uint32_t base, uint32_t count,
                                 uint64_t *mem_all, a2_results *res) {

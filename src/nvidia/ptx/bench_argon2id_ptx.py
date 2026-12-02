@@ -127,7 +127,9 @@ def build_ptx(arch, out):
     if r.returncode != 0:
         raise SystemExit("nvcc -ptx failed:\n" + r.stdout + r.stderr)
     text = open(out).read()
-    m = re.search(r"\.visible\s+\.entry\s+(\S+)", text)
+    # PTX writes ".visible .entry argon2id_kernel(" with the parameter list
+    # attached, so stop at the identifier rather than taking the rest of token.
+    m = re.search(r"\.visible\s+\.entry\s+([A-Za-z_][A-Za-z0-9_$]*)", text)
     entry = m.group(1) if m else "argon2id_kernel"
     return text, entry
 

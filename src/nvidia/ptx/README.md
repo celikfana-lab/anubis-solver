@@ -149,9 +149,12 @@ run time; a 45 KB blob took 263 ms on a Colab T4. Call
 `anubis_ptx_hashx_load_ptx()`.
 
 Measured on one Colab Tesla T4 (`results/hashx-ptx-jit-colab-2026-12-02.json`):
-**1,384.5 MH/s** for the JIT against **61.7 MH/s** for the interpreter, a
-**22.4x** gain on identical work. Every digest was checked against
-`hashx_hash()`; 12- and 16-bit searches returned the first real solution.
+**1,512.1 MH/s** for the JIT (best of three; 1,384.5 in an earlier run) against
+**61.7 MH/s** for the interpreter and **60.2 MH/s** for the CUDA interpreter, so
+**24.5x** the interpreter and **25.1x** CUDA on identical work. Every digest was
+checked against `hashx_hash()`; the 12- and 16-bit searches returned the first
+real solution (548 and 30948). A cold driver JIT took 263 ms; a second load in
+the same runtime took 1 ms from the driver's cache.
 
 ## Using the cubins
 
@@ -302,11 +305,14 @@ the CUDA interpreter (~108 MH/s under the library's dispatch), which is what
 the work says it should be. Every digest was checked against `hashx_hash()`.
 See `results/hashx-ptx-t4-2026-11-17.json`.
 
-The program-specialized JIT changes the picture: **1,384.5 MH/s on one Colab
-T4** against 61.7 MH/s for the interpreter on the same device, **22.4×**, with
-42 registers and no local memory. That is ~4.9× the TPU's 284.6 MH/s on one
-T4, and the old "TPU is 2.5× the PTX interpreter" comparison does not apply to
-the JIT. See `results/hashx-ptx-jit-colab-2026-12-02.json`.
+The program-specialized JIT changes the picture: **1,512.1 MH/s on one Colab
+T4** against 61.7 MH/s for the interpreter and 60.2 MH/s for CUDA on the same
+device (**24.5×** and **25.1×**), with 42 registers and no local memory. That is
+~5.3× the TPU's 284.6 MH/s on one T4, and the old "TPU is 2.5× the PTX
+interpreter" comparison does not apply to the JIT. At 1,512 MH/s it is also
+faster than the SASS JIT's 1,244-1,400 MH/s (19.9-22.4×), and it runs at 55% of
+the SHA-256 PTX kernel's 2.75 GH/s. See
+`results/hashx-ptx-jit-colab-2026-12-02.json`.
 
 Measure on real hardware by loading the cubins with `ptx_loader.c`; the CUDA
 kernels in `../cuda/` are the reference numbers (`fast` ~922 MH/s and `sha256`

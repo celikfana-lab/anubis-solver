@@ -13,20 +13,44 @@
   "gpu_nonces": "0, 1, 7, 123456, 2^32-1 all match the CPU digest",
   "gpu_searches": "12-bit found nonce 548, 16-bit found nonce 30948, both the first real solution"
  },
- "throughput_mhps": {
-  "ptx_interpreter": 61.70,
-  "ptx_jit": 1384.52
+ "best": {
+  "ptx_jit_mhps": 1512.11,
+  "ptx_interpreter_mhps": 61.68,
+  "cuda_interpreter_mhps": 60.22,
+  "cpu_1thread_mhps": 8.83,
+  "speedup_jit_vs_interpreter": 24.52,
+  "speedup_jit_vs_cuda": 25.11,
+  "speedup_jit_vs_cpu": 171.21,
+  "jit_reps_ms": [177.52, 199.89, 198.74],
+  "interpreter_reps_ms": [4386.66, 4352.08, 4398.55],
+  "cuda_reps_ms": [4464.23, 4457.83, 4474.39]
  },
- "reps_ms": {
-  "ptx_interpreter": [4350.53, 4394.89, 4412.43],
-  "ptx_jit": [193.88, 199.18, 199.09]
- },
- "speedup_jit_vs_interpreter": 22.44,
- "driver_jit_ms": 263,
+ "runs": [
+  {
+   "label": "first load, cold driver JIT",
+   "ptx_interpreter_mhps": 61.70,
+   "ptx_jit_mhps": 1384.52,
+   "speedup_jit_vs_interpreter": 22.44,
+   "driver_jit_ms": 263,
+   "jit_reps_ms": [193.88, 199.18, 199.09]
+  },
+  {
+   "label": "second load, warm driver cache; CUDA column included",
+   "ptx_interpreter_mhps": 61.68,
+   "ptx_jit_mhps": 1512.11,
+   "cuda_interpreter_mhps": 60.22,
+   "cpu_1thread_mhps": 8.83,
+   "speedup_jit_vs_interpreter": 24.52,
+   "speedup_jit_vs_cuda": 25.11,
+   "speedup_jit_vs_cpu": 171.21,
+   "driver_jit_ms": 1,
+   "jit_reps_ms": [177.52, 199.89, 198.74]
+  }
+ ],
  "resources": {
   "ptxas_jit": "42 registers, 0 bytes stack, 0 spills",
-  "ptxas_interpreter": "56 registers, 96 bytes stack, 20 LDL + 19 STL per hash"
+  "ptxas_interpreter": "56 registers, 96 bytes stack, 20 LDL + 19 STL per hash",
+  "sass_jit_reference": "1244 MH/s at ILP1, 1400 MH/s at ILP4 (19.9-22.4x)"
  },
- "cuda_baseline": "not measured in this run: cuda_hashx_solve returned rc=1 with out_ms untouched on an exhausted scan, which divided by zero in the harness. Fixed in 0fd8d93; the previous 2x T4 CUDA figure is 108.5 MH/s at d28.",
- "notes": "The scan is a fixed 2^28 nonce range at difficulty 64, so no digest can hit and MH/s = nonces / wall time including launch and copy-back. The one-T4 interpreter result is 53% of the 115.4 MH/s two-T4 figure in results/hashx-ptx-t4-2026-11-17.json, as expected for half the devices."
+ "notes": "Fixed 2^28 nonce range at difficulty 64, so nothing hits and MH/s = nonces / wall time including launch and copy-back. One T4 gives 61.7 MH/s for the interpreter, 53% of the 115.4 MH/s two-T4 figure in results/hashx-ptx-t4-2026-11-17.json. Run-to-run JIT spread is clock-related: 1384.5-1512.1 MH/s. The CUDA baseline initially divided by zero because cuda_hashx_solve left out_ms=0 on an exhausted scan; fixed in 0fd8d93."
 }

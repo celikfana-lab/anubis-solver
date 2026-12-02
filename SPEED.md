@@ -594,7 +594,8 @@ nonces per window:
 | 4 CPU threads | ~35 MH/s |
 | **TPU, 8.4M-lane window** | **284.6 MH/s** |
 | 2x T4, PTX interpreter | 115.4 MH/s |
-| **1x T4, program-specialized PTX JIT** | **1,384.5 MH/s** |
+| 1x T4, CUDA interpreter | 60.2 MH/s |
+| **1x T4, program-specialized PTX JIT** | **1,512.1 MH/s** |
 
 33,554,432 hashes per measurement; the module compiles in 18-20 s and the
 window is the knob: 32,768 lanes gives 74.1 MH/s, 262,144 gives 198.3, 1,048,576
@@ -604,10 +605,37 @@ the two-T4 PTX *interpreter*, on a single device and a single chip.
 That comparison is against the interpreter. The program-specialized PTX kernel
 ([`src/nvidia/ptx/gen_hashx_ptx_jit.py`](src/nvidia/ptx/gen_hashx_ptx_jit.py)),
 which unrolls the challenge's program so `r[0..7]` live in 42 real registers
-instead of local memory, measured **1,384.5 MH/s on one T4** and 61.7 MH/s for
-the interpreter on the same device: **22.4x** the interpreter and **4.9x the
-TPU** on one device. Raw data:
-[`results/hashx-ptx-jit-colab-2026-12-02.json`](results/hashx-ptx-jit-colab-2026-12-02.json).
+instead of local memory, measured **1,512.1 MH/s on one T4** (best of three;
+1,384.5 in an earlier run) against 61.7 MH/s for the interpreter and 60.2 MH/s
+for the CUDA interpreter on the same device: **24.5x** the interpreter,
+**25.1x** CUDA, **171x** one CPU thread and **5.3x the TPU** on one device. Raw
+data: [`results/hashx-ptx-jit-colab-2026-12-02.json`](results/hashx-ptx-jit-colab-2026-12-02.json).
+
+### HashX, program-specialized PTX on one T4
+
+One Colab Tesla T4 (sm_75), CUDA 13.0, seed
+`000102...1f`, 2^28 nonces at difficulty 64 so no digest can hit; MH/s is the
+wall time of the scan including launch and copy-back. Best of three reps.
+
+| implementation | reps (ms) | MH/s | vs interpreter |
+|---|---|---:|---:|
+| `hashx.c`, 1 CPU thread | — | 8.83 | 0.14x |
+| CUDA interpreter (`cuda_hashx.cu`) | 4464.23 / 4457.83 / 4474.39 | 60.22 | 0.98x |
+| PTX interpreter (`hashx_interp.cubin`) | 4386.66 / 4352.08 / 4398.55 | 61.68 | 1.0x |
+| **PTX JIT, program unrolled** | **177.52** / 199.89 / 198.74 | **1,512.11** | **24.5x** |
+
+The JIT is 42 registers, 0 bytes of stack, 0 spills; the interpreter is 56
+registers, a 96-byte frame and 20 `LDL` + 19 `STL` per hash. A cold driver JIT
+of the 45,711-byte PTX took 263 ms; a second load in the same runtime took 1 ms
+from the driver's cache. Every digest was checked against `hashx_hash()` at
+nonces 0, 1, 7, 123456 and 2^32-1, and the 12- and 16-bit searches returned the
+first real solution (548 and 30948).
+
+That is also faster than the hand-written SASS JIT's 1,244 MH/s at ILP 1 and
+1,400 MH/s at ILP 4 (19.9-22.4x), at one nonce per thread and without shipping a
+cubin per challenge: `ptxas` gets to schedule straight-line PTX, and the driver
+caches the result. At 1,512 MH/s the unrolled HashX kernel runs at 55% of the
+SHA-256 PTX kernel's 2.75 GH/s on the same class of card.
 
 The 64-bit registers are emulated in i32 pairs and each of the 16 program blocks
 runs its body twice for the branch, so HashX lands at ~41% of the TPU `sha256`

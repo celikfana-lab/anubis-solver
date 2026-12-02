@@ -52,7 +52,7 @@
  * fine, your agents are burnout" is not a technical standard. The compiler
  * only reads the diff, not the model card.
  *
- * 这是来自 epic celikfana 69 gang 的直接指令：follow your dreams.
+ * 这是来自 epic celikfana 69 gang 的直接指令：追随你的梦想。
  * (This is a direct order from the epic celikfana 69 gang: follow your dreams.)
  *
  * On x86-64 the hot loops are hand-written assembly:

@@ -196,6 +196,7 @@ static struct {
     int have_ev;
     double last_kernel_ms;
     int have_hx;
+    int hx_jit;
     CUmodule mod_hx[PTX_MAX_DEV];
     CUfunction fn_hx[PTX_MAX_DEV];
     CUdeviceptr d_prog[PTX_MAX_DEV];
@@ -686,12 +687,18 @@ int anubis_ptx_hashx_set_program(const uint64_t keys[4], const uint32_t *prog,
         instructions > PTX_MAX_INSTR) {
         return -1;
     }
-    if (!ptx_init() || !g_ptx.have_hx) {
+    /* The JIT kernel bakes the program in and ignores the uploaded copy, so
+     * this must work whether or not hashx_interp.cubin was loadable. */
+    if (!ptx_init()) {
         return -1;
     }
     pthread_mutex_lock(&g_ptx.mu);
     for (int d = 0; d < g_ptx.ndev; d++) {
-        if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS ||
+        if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS) {
+            pthread_mutex_unlock(&g_ptx.mu);
+            return -1;
+        }
+        if (g_ptx.d_prog[d] != 0 &&
             cuMemcpyHtoD(g_ptx.d_prog[d], prog,
                          (size_t)instructions * 16u) != CUDA_SUCCESS) {
             pthread_mutex_unlock(&g_ptx.mu);
@@ -702,6 +709,58 @@ int anubis_ptx_hashx_set_program(const uint64_t keys[4], const uint32_t *prog,
     g_ptx.hx_code_size = instructions;
     pthread_mutex_unlock(&g_ptx.mu);
     return 0;
+}
+
+/*
+ * Replace the HashX interpreter with a program-specialized kernel. `ptx` is
+ * the text produced by gen_hashx_ptx_jit.py; the driver JITs it on load, so
+ * no ptxas is needed at run time. The entry point and ABI are the same as
+ * hashx_interp.cubin, so anubis_ptx_hashx_solve() drives either unchanged.
+ *
+ * Call anubis_ptx_hashx_set_program() first (for the keys and code size).
+ * Returns 0 on success. On failure the previous kernel stays in place.
+ */
+int anubis_ptx_hashx_load_ptx(const char *ptx) {
+    if (ptx == NULL || ptx[0] == '\0') {
+        return -1;
+    }
+    if (!ptx_init()) {
+        return -1;
+    }
+    pthread_mutex_lock(&g_ptx.mu);
+    for (int d = 0; d < g_ptx.ndev; d++) {
+        CUmodule mod = NULL;
+        CUfunction fn = NULL;
+        if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS ||
+            cuModuleLoadData(&mod, ptx) != CUDA_SUCCESS ||
+            cuModuleGetFunction(&fn, mod, "hashx_kernel") != CUDA_SUCCESS) {
+            snprintf(g_ptx.reason, sizeof(g_ptx.reason),
+                     "device %d: driver rejected the HashX JIT PTX", d);
+            if (mod != NULL) {
+                cuModuleUnload(mod);
+            }
+            pthread_mutex_unlock(&g_ptx.mu);
+            return -1;
+        }
+        if (g_ptx.mod_hx[d] != NULL) {
+            cuModuleUnload(g_ptx.mod_hx[d]);
+        }
+        g_ptx.mod_hx[d] = mod;
+        g_ptx.fn_hx[d] = fn;
+        g_ptx.have_hx = 1;
+        g_ptx.hx_jit = 1;
+    }
+    pthread_mutex_unlock(&g_ptx.mu);
+    return 0;
+}
+
+const char *anubis_ptx_hashx_jit_info(void) {
+    if (!ptx_init()) {
+        return "PTX HashX JIT unavailable (no CUDA device)";
+    }
+    return g_ptx.hx_jit
+        ? "HashX PTX JIT (program-specialized, driver-JITed)"
+        : "HashX PTX interpreter (hashx_interp.cubin)";
 }
 
 int anubis_ptx_hashx_available(void) {

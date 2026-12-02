@@ -275,6 +275,19 @@ class Kernel:
             x, y, c = self.val(a[1]), self.val(a[2]), self.val(a[3]) & 31
             v = ((y & 0xffffffff) << 32) | (x & 0xffffffff)
             r[a[0]] = (v >> c) & 0xffffffff
+        elif op == 'clz.b32':
+            x = self.val(a[1]) & 0xffffffff
+            r[a[0]] = 32 if x == 0 else 32 - x.bit_length()
+        elif op == 'prmt.b32':
+            x, y, c = self.val(a[1]) & 0xffffffff, self.val(a[2]) & 0xffffffff, self.val(a[3])
+            src = [(x >> (8 * i)) & 0xff for i in range(4)] + \
+                  [(y >> (8 * i)) & 0xff for i in range(4)]
+            out = 0
+            for i in range(4):
+                nib = (c >> (4 * i)) & 0xf
+                byte = src[nib] if nib < 8 else 0
+                out |= byte << (8 * i)
+            r[a[0]] = out
         elif op == 'and.b32':
             r[a[0]] = (self.val(a[1]) & self.val(a[2])) & 0xffffffff
         elif op == 'or.b32':

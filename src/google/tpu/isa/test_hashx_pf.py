@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -160,12 +161,26 @@ def main():
     except Exception as e:  # noqa: BLE001
         check(False, f"encoding check raised {e!r}")
 
-    # ---- C. stats + pending ------------------------------------------
+    # ---- C. stats + pending + speed ----------------------------------
     ref = Ref(shim, b"anubis")
     ok3, jr = run_challenge(ref, list(range(LANES)))
     st = jr.stats()
     print("stats:", st)
     print("peak_vregs:", jr.peak_vregs)
+    # JIT compile speed + simulated throughput (NOT silicon; see hashx_pjrt mhash_s)
+    _t0 = time.perf_counter(); jr2 = G.jit(ref.keys, ref.prog, ref.count); _t1 = time.perf_counter()
+    jit_ms = (_t1 - _t0) * 1000.0
+    print(f"JIT compile: {jit_ms:.1f} ms  ({len(jr2.program)} instructions emitted)")
+    NL = 8
+    _t0 = time.perf_counter()
+    for _rep in range(3):
+        pf_sim.simulate(jr2.program, {jr2.nonce["nonce_lo"]: list(range(NL))}, lanes=NL)
+    _t1 = time.perf_counter()
+    hashes = NL * 3
+    sim_mhash_s = hashes / ((_t1 - _t0)) / 1e6
+    print(f"simulated MH/s (pf_sim, NOT silicon): {sim_mhash_s:.4f}  hashes={hashes}")
+    print("silicon MH/s: run hashx_pjrt (StableHLO JIT) -> mhash_s, e.g. "
+          "hashx_pjrt --lib $LIBTPU --data HEX --difficulty 15 --window 16384 --json")
     print("PENDING_ON_SILICON:")
     for p in jr.pending_on_silicon():
         print("  -", p)

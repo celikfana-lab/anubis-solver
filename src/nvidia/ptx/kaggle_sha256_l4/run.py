@@ -77,9 +77,9 @@ def gpu_info():
             except Exception:
                 pass
             return name, cc, clk
-    except Exception:
-        pass
-    return "", "7.5", None
+    except Exception as exc:  # noqa: BLE001
+        return "", "7.5", "torch: %s" % exc
+    return "", "7.5", "torch: cuda unavailable"
 
 
 def main():
@@ -97,6 +97,8 @@ def main():
         result["gpu"] = name
         result["compute_cap"] = cc
         result["sm_clock_mhz"] = clk
+        result["dev_nvidia"] = sorted(str(p) for p in Path("/dev").glob("nvidia*"))
+        result["libcuda"] = sorted(str(p) for p in Path("/usr/lib").rglob("libcuda.so*"))[:4]
         arch = arch_for(cc)
         result["arch"] = arch
         r = sh([sys.executable, "test_ptx.py"], cwd=PTX)

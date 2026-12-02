@@ -38,7 +38,25 @@ class Lib:
                 self.base = int(l.split("-")[0], 16); break
         if self.base is None:
             raise RuntimeError("libtpu base not found")
+        self.slots = dict(SLOTS)
+        self._load_slots_from_json()
         self._fn = {}
+
+    def _load_slots_from_json(self):
+        """Override hardcoded 0.0.54 slot addresses with addresses recovered
+        for THIS libtpu by pfisa_extract.py (pfisa_ops.json `encoder`).
+        Keeps known is_member flags; falls back to hardcoded SLOTS."""
+        ops_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "pfisa_ops.json")
+        try:
+            import json
+            ops = json.load(open(ops_path))
+        except Exception:
+            return
+        for slot, (addr, member) in SLOTS.items():
+            enc = ops.get(slot, {}).get("encoder")
+            if enc and enc[0]:
+                self.slots[slot] = (enc[0], member)
     def fn(self, vaddr, member):
         key = (vaddr, member)
         if key not in self._fn:
@@ -52,7 +70,7 @@ class Lib:
             self._fn[key] = proto(self.base + vaddr)
         return self._fn[key]
     def encode(self, slot, case, mask=0, values=(), out=None):
-        addr, member = SLOTS[slot]
+        addr, member = self.slots.get(slot, SLOTS[slot])
         t = (ctypes.c_ubyte * 0x200)()
         ops = (ctypes.c_ubyte * 0x100)()
         if out is None:

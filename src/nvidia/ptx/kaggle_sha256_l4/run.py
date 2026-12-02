@@ -38,6 +38,50 @@ def arch_for(cc):
     return "sm_" + cc.replace(".", "")
 
 
+def ensure_ptxas():
+    """Kaggle images differ: the T4 image has ptxas, the L4 one does not.
+
+    The nvidia-cuda-nvcc wheel carries ptxas and needs no toolkit install, so
+    install it only when the binary is not already on PATH.
+    """
+    p = shutil.which("ptxas")
+    if p:
+        return p
+    for cand in ("/usr/local/cuda/bin/ptxas", "/usr/local/cuda-13.0/bin/ptxas",
+                 "/usr/local/cuda-12.9/bin/ptxas"):
+        if Path(cand).exists():
+            os.environ["PATH"] = str(Path(cand).parent) + ":" + os.environ["PATH"]
+            os.environ["PTXAS"] = cand
+            return cand
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q",
+                    "nvidia-cuda-nvcc-cu12"], check=False)
+    import nvidia.cuda_nvcc as m
+    for base in m.__path__:
+        cand = os.path.join(base, "bin", "ptxas")
+        if os.path.exists(cand):
+            os.environ["PTXAS"] = cand
+            return cand
+    return None
+
+
+def gpu_info():
+    """(name, cc, sm_clock_mhz) without nvidia-smi; torch is in the image."""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            name = torch.cuda.get_device_name(0)
+            cc = ".".join(str(x) for x in torch.cuda.get_device_capability(0))
+            clk = None
+            try:
+                clk = torch.cuda.clock_rate(0)   # MHz on current torch
+            except Exception:
+                pass
+            return name, cc, clk
+    except Exception:
+        pass
+    return "", "7.5", None
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     result = {"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
@@ -46,13 +90,13 @@ def main():
             shutil.rmtree(REPO)
         sh(["git", "clone", "--depth", "1", "-b", BRANCH, URL, str(REPO)],
            check=True)
-        r = sh("nvidia-smi --query-gpu=name,compute_cap,clocks.sm,clocks.max.sm "
-               "--format=csv,noheader")
-        result["gpu"] = (r.stdout or "").strip() if r else ""
-        cc = "7.5"
-        m = re.search(r",\s*(\d+\.\d+)\s*,", result["gpu"])
-        if m:
-            cc = m.group(1)
+        ptxas = ensure_ptxas()
+        print("ptxas:", ptxas, flush=True)
+        result["ptxas"] = ptxas
+        name, cc, clk = gpu_info()
+        result["gpu"] = name
+        result["compute_cap"] = cc
+        result["sm_clock_mhz"] = clk
         arch = arch_for(cc)
         result["arch"] = arch
         r = sh([sys.executable, "test_ptx.py"], cwd=PTX)

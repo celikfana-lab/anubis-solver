@@ -121,7 +121,10 @@ def run_challenge(ref, nonces):
 
 
 def main():
-    tmp = tempfile.mkdtemp(prefix="hashx_pf_", dir=os.environ.get("TMPDIR", "/tmp/opencode"))
+    base = os.environ.get("TMPDIR") or None
+    if base:
+        os.makedirs(base, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="hashx_pf_", dir=base)
     shim = build_shim(tmp)
 
     # ---- A. lowering vs hashx.c --------------------------------------

@@ -172,9 +172,10 @@ lanes). On one Colab T4:
 Digests for nonces 0, 1, 7 and 123456 match `argon2-cffi`. Parity is the
 expected answer: the kernel is bound by random global-memory traffic, not by
 instruction selection, and there is no interpreter overhead to remove as there
-was with HashX. The only remaining lever is more in-flight hashes: the CUDA
-backend caps lanes at 128 (2.38 GiB); the PTX launcher can take
-`--lanes 256` (4.76 GiB) or `--lanes 512` (9.5 GiB) on a 16 GiB card.
+was with HashX. More in-flight hashes did not help either: 256 lanes
+(4.75 GiB) measured 1,128.5 H/s, 2.4% below 128 lanes, so the kernel is at its
+latency/occupancy plateau and the backend's 128-lane cap is not the limit. A
+faster Argon2id needs a different block/thread mapping, not the ISA.
 Raw data: `results/argon2id-ptx-t4-2026-12-02.json`.
 
 Note that this PTX is compiler-generated from `cuda_argon2.cu`; it is not a

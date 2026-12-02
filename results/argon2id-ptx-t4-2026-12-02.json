@@ -8,11 +8,19 @@
   "driver_jit_ms": 4,
   "lanes": 128,
   "hashes": 512,
-  "hps_reps": [1155.39, 1147.08, 1144.54],
+  "hps_reps": [
+   1155.39,
+   1147.08,
+   1144.54
+  ],
   "hps_best": 1155.39
  },
  "cuda": {
-  "hps_reps": [686.83, 1145.11, 1144.84],
+  "hps_reps": [
+   686.83,
+   1145.11,
+   1144.84
+  ],
   "hps_best": 1145.11,
   "note": "the first rep includes lazy context/memory initialisation; best of three is the fair number"
  },
@@ -25,6 +33,26 @@
   "ptx_vs_cpu": 34.7
  },
  "correctness": "nonces 0, 1, 7 and 123456 at difficulty 0; every PTX digest matches argon2-cffi",
- "conclusion": "Argon2id is bound by 19 MiB of random global-memory traffic per hash, not by instruction selection. The driver-JITed PTX is within 1% of the CUDA runtime build. The interesting lever is lanes/occupancy above the backend's hardcoded 128, not the ISA.",
- "caveat": "This PTX is compiler-generated from cuda_argon2.cu, not a hand-written Argon2id."
+ "conclusion": "Argon2id is bound by 19 MiB of random global-memory traffic per hash, not by instruction selection or lane count. PTX is within 1% of the CUDA runtime build; doubling the lanes to 256 (4.75 GiB) was 2.4% slower, so 128 is already at the latency/occupancy plateau. A faster Argon2id needs a different block/thread mapping (the kernel requires 64 threads and packs the 8x16 matrix into 8 groups), not the ISA.",
+ "caveat": "This PTX is compiler-generated from cuda_argon2.cu, not a hand-written Argon2id.",
+ "lanes_sweep": [
+  {
+   "lanes": 128,
+   "mib_per_lane": 19.0,
+   "gib_total": 2.38,
+   "ptx_hps": 1155.39,
+   "cuda_hps": 1145.11,
+   "ptx_vs_cuda": 1.009,
+   "note": "grid 128 blocks; best of three"
+  },
+  {
+   "lanes": 256,
+   "mib_per_lane": 19.0,
+   "gib_total": 4.75,
+   "ptx_hps": 1128.54,
+   "cuda_hps": 1140.11,
+   "ptx_vs_cuda": 0.99,
+   "note": "2.4% lower than 128 lanes, inside clock/run variance; more in-flight hashes did not help"
+  }
+ ]
 }

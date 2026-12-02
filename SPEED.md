@@ -668,11 +668,14 @@ by 19 MiB of random global-memory traffic, and PTX is just a different front
 end to the same SASS scheduler. Argon2id does not have HashX's interpreter
 overhead to remove, so there is no 20x hiding in the ISA.
 
-The remaining lever is concurrency, not instruction selection: the CUDA
-backend hardcodes `A2_LANES` at 128 (2.38 GiB); the PTX launcher can pass
-`--lanes 256` (4.76 GiB) or `--lanes 512` (9.5 GiB) on a 16 GiB T4. That is a
-host/occupancy experiment, and it is the only one likely to move the number.
-Raw data:
+The obvious next lever was more in-flight hashes: the CUDA backend hardcodes
+`A2_LANES` at 128 (2.38 GiB), while the PTX launcher can pass any lane count.
+It did not help. **256 lanes (4.75 GiB) measured 1,128.5 H/s, 2.4% *lower*
+than 128 lanes**, inside clock/run variance. The kernel is already at its
+latency/occupancy plateau at 128; the CUDA cap is not leaving throughput on the
+table. A faster Argon2id would need a different block shape — the kernel needs
+64 threads and packs the 8x16 matrix into 8 groups — not more lanes and not the
+ISA. Raw data:
 [`results/argon2id-ptx-t4-2026-12-02.json`](results/argon2id-ptx-t4-2026-12-02.json).
 
 ## CUDA: the `tensor` tier on a Tesla T4

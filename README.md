@@ -350,6 +350,7 @@ New here? [BEGINNER.md](BEGINNER.md) walks from build to first request, and
 | [docs/gpu.md](docs/gpu.md) | CUDA / Level Zero / Vulkan / OpenCL backends and env vars |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | common build and runtime errors |
 | [docs/development.md](docs/development.md) | layout, build, kernel regeneration, tests |
+| [docs/anubis-browser-extensions.md](docs/anubis-browser-extensions.md) | the draft Anubis PR 2156 browser extensions, and why they are a speed bump rather than a browser check |
 | [SPEED.md](SPEED.md) | measured throughput, per tier and per version |
 | [EVOLUTION.md](EVOLUTION.md) | where this began: the pirate-tool `.so`, the takedown, the chip, the GPU argument, the Radeon that got away, Scratch, meatrider |
 | [MIGRATE.md](MIGRATE.md) | moving a live deployment from Anubis to `betterAnusbis`, and making clients fast while doing it |

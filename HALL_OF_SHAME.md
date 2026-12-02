@@ -295,7 +295,73 @@ repository.
 
 ---
 
-## 13. just why
+## 13. "Require additional browser work before Anubis issues an authentication token"
+
+The claim, from the draft
+[TecharoHQ/anubis#2156](https://github.com/TecharoHQ/anubis/pull/2156)
+("feat(challenge): add opt-in browser behavior extensions"):
+
+> Add five opt-in challenge extensions that require additional browser work before
+> Anubis issues an authentication token:
+>
+> - `css-image`: load a stylesheet, follow its image URL, and acknowledge a
+>   successful decode.
+> - `image-answer`: recover a challenge-specific 128-bit answer from PNG pixels.
+> - `module-chain`: execute a module that imports a challenge-specific dependency.
+> - `svg-answer`: measure randomized SVG rectangles under nested integer transforms.
+> - `worker-handshake`: load a worker helper and return a nonce-bound answer.
+
+**Verdict: they require additional *HTTP* work, not additional browser work.**
+
+The draft is not merged and default policies are unchanged, so this is not a
+claim about shipped Anubis. It is a claim about the five extensions as written:
+each one serves its secret as an ordinary resource and then asks the client to
+send it back.
+
+| extension | what the client actually has to do | browser features required |
+|---|---|---|
+| `css-image` | `GET` the CSS, regex the `url(".../<token>.png")`, `GET` the image, `POST` the token | none; no CSS engine, no decode |
+| `image-answer` | `GET` a 128x1 PNG, decode 128 pixels, `POST` 128 characters | none; no canvas |
+| `module-chain` | `GET` `dependency.mjs`, regex `export const token = "..."`, `POST` it | none; no module loader |
+| `svg-answer` | `GET` the SVG, parse two `<g transform>` levels and eight `<rect>`s, apply the affine math, `POST` it | none; no `getBBox`, no layout |
+| `worker-handshake` | read `data-nonce`, `GET` `helper.js`, regex the token, `POST` `<token>:<nonce>` | none; no Worker |
+
+The server cannot tell the difference. `image.decode()`, canvas pixel checks,
+`getBBox()`, `getScreenCTM()`, and the Worker handshake only constrain the
+honest browser script; a bot never calls them. The state is keyed by challenge
+ID and is not bound to the test cookie, IP, User-Agent, or TLS session. Only
+`css-image` even records that its resources were fetched; the other four accept
+the POSTed secret directly.
+
+The draft's own tests are the receipt. They solve the extensions without a
+browser:
+
+- `imageanswer_test.go` has `answerFromImage`, which uses `png.Decode` and a
+  pixel loop.
+- `svganswer_test.go` has `geometryAnswer`, which parses the SVG with
+  `encoding/xml` and reproduces the affine answer.
+- `workerhandshake_test.go` has `answer()`, which regexes the token out of
+  `helper.js` and reads the nonce from the HTML. No Worker is created.
+- `cssimage_test.go` regexes the image URL out of the CSS and POSTs the token.
+
+Reproduce from the PR:
+
+```bash
+gh pr view 2156 --repo TecharoHQ/anubis --json state,isDraft,title
+gh pr diff 2156 --repo TecharoHQ/anubis | less
+```
+
+Then look at `lib/challenge/extension/{css-image,image-answer,module-chain,svg-answer,worker-handshake}/`.
+The full protocol and the per-extension bypass are written up in
+[`docs/anubis-browser-extensions.md`](docs/anubis-browser-extensions.md).
+
+To be fair: the code is careful about expiry, replay, cross-challenge use,
+canonical UUIDs, and constant-time comparison. It does what a speed bump should
+do, and it will make a PoW-only scraper do more work. It is not a browser
+attestation, and the base challenge still has to be solved. The thing that does
+not survive is the word "browser" in the claim.
+
+## 14. just why
 
 <p align="center">
   <img src="mascot/hallofshame1.jpg" alt="a maid holding a hand with a ring that says Minimal" width="420">

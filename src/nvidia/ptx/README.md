@@ -30,6 +30,7 @@ the difficulty check and result reporting. They are not stubs.
 | `kaggle_ab.py` | A/B harness: rebuilds per configuration, runs each in its own process, reports kernel-only GH/s and the SM clock. |
 | `kaggle_bench_hashx_ptx.py` | HashX benchmark: same, plus the CPU reference rate and the speedup. |
 | `kaggle_bench_hashx_ptx_jit.py` | Interpreter vs program-specialized PTX vs `cuda_hashx.cu`, one session, with a driver-JIT time. |
+| `bench_argon2id_ptx.py` | Emits `cuda_argon2.cu` as PTX, loads it through the driver, and compares it with the CUDA runtime and CPU. |
 | `kaggle_hashx/` | `kaggle kernels push` job that clones and runs the HashX benchmark on a T4. |
 | `kaggle_hashx_jit/`, `kaggle_sha256_t4/`, `kaggle_module_probe/` | JIT, SHA-256 and kernel-module probes for Kaggle. |
 | `cubin/` | Built cubins. |
@@ -155,6 +156,29 @@ Measured on one Colab Tesla T4 (`results/hashx-ptx-jit-colab-2026-12-02.json`):
 checked against `hashx_hash()`; the 12- and 16-bit searches returned the first
 real solution (548 and 30948). A cold driver JIT took 263 ms; a second load in
 the same runtime took 1 ms from the driver's cache.
+### Argon2id: PTX parity, because the wall is memory
+
+Argon2id (`m=19456 KiB, t=2, p=1`) is 19 MiB per nonce. `bench_argon2id_ptx.py`
+emits the existing CUDA kernel with `nvcc -ptx`, loads the 810 KB module with
+`cuModuleLoadData`, and runs the same grid (one 64-thread block per nonce, 128
+lanes). On one Colab T4:
+
+| implementation | H/s |
+|---|---:|
+| `argon2-cffi`, one process | 33.3 |
+| CUDA runtime backend | 1,145.1 |
+| **PTX, driver-JITed** | **1,155.4 (1.009x CUDA)** |
+
+Digests for nonces 0, 1, 7 and 123456 match `argon2-cffi`. Parity is the
+expected answer: the kernel is bound by random global-memory traffic, not by
+instruction selection, and there is no interpreter overhead to remove as there
+was with HashX. The only remaining lever is more in-flight hashes: the CUDA
+backend caps lanes at 128 (2.38 GiB); the PTX launcher can take
+`--lanes 256` (4.76 GiB) or `--lanes 512` (9.5 GiB) on a 16 GiB card.
+Raw data: `results/argon2id-ptx-t4-2026-12-02.json`.
+
+Note that this PTX is compiler-generated from `cuda_argon2.cu`; it is not a
+hand-written Argon2id.
 
 ## Using the cubins
 

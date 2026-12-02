@@ -648,6 +648,33 @@ Raw data: [`results/hashx-tpu-colab-2026-11-21.json`](results/hashx-tpu-colab-20
     --bench-hashes 2097152 --json
 ```
 
+### Argon2id as PTX on one T4: parity, as the memory wall predicts
+
+Argon2id here is `m=19456 KiB, t=2, p=1`, i.e. **19 MiB per nonce and two
+passes**. The existing `cuda_argon2.cu` kernel was emitted as PTX with
+`nvcc -ptx` (810 KB, entry `argon2id_kernel`), loaded through
+`cuModuleLoadData`, and run with the same grid: one 64-thread block per nonce,
+128 lanes, 2.38 GiB.
+
+| implementation | H/s (best of 3) | vs CUDA |
+|---|---:|---:|
+| `argon2-cffi`, one process | 33.3 | 0.03x |
+| CUDA runtime backend (`cuda_argon2.cu`) | 1,145.1 | 1.0x |
+| **PTX, driver-JITed** | **1,155.4** | **1.009x** |
+
+All four test nonces match `argon2-cffi`; the driver JIT of the 810 KB module
+took 4 ms (warm cache). The parity is the expected result: the kernel is bound
+by 19 MiB of random global-memory traffic, and PTX is just a different front
+end to the same SASS scheduler. Argon2id does not have HashX's interpreter
+overhead to remove, so there is no 20x hiding in the ISA.
+
+The remaining lever is concurrency, not instruction selection: the CUDA
+backend hardcodes `A2_LANES` at 128 (2.38 GiB); the PTX launcher can pass
+`--lanes 256` (4.76 GiB) or `--lanes 512` (9.5 GiB) on a 16 GiB T4. That is a
+host/occupancy experiment, and it is the only one likely to move the number.
+Raw data:
+[`results/argon2id-ptx-t4-2026-12-02.json`](results/argon2id-ptx-t4-2026-12-02.json).
+
 ## CUDA: the `tensor` tier on a Tesla T4
 
 One Kaggle session, 2x Tesla T4 (15,360 MiB each), CUDA 13.0, built with

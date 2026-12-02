@@ -1,0 +1,30 @@
+{
+ "when": "2026-12-02",
+ "where": "Google Colab, one Tesla T4 (sm_75), CUDA 13.0",
+ "what": "Argon2id m=19456 KiB, t=2, p=1; the existing cuda_argon2.cu emitted as PTX by nvcc -ptx and loaded through cuModuleLoadData, against the CUDA runtime build of the same kernel",
+ "ptx": {
+  "bytes": 809866,
+  "entry": "argon2id_kernel",
+  "driver_jit_ms": 4,
+  "lanes": 128,
+  "hashes": 512,
+  "hps_reps": [1155.39, 1147.08, 1144.54],
+  "hps_best": 1155.39
+ },
+ "cuda": {
+  "hps_reps": [686.83, 1145.11, 1144.84],
+  "hps_best": 1145.11,
+  "note": "the first rep includes lazy context/memory initialisation; best of three is the fair number"
+ },
+ "cpu": {
+  "impl": "argon2-cffi, one process",
+  "hps": 33.3
+ },
+ "ratios": {
+  "ptx_vs_cuda": 1.009,
+  "ptx_vs_cpu": 34.7
+ },
+ "correctness": "nonces 0, 1, 7 and 123456 at difficulty 0; every PTX digest matches argon2-cffi",
+ "conclusion": "Argon2id is bound by 19 MiB of random global-memory traffic per hash, not by instruction selection. The driver-JITed PTX is within 1% of the CUDA runtime build. The interesting lever is lanes/occupancy above the backend's hardcoded 128, not the ISA.",
+ "caveat": "This PTX is compiler-generated from cuda_argon2.cu, not a hand-written Argon2id."
+}

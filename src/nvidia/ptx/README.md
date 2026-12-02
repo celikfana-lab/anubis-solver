@@ -16,6 +16,7 @@ the difficulty check and result reporting. They are not stubs.
 | `sha256_opt.ptx` | Mode 1 only, register-only message schedule, `ILP=2` by default. **Generated** -- see below. |
 | `sha256_opt_loop.ptx` | The same kernel wrapped in a grid-stride loop, so a thread hashes many nonce groups. **Generated**. |
 | `hashx_interp.ptx` | The HashX interpreter: SipHash expansion, the 11 opcodes, finalisation, leading-zero-bit test. **Generated**. |
+| `gen_hashx_ptx_jit.py` | Generates a program-specialized HashX kernel from the exported program: the 512 instructions unrolled, `r[0..7]` in real registers. |
 | `gen_opt_ptx.py` | Generates `sha256_opt.ptx` for `--ilp 1|2|4`. |
 | `gen_hashx_ptx.py` | Generates `hashx_interp.ptx`. |
 | `build_ptx.sh` | Assembles both kernels to `cubin/` with `ptxas`. |
@@ -23,11 +24,14 @@ the difficulty check and result reporting. They are not stubs.
 | `hashx_shim.c` | ctypes wrapper around the CPU HashX reference (`../../hashx/hashx.c`). |
 | `ptxsim.py` | Minimal PTX interpreter used only by the offline tests. |
 | `test_ptx.py` | Executes both SHA-256 kernels and checks every digest against `hashlib`. |
-| `test_hashx_ptx.py` | Executes the HashX kernel and checks every digest against `hashx_hash()`. |
+| `test_hashx_ptx.py` | Executes the HashX interpreter and checks every digest against `hashx_hash()`. |
+| `test_hashx_ptx_jit.py` | The same for the unrolled kernel, over three programs (14 checks). |
 | `kaggle_bench_ptx.py` | SHA-256 benchmark: builds, then reports exact MH/s and digests. |
 | `kaggle_ab.py` | A/B harness: rebuilds per configuration, runs each in its own process, reports kernel-only GH/s and the SM clock. |
 | `kaggle_bench_hashx_ptx.py` | HashX benchmark: same, plus the CPU reference rate and the speedup. |
+| `kaggle_bench_hashx_ptx_jit.py` | Interpreter vs program-specialized PTX vs `cuda_hashx.cu`, one session, with a driver-JIT time. |
 | `kaggle_hashx/` | `kaggle kernels push` job that clones and runs the HashX benchmark on a T4. |
+| `kaggle_hashx_jit/`, `kaggle_sha256_t4/`, `kaggle_module_probe/` | JIT, SHA-256 and kernel-module probes for Kaggle. |
 | `cubin/` | Built cubins. |
 
 `sha256_opt.ptx` and `hashx_interp.ptx` are generated. Do not edit them;
@@ -37,6 +41,8 @@ change the generators and regenerate:
 python3 gen_opt_ptx.py --ilp 2 > sha256_opt.ptx
 python3 gen_opt_ptx.py --ilp 2 --loop > sha256_opt_loop.ptx
 python3 gen_hashx_ptx.py > hashx_interp.ptx
+# the JIT is generated per challenge, at run time:
+python3 gen_hashx_ptx_jit.py --seed-hex HEX > hashx_jit.ptx
 ```
 
 `--imad-add` is experimental: it emits every register+register add as
@@ -121,6 +127,32 @@ int anubis_ptx_hashx_solve(int difficulty, uint64_t start, uint64_t max_nonce,
                            uint32_t *out_nonce, char out_hex[65], double *out_ms);
 ```
 
+### Program-specialized HashX (the JIT)
+
+A HashX program is fixed for the whole challenge, so `gen_hashx_ptx_jit.py` can
+unroll it instead of interpreting it. The `r[0..7]` index is known at code
+generation time, so the eight 64-bit registers become ordinary PTX registers:
+`ptxas` reports **42 registers, 0 bytes of stack and 0 spills**, against 56
+registers, a 96-byte frame and 20 `LDL` + 19 `STL` per hash for the
+interpreter. A `BRANCH` target is a compile-time label and the replayed body is
+emitted behind a per-thread predicate; the entry point and results ABI are
+identical, so the same loader drives both.
+
+```c
+int anubis_ptx_hashx_load_ptx(const char *ptx);   /* driver-JITs, replaces the interpreter */
+const char *anubis_ptx_hashx_jit_info(void);
+```
+
+The driver compiles the PTX on `cuModuleLoadData`, so no `ptxas` is needed at
+run time; a 45 KB blob took 263 ms on a Colab T4. Call
+`anubis_ptx_hashx_set_program()` first for the keys and code size, then
+`anubis_ptx_hashx_load_ptx()`.
+
+Measured on one Colab Tesla T4 (`results/hashx-ptx-jit-colab-2026-12-02.json`):
+**1,384.5 MH/s** for the JIT against **61.7 MH/s** for the interpreter, a
+**22.4x** gain on identical work. Every digest was checked against
+`hashx_hash()`; 12- and 16-bit searches returned the first real solution.
+
 ## Using the cubins
 
 ```bash
@@ -203,6 +235,17 @@ program, runs the PTX in `ptxsim.py` and checks:
   at 4 and 8 leading zero bits, and that every stored hit is one of them;
 - the two-block launch geometry (200 nonces) and the eight result slots.
 
+The JIT has its own offline test, which generates and runs three different
+programs (so the unrolled opcode mix and every branch target change):
+
+```bash
+python3 src/nvidia/ptx/test_hashx_ptx_jit.py
+```
+
+It checks 47 single-nonce digests per program (including 2^32-1), a 400-nonce
+range, the 4- and 8-bit hit counts, the multi-block geometry and the eight
+result slots: 14 checks, every digest against `hashx_hash()`.
+
 `ptxsim.py` is a test aid, not a general emulator: it implements only the
 instruction subset these kernels use.
 
@@ -258,6 +301,12 @@ nonce range, against 9.7 MH/s for one CPU thread (11.9×). That is level with
 the CUDA interpreter (~108 MH/s under the library's dispatch), which is what
 the work says it should be. Every digest was checked against `hashx_hash()`.
 See `results/hashx-ptx-t4-2026-11-17.json`.
+
+The program-specialized JIT changes the picture: **1,384.5 MH/s on one Colab
+T4** against 61.7 MH/s for the interpreter on the same device, **22.4×**, with
+42 registers and no local memory. That is ~4.9× the TPU's 284.6 MH/s on one
+T4, and the old "TPU is 2.5× the PTX interpreter" comparison does not apply to
+the JIT. See `results/hashx-ptx-jit-colab-2026-12-02.json`.
 
 Measure on real hardware by loading the cubins with `ptx_loader.c`; the CUDA
 kernels in `../cuda/` are the reference numbers (`fast` ~922 MH/s and `sha256`

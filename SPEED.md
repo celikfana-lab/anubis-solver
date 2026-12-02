@@ -594,11 +594,20 @@ nonces per window:
 | 4 CPU threads | ~35 MH/s |
 | **TPU, 8.4M-lane window** | **284.6 MH/s** |
 | 2x T4, PTX interpreter | 115.4 MH/s |
+| **1x T4, program-specialized PTX JIT** | **1,384.5 MH/s** |
 
 33,554,432 hashes per measurement; the module compiles in 18-20 s and the
 window is the knob: 32,768 lanes gives 74.1 MH/s, 262,144 gives 198.3, 1,048,576
 gives 252.3 and 8,388,608 gives 284.6 MH/s. That is 29x one CPU thread and 2.5x
-the two-T4 PTX interpreter, on a single device and a single chip.
+the two-T4 PTX *interpreter*, on a single device and a single chip.
+
+That comparison is against the interpreter. The program-specialized PTX kernel
+([`src/nvidia/ptx/gen_hashx_ptx_jit.py`](src/nvidia/ptx/gen_hashx_ptx_jit.py)),
+which unrolls the challenge's program so `r[0..7]` live in 42 real registers
+instead of local memory, measured **1,384.5 MH/s on one T4** and 61.7 MH/s for
+the interpreter on the same device: **22.4x** the interpreter and **4.9x the
+TPU** on one device. Raw data:
+[`results/hashx-ptx-jit-colab-2026-12-02.json`](results/hashx-ptx-jit-colab-2026-12-02.json).
 
 The 64-bit registers are emulated in i32 pairs and each of the 16 program blocks
 runs its body twice for the branch, so HashX lands at ~41% of the TPU `sha256`

@@ -1,0 +1,32 @@
+{
+ "when": "2026-12-02",
+ "where": "Google Colab, one Tesla T4 (sm_75), CUDA 13.0",
+ "artifact": "src/nvidia/ptx/gen_hashx_ptx_jit.py -> hashx_jit.ptx",
+ "program": {
+  "instructions": 512,
+  "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "ptx_bytes": 45711,
+  "ptx_instructions": 1473
+ },
+ "correctness": {
+  "offline_ptxsim": "14/14 checks over three programs, every digest vs hashx_hash()",
+  "gpu_nonces": "0, 1, 7, 123456, 2^32-1 all match the CPU digest",
+  "gpu_searches": "12-bit found nonce 548, 16-bit found nonce 30948, both the first real solution"
+ },
+ "throughput_mhps": {
+  "ptx_interpreter": 61.70,
+  "ptx_jit": 1384.52
+ },
+ "reps_ms": {
+  "ptx_interpreter": [4350.53, 4394.89, 4412.43],
+  "ptx_jit": [193.88, 199.18, 199.09]
+ },
+ "speedup_jit_vs_interpreter": 22.44,
+ "driver_jit_ms": 263,
+ "resources": {
+  "ptxas_jit": "42 registers, 0 bytes stack, 0 spills",
+  "ptxas_interpreter": "56 registers, 96 bytes stack, 20 LDL + 19 STL per hash"
+ },
+ "cuda_baseline": "not measured in this run: cuda_hashx_solve returned rc=1 with out_ms untouched on an exhausted scan, which divided by zero in the harness. Fixed in 0fd8d93; the previous 2x T4 CUDA figure is 108.5 MH/s at d28.",
+ "notes": "The scan is a fixed 2^28 nonce range at difficulty 64, so no digest can hit and MH/s = nonces / wall time including launch and copy-back. The one-T4 interpreter result is 53% of the 115.4 MH/s two-T4 figure in results/hashx-ptx-t4-2026-11-17.json, as expected for half the devices."
+}

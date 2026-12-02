@@ -40,6 +40,7 @@ tests/run-crowdsec-gate.sh         # local gate from a CrowdSec checkout (Go)
 python3 tests/test_versions.py
 python3 src/nvidia/ptx/test_ptx.py        # SHA-256 PTX via the simulator
 python3 src/nvidia/ptx/test_hashx_ptx.py  # HashX PTX via the simulator + hashx.c
+python3 src/nvidia/ptx/test_hashx_ptx_jit.py  # the unrolled HashX kernel, 14 checks
 python3 tools/meatrider_backends.py      # every meatrider kernel: digest parity + rate
 python3 tests/test_meatrider_backends.py # the same, as pass/fail checks
 python3 tools/bench_tiers.py

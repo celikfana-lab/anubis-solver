@@ -245,8 +245,79 @@ the admission decision is not ours.
 Commit `1361230`, tested end to end against the real `pkg/appsec/challenge` with
 a small Go gate: page, PoW, key, submit, cookie, protected page.
 
+## 14. The compiler off-switch: straight pxc ASM (`12-03`)
+
+Chapter 6 ended with the TPU tier compiled by XLA. This one starts from the
+opposite question: what if the tensor core ran *our* packets, with no XLA in the
+loop? Not because the compiler is slow at run time — it is not — but because
+every new kernel costs a 25-second compile and a 28 MB template, and because a
+program you can write byte by byte is a program you can check.
+
+The target is Pufferfish, the tensor core in libtpu 0.0.54. The wheel is
+448 MB with its `.symtab` intact, so the encoders, the formatters, the generated
+protobuf descriptors and the PJRT plugin are all reachable. `pfisa_extract.py`
+and `pfdesc.py` pull out the per-slot `EncodeImpl` addresses, the case-number →
+opcode tables, and the `FileDescriptorProto` closure: a 51-byte bundle, twelve
+VLIW slots, ten bundles to a 512-byte HBM chunk. `ISA_PXC.md` is the recovered
+reference.
+
+The loader half came first (`ed38a11`): real 51-byte bundles with the real check
+byte, the bit-packed HBM image, the `TensorCoreProgram` wire form, and a
+patcher that replaces only field 12 of a serialized `TPUExecutableProto`.
+`hashx_pjrt --load` then deserializes and runs it — no compile. One XLA compile
+is still required to produce the template, because the sequencer program, the
+channel program and the memory-segment table are not ours to author yet. That is
+the honest boundary of "without the compiler": the compiler runs once, then
+never again for that shape.
+
+The HashX kernel was the hard part, and the handoff that night said it was
+blocked: the pxc destination field is five bits, so the vector file is 32
+registers, and the straightforward lowering had a live-set peak of **88**. The
+next day's work went at that number from two directions found in the
+descriptors, not in a scalar rewrite:
+
+- **`VectorY` immediates.** The vector ALU selects its y operand from an enum;
+  `VECTOR_Y_IMM1_IMM0` makes y the 32-bit `(imm1 << 16) | imm0`. Every HashX
+  constant — SipHash keys, `0xee`/`0xdd`, sign-extended add/xor immediates, and
+  the shift amounts — became an operand instead of a register. About twenty
+  long-lived constant registers disappeared.
+- **In-place predicated replay.** The old branch lowering kept a 16-register
+  snapshot and ran the body a second time on a copy, so 32 registers were state
+  alone. The body now replays in place with each write predicated per lane:
+  `dst = take ? new : dst`. Lanes that did not branch keep their pass-1 value.
+
+That took the peak to exactly 32. `pf_alloc.rewrite` renames the program into
+0..31 and the simulator still matches `hashx.c` bit for bit, before and after
+the rewrite: 413,631 bundles, a 6.7 MB `TensorCoreProgram`. `pf_build.py` writes
+it and refuses to unless the wire path and libtpu's own slot encoders produce
+byte-identical HBM images.
+
+The cross-check earned its keep immediately. It caught two bugs that would have
+produced a kernel which encoded cleanly and did nothing:
+
+- the operand array is **proto field order** — `vx, y_src, dest, y_src_vreg` —
+  not the `dest, vx, vy` the first handoff assumed, so the old "verified anchor"
+  was writing the wrong registers;
+- a generated message defaults `predication` to `PREDICATION_ALWAYS`; a zeroed
+  message emits `PREG0_IS_1`, and every instruction silently waits on a
+  predicate that is never set.
+
+Where it stands: the host-side path is complete and tested — 10 checks in
+`test_hashx_pf.py`, 21 in `test_pf_loader.py`, no silicon touched. What remains
+is the first load of a patched template on Colab, and the silicon semantics the
+simulator cannot prove: that `veq` really writes a mask (`vmdest`) and not a
+vector register, that the immediate broadcast is per lane, and that multi-slot
+bundles do not hazard. The schedule is also correctness-first: 413k bundles is
+an unrolled program, and packing adjacent slots only buys 1.17x on a dependency
+chain. The fast version is the scalar core the first handoff recommended — 32
+scalar registers, a hardware `smul.u32`, and real predicated branches instead of
+a two-pass replay.
+
 ## What it is now
 
+- A TPU tensor-core path that authors Pufferfish packets directly: no XLA at
+  run time, a 32-register HashX kernel, and a recovered ISA reference
+  (`ISA_PXC.md`) to go with it.
 - One `.so`, nine Anubis tiers (`fast`, `slow`, `sha256`, `argon2id`, `hashx`,
   `meatrider`, `tensor`, `tensor-v`, `metarefresh`), five backends plus a CPU
   fallback, a gate in one C file, and a browser path that needs no native code.

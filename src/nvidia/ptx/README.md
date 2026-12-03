@@ -319,6 +319,26 @@ instruction subset these kernels use.
 
 ## Performance
 
+## High-difficulty, fixed-work (Colab 1x T4, 2026-12-03)
+
+The short `24`-bit row is clock-ramp limited: the T4 idles at 300 MHz and a
+16 ms kernel does not boost it. A full 2^32-nonce scan (difficulty 64, so the
+u32 range is exhausted rather than stopped at a hit) gives the sustained
+number:
+
+| kernel | 2^32 hashes | rate |
+|---|---:|---:|
+| SHA-256 PTX, kernel-only | 1.55-1.74 s | 2.46-2.76 GH/s |
+| SHA-256 PTX, wall | 1.66-1.91 s | 2.25-2.59 GH/s |
+| HashX JIT | 3.00-3.14 s | 1.37-1.43 GH/s |
+| HashX interpreter | ~75 s | 57 MH/s |
+
+The JIT is **25x** the interpreter across the whole run (1.430 GH/s against
+57.0 MH/s). The per-clock SHA rate is 1.74-1.88 MH/s/MHz depending on the
+clock the card actually held. Raw data:
+`results/ptx-c-1xt4-colab-2026-12-03.json`.
+
+
 Measured on a Kaggle T4 (2x, `sm_75`, `monktelv31/anubis-ptx-t4-ab`, 2026-11-18,
 `results/ptx-t4-ab-2026-11-18.json`): **2.75 GH/s kernel-only** for the `sha256`
 tier on one T4 at 1470 MHz (2.69 GH/s wall, 5.3 GH/s on two).

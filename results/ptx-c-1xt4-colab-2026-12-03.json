@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-03",
+  "where": "Colab, 1x Tesla T4",
+  "library": "libanubis_solver.so 2.60, branch ptx-c-port (bf1c968)",
+  "config": {
+    "backend": "PTX, embedded kernels, driver-JITed",
+    "cuda_built": false,
+    "block": 512,
+    "chunk": 16777216,
+    "ilp": 2,
+    "loop": 1
+  },
+  "measurement": "fixed 2^32 nonces (difficulty 64, whole u32 range exhausted)",
+  "sha256": {
+    "reps": [
+      {"wall_ms": 1751.58, "kernel_ms": 1744.63, "wall_gh_s": 2.452, "kernel_gh_s": 2.462},
+      {"wall_ms": 1906.12, "kernel_ms": 1554.35, "wall_gh_s": 2.253, "kernel_gh_s": 2.763},
+      {"wall_ms": 1656.90, "kernel_ms": 1640.46, "wall_gh_s": 2.592, "kernel_gh_s": 2.618}
+    ],
+    "best_kernel_gh_s": 2.763,
+    "best_wall_gh_s": 2.592
+  },
+  "hashx": {
+    "interpreter_mh_s": 57.0,
+    "jit_reps": [
+      {"ms": 3135.35, "gh_s": 1.370},
+      {"ms": 3002.95, "gh_s": 1.430},
+      {"ms": 3011.39, "gh_s": 1.426}
+    ],
+    "jit_best_gh_s": 1.430,
+    "jit_speedup_over_interpreter": 25.1,
+    "note": "the first 8-bit hit compiled the JIT before this window; the measured ms excludes that compile"
+  },
+  "short_run_artifacts": {
+    "sha_24bit_kernel_gh_s": 1.88,
+    "sha_28bit_kernel_gh_s": 2.53,
+    "hashx_jit_2p26_nonces_gh_s": [1.555, 1.249, 1.277],
+    "why": "T4 idles at 300 MHz; 16-50 ms windows do not settle the clock, and the sustained integer load throttles the JIT slightly. The 2^32 runs are the steady-state numbers."
+  }
+}

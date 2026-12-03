@@ -62,6 +62,7 @@ ANUBIS_API const char *anubis_solver_codename(void);
 #define ANUBIS_BACKEND_VULKAN 0x08       /* any Vulkan ICD */
 #define ANUBIS_BACKEND_OPENCL 0x10       /* any OpenCL ICD */
 #define ANUBIS_BACKEND_TPU 0x20          /* Google, PJRT / libtpu */
+#define ANUBIS_BACKEND_PTX 0x40          /* NVIDIA, embedded PTX, driver-JITed */
 
 /* Bitmask of the backends compiled into this .so. */
 ANUBIS_API int anubis_backends_compiled(void);

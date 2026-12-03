@@ -100,12 +100,12 @@ int main(void) {
     int c = anubis_backends_compiled();
     int a = anubis_backends_available();
     int bit;
-    if (c & ~0x3f) {
+    if (c & ~0x7f) {
         return 2;
     }
     printf("compiled=%d\n", c);
     printf("available=%d\n", a);
-    for (bit = 1; bit <= 0x20; bit <<= 1) {
+    for (bit = 1; bit <= 0x40; bit <<= 1) {
         const char *name = anubis_backend_name(bit);
         if ((c & bit) && name == NULL) {
             return 3;
@@ -163,7 +163,8 @@ sys.path.insert(0, sys.argv[1])
 import anubis_solver as a
 
 mask = int(sys.argv[2])
-names = {"cpu": 1, "cuda": 2, "levelzero": 4, "vulkan": 8, "opencl": 16, "tpu": 32}
+names = {"cpu": 1, "cuda": 2, "levelzero": 4, "vulkan": 8, "opencl": 16,
+         "tpu": 32, "ptx": 64}
 want = sorted(n for n, b in names.items() if mask & b)
 
 s = a.AnubisSolver()
@@ -199,15 +200,16 @@ echo "Makefile flags agree with the compiled-in mask"
 REPORT="$(cd "$ROOT" && make -s report 2>/dev/null)"
 printf '       %s\n' "$REPORT"
 WANT=0
-for name in cuda levelzero vulkan opencl tpu; do
+for name in cuda ptx levelzero vulkan opencl tpu; do
     case "$name" in
     cuda) bit=2 ;;
+    ptx) bit=64 ;;
     levelzero) bit=4 ;;
     vulkan) bit=8 ;;
     opencl) bit=16 ;;
     tpu) bit=32 ;;
     esac
-    if echo "$REPORT" | grep -qE "^[[:space:]]+$name[[:space:]]+yes$"; then
+    if echo "$REPORT" | grep -qE "^[[:space:]]+$name[[:space:]]+yes"; then
         WANT=$((WANT | bit))
     fi
 done
@@ -243,7 +245,8 @@ if curl -sf --max-time 60 http://127.0.0.1:18123/v1/backends > "$TMP/backends.js
 import json, sys
 data = json.load(open(sys.argv[1]))
 mask = int(sys.argv[2])
-names = {"cpu": 1, "cuda": 2, "levelzero": 4, "vulkan": 8, "opencl": 16, "tpu": 32}
+names = {"cpu": 1, "cuda": 2, "levelzero": 4, "vulkan": 8, "opencl": 16,
+         "tpu": 32, "ptx": 64}
 want = sorted(n for n, b in names.items() if mask & b)
 compiled = sorted(data["compiled"])
 available = data["available"]

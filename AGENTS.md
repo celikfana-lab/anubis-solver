@@ -41,6 +41,9 @@ python3 tests/test_versions.py
 python3 src/nvidia/ptx/test_ptx.py        # SHA-256 PTX via the simulator
 python3 src/nvidia/ptx/test_hashx_ptx.py  # HashX PTX via the simulator + hashx.c
 python3 src/nvidia/ptx/test_hashx_ptx_jit.py  # the unrolled HashX kernel, 14 checks
+python3 src/nvidia/ptx/test_hashx_ptx_jit_c.py # C emitter vs the Python generator
+make bench-ptx && ./build/bench_ptx           # the PTX tier, benchmarked in C
+kaggle kernels push -p src/nvidia/ptx/kaggle_gpu_c   # the same on 2x T4
 python3 src/nvidia/ptx/bench_argon2id_ptx.py  # Argon2id as PTX vs CUDA, needs nvcc + GPU
 python3 tools/meatrider_backends.py      # every meatrider kernel: digest parity + rate
 python3 tests/test_meatrider_backends.py # the same, as pass/fail checks
@@ -96,6 +99,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/cpu/x64/*.s`, `src/cpu/arm/*.s` | hand-written SHA-256 kernels: AVX2/AVX-512/SHA-NI, and NEON/SVE2 |
 | `src/meatrider/` | the Bitcoin-header tier: the portable reference, `meatrider_*` clones of the CPU kernels, one kernel per accelerator, the backend table, the PTX kernel, and a README that says which byte is what |
 | `src/nvidia/cuda/*.cu` | CUDA backends (SHA-256, Argon2id, HashX) |
+| `src/nvidia/ptx/` | the PTX tier: embedded kernels, the driver loader, the C HashX JIT emitter (`ptx_hashx_jit.c`), the C benchmark, and the Kaggle job |
 | `src/intel/xe/` | Intel Xe (gen12lp) assembly for the SHA-256 kernel: a hand-written listing from `tools/gen_xe_sha256.py`, and IGC's own code extracted from a Zebin that ran on the GPU |
 | `src/intel/levelzero/*.c` | Level Zero backends; kernels in `src/intel/levelzero/*.cl` |
 | `src/intel/levelzero/level_zero/` | vendored `ze_api.h`, so the one `.so` builds without `libze-dev` |
@@ -137,7 +141,10 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 - GPU use is **opt-in** for Argon2id/HashX (`ANUBIS_GPU_ARGON2`,
   `ANUBIS_GPU_HASHX`, `ANUBIS_L0_HASHX`, `ANUBIS_VULKAN_HASHX`) and threshold
   gated for SHA-256. The CPU is always built and always the fallback.
-- Dispatch order: **CUDA → Level Zero → Vulkan → OpenCL → CPU**.
+- Dispatch order: **CUDA → PTX → Level Zero → Vulkan → OpenCL → CPU**. The
+  PTX tier is part of the NVIDIA path: `ANUBIS_PTX=1` forces SHA-256 onto it,
+  and the HashX JIT runs whenever `ANUBIS_GPU_HASHX`/`ANUBIS_PTX_HASHX` opts
+  into the GPU. `ANUBIS_PTX_HASHX_JIT=0` selects the interpreter.
 - **Every GPU hit must be re-verified** with the `anubis_verify_*` reference in
   the core before being accepted; on mismatch fall through to the CPU search.
   The TPU has its own knob (`anubis_set_tpu_verify(0)` /
@@ -159,6 +166,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/meatrider/meatrider_{avx2,avx512,shani}.s` | `python3 tools/gen_meatrider_s.py` (re-emits the `sha256` tier's kernels under meatrider symbols; `--check` fails when stale) |
 | `src/vulkan/meatrider_comp.spv(.h)` | `GLSLANG=/path/to/glslangValidator tools/build_meatrider_vk.sh` |
 | `src/meatrider/meatrider.ptx` | `python3 tools/gen_meatrider_ptx.py --ilp 1` |
+| `src/nvidia/ptx/ptx_embedded.h` | `python3 tools/embed_ptx.py` (from the checked-in `.ptx` files) |
 | `src/intel/xe/intelXe_sha256.xe` | `tools/gen_xe_sha256.py` (needs `IGA64` to assemble) |
 | `src/intel/xe/intelXe_sha256.igc.xe` | run `tools/xe-sha256-opencl.c`, `dd` the `.text.sha256_pow` section out of the Zebin, `iga64 -p 12p1 -d` |
 | `beyond/rtl/periph/deepseek_egg.v`, `beyond/vectors/deepseek_egg.txt`, `beyond/vectors/deepseek_egg_alt.txt` | `python3 beyond/tools/gen_deepseek_egg.py` (both messages are in the generator) |
@@ -183,6 +191,11 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
   the Argon2id kernel; prefer vendor ICDs (Intel NEO, NVIDIA, AMD).
 - Mesa `V3DV` (Raspberry Pi 5) loads but does not produce verified results with
   these kernels — everything falls back to the CPU there.
+- The PTX tier embeds the kernel text (`ptx_embedded.h`, ~380 KB of C string).
+  Change a `.ptx` and run `tools/embed_ptx.py`; a stale header is a silent
+  test against yesterday's kernel. `gen_hashx_ptx_jit.py` and
+  `ptx_hashx_jit.c` are the same emitter twice; change both and run
+  `test_hashx_ptx_jit_c.py`.
 
 ## Safety
 

@@ -8,6 +8,13 @@ assemble these directly; unlike SASS there is no control-word/scheduler problem
 These are complete kernels: all 64 SHA-256 rounds, the message schedule,
 the difficulty check and result reporting. They are not stubs.
 
+They are also **inside `libanubis_solver.so`** now. `tools/embed_ptx.py`
+turns the checked-in `.ptx` files into `ptx_embedded.h`; `ptx_loader.c` JITs
+that text through the CUDA driver, so the library needs no cubin directory,
+no `ptxas` and no `nvcc` at run time. `ptx_backend.c` builds the
+program-specialized HashX kernel in C (`ptx_hashx_jit.c`) and wires it into
+the core's HashX dispatch, so the 24x kernel no longer needs Python either.
+
 ## Files
 
 | File | Description |
@@ -20,7 +27,14 @@ the difficulty check and result reporting. They are not stubs.
 | `gen_opt_ptx.py` | Generates `sha256_opt.ptx` for `--ilp 1|2|4`. |
 | `gen_hashx_ptx.py` | Generates `hashx_interp.ptx`. |
 | `build_ptx.sh` | Assembles both kernels to `cubin/` with `ptxas`. |
-| `ptx_loader.c` | Driver-API loader (`cuModuleLoadData`) with the scalar ABI below, SHA-256 and HashX. |
+| `ptx_loader.c` | Driver-API loader (`cuModuleLoadData`) with the scalar ABI below, SHA-256 and HashX. Compiled into `libanubis_solver.so`. |
+| `ptx_loader.h` | Its public entry points. |
+| `ptx_backend.c` | The library side: exports a live HashX state, builds the JIT, caches it by program, falls back to the interpreter. |
+| `ptx_hashx_jit.c`/.h | The C port of `gen_hashx_ptx_jit.py` (byte-identical output, checked by `test_hashx_ptx_jit_c.py`). |
+| `ptx_embedded.h` | Generated: the `.ptx` text as C strings, compiled into the `.so`. `python3 tools/embed_ptx.py`. |
+| `bench_ptx.c` | The C benchmark that links the `.so`; this is what the Kaggle job runs. |
+| `test_hashx_ptx_jit_c.py` | C emitter vs the Python generator, 5 programs. |
+| `kaggle_gpu_c/` | The 2x T4 Kaggle job: builds the tree, runs `build/bench_ptx`. |
 | `hashx_shim.c` | ctypes wrapper around the CPU HashX reference (`../../hashx/hashx.c`). |
 | `ptxsim.py` | Minimal PTX interpreter used only by the offline tests. |
 | `test_ptx.py` | Executes both SHA-256 kernels and checks every digest against `hashlib`. |
@@ -36,7 +50,9 @@ the difficulty check and result reporting. They are not stubs.
 | `cubin/` | Built cubins. |
 
 `sha256_opt.ptx` and `hashx_interp.ptx` are generated. Do not edit them;
-change the generators and regenerate:
+change the generators and regenerate. The C emitter is a port of the JIT
+generator, so a change to either must be made in both (the parity test fails
+otherwise):
 
 ```bash
 python3 gen_opt_ptx.py --ilp 2 > sha256_opt.ptx
@@ -130,14 +146,21 @@ int anubis_ptx_hashx_solve(int difficulty, uint64_t start, uint64_t max_nonce,
 
 ### Program-specialized HashX (the JIT)
 
-A HashX program is fixed for the whole challenge, so `gen_hashx_ptx_jit.py` can
-unroll it instead of interpreting it. The `r[0..7]` index is known at code
+A HashX program is fixed for the whole challenge, so the generator can unroll
+it instead of interpreting it. There are now two implementations of the same
+emitter: `gen_hashx_ptx_jit.py` (reference and offline tests) and
+`ptx_hashx_jit.c` (what the library calls at run time). Their output is
+byte-identical, which `test_hashx_ptx_jit_c.py` checks over five programs. The `r[0..7]` index is known at code
 generation time, so the eight 64-bit registers become ordinary PTX registers:
-`ptxas` reports **42 registers, 0 bytes of stack and 0 spills**, against 56
-registers, a 96-byte frame and 20 `LDL` + 19 `STL` per hash for the
-interpreter. A `BRANCH` target is a compile-time label and the replayed body is
-emitted behind a per-thread predicate; the entry point and results ABI are
-identical, so the same loader drives both.
+`ptxas` (12.9, `-arch=sm_75`) reports **38 registers, 0 bytes of stack and 0
+spills**, against 56 registers, a 96-byte frame and 20 `LDL` + 19 `STL` per
+hash for the interpreter. A `BRANCH` target is a compile-time label; the
+replayed body is a back-edge behind a per-thread predicate (`%pbe`), so it is
+emitted once instead of twice. The 16 duplicated bodies and the unconditional
+jumps over them are gone: for the same program the PTX is **35,666 bytes**
+against 45,711, and the assembled `.text` is **36,096 bytes** against 48,384
+(sm_75, 16 bytes/instruction), with two fewer registers. The entry point and
+results ABI are identical, so the same loader drives both.
 
 ```c
 int anubis_ptx_hashx_load_ptx(const char *ptx);   /* driver-JITs, replaces the interpreter */
@@ -181,7 +204,21 @@ Raw data: `results/argon2id-ptx-t4-2026-12-02.json`.
 Note that this PTX is compiler-generated from `cuda_argon2.cu`; it is not a
 hand-written Argon2id.
 
-## Using the cubins
+## Using the library
+
+The PTX tier is compiled in by the normal build, with or without a CUDA
+toolkit:
+
+```bash
+make                 # embeds the kernels, no ptxas needed
+make bench-ptx       # the C benchmark
+./build/bench_ptx --reps 3 --out /tmp/bench_ptx.json
+```
+
+`make CUDA=0` is the useful configuration for measuring PTX: it removes the
+`nvcc`-built sibling so the PTX path is the NVIDIA backend, not the fallback.
+
+The standalone loader still works if you want to drive one cubin by hand:
 
 ```bash
 gcc -O2 -shared -fPIC -o libanubis_ptx_loader.so ptx_loader.c -lcuda
@@ -211,7 +248,10 @@ Then set `ANUBIS_PTX_DIR` to the directory holding the cubins and call
 
 | Variable | Default | Effect |
 |---|---|---|
-| `ANUBIS_PTX_DIR` | `.` | Directory holding the cubins (`sha256_*.cubin`, `hashx_interp.cubin`) |
+| `ANUBIS_PTX` | unset | `1` forces SHA-256 onto PTX even when a CUDA kernel exists |
+| `ANUBIS_PTX_HASHX` | unset | `1` enables the HashX accelerator (with `ANUBIS_GPU_HASHX`) |
+| `ANUBIS_PTX_HASHX_JIT` | `1` | `0` uses the interpreter instead of the specialized kernel |
+| `ANUBIS_PTX_DIR` | `.` | Directory holding cubins; the embedded text is the fallback |
 | `ANUBIS_PTX_ILP` | `2` | Selects `sha256_opt_ilp<N>.cubin` (1, 2 or 4) |
 | `ANUBIS_PTX_CHUNK` | `1<<22` | Nonces per launch per device (max `1<<24`) |
 | `ANUBIS_PTX_BLOCK` | `256` | Threads per block, clamped to 32..1024 and to a multiple of 32 |

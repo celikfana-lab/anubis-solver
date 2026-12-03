@@ -226,6 +226,12 @@ class Kernel:
         elif op == 'st.global.u32':
             off = self.addr(a[0]) - GLOBAL_BASE
             self.global_mem[off:off + 4] = struct.pack('<I', self.val(a[1]) & 0xffffffff)
+        elif op == 'st.global.v4.u32':
+            # v4 store: [addr], {%a, %b, %c, %d} -- the parser splits on every
+            # comma, so the braces arrive on the four operand strings.
+            off = self.addr(a[0]) - GLOBAL_BASE
+            vals = [self.val(x.strip().strip('{}')) for x in a[1:5]]
+            self.global_mem[off:off + 16] = struct.pack('<4I', *[v & 0xffffffff for v in vals])
         elif op == 'atom.global.add.u32':
             off = self.addr(a[1]) - GLOBAL_BASE
             old = int.from_bytes(self.global_mem[off:off + 4], 'little')
@@ -235,6 +241,13 @@ class Kernel:
             r[a[0]] = self.val(a[1]) & 0xffffffff
         elif op == 'mov.u64':
             r[a[0]] = self.val(a[1]) & 0xffffffffffffffff
+        elif op == 'mov.b64' and a[0].startswith('{'):
+            # mov.b64 {lo, hi}, src: the parser sees three comma parts.
+            lo = a[0].strip().lstrip('{')
+            hi = a[1].strip().rstrip('}')
+            v = self.val(a[2]) & 0xffffffffffffffff
+            r[lo] = v & 0xffffffff
+            r[hi] = (v >> 32) & 0xffffffff
         elif op == 'add.u32':
             r[a[0]] = (self.val(a[1]) + self.val(a[2])) & 0xffffffff
         elif op == 'add.u64':
@@ -313,6 +326,8 @@ class Kernel:
             r[a[0]] = CONST_BASE
         elif op == 'and.pred':
             self.p[a[0]] = self.p[a[1]] and self.p[a[2]]
+        elif op == 'xor.pred':
+            self.p[a[0]] = self.p[a[1]] ^ self.p[a[2]]
         elif op.startswith('setp.'):
             m = op[5:]
             x, y = self.val(a[1]), self.val(a[2])

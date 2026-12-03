@@ -127,6 +127,7 @@ const char *easter(void);
 #define ANUBIS_BACKEND_VULKAN    0x08
 #define ANUBIS_BACKEND_OPENCL    0x10
 #define ANUBIS_BACKEND_TPU       0x20
+#define ANUBIS_BACKEND_PTX       0x40   /* NVIDIA, embedded PTX, driver-JITed */
 int anubis_backends_compiled(void);       /* bitmask, no probing */
 int anubis_backends_available(void);      /* bitmask, probes once and caches */
 const char *anubis_backend_name(int backend);  /* "cpu", "cuda", ... or NULL */

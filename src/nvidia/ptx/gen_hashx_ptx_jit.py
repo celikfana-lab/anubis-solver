@@ -157,20 +157,19 @@ def generate(keys, prog, instructions, target="sm_75", version="7.5",
     e("    .param .u32 count,")
     e("    .param .u64 results_ptr")
     e(") {")
-    e("    .reg .pred %p, %q;")
+    e("    .reg .pred %p, %q, %pbe;")
     e("    .reg .u32 %nt, %ct, %tx, %idx, %nonce32, %difficulty;")
-    e("    .reg .u32 %base, %count, %res, %be, %slot, %total, %lz;")
+    e("    .reg .u32 %base, %count, %res, %slot, %total, %lz;")
     e("    .reg .u32 %h0, %h1, %h2, %h3, %h4, %h5, %h6, %h7, %zero;")
-    e("    .reg .u32 %t0, %t1, %lo, %hi;")
-    e("    .reg .u64 %k0, %k1, %k2, %k3, %prog, %results;")
+    e("    .reg .u32 %t0;")
+    e("    .reg .u64 %k0, %k1, %k2, %k3, %results;")
     e("    .reg .u64 %v0, %v1, %v2, %v3, %ta, %tb;")
     e("    .reg .u64 %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7;")
-    e("    .reg .u64 %nonce, %idx64, %ad, %off;")
+    e("    .reg .u64 %nonce, %ad, %off;")
     e("    .reg .u64 %w0, %w1, %w2, %w3;")
     e("")
     for i, k in enumerate(("k0", "k1", "k2", "k3")):
         e("    ld.param.u64 %%%s, [%s];" % (k, k))
-    e("    ld.param.u64 %prog, [prog_ptr];")
     e("    ld.param.u32 %difficulty, [difficulty];")
     e("    ld.param.u32 %base, [base];")
     e("    ld.param.u32 %count, [count];")
@@ -182,10 +181,8 @@ def generate(keys, prog, instructions, target="sm_75", version="7.5",
     e("    mad.lo.u32 %idx, %ct, %nt, %tx;")
     e("    setp.ge.u32 %p, %idx, %count;")
     e("    @%p bra BB_DONE;")
-    e("    cvt.u64.u32 %idx64, %idx;")
-    e("    cvt.u64.u32 %nonce, %base;")
-    e("    add.u64 %nonce, %nonce, %idx64;")
-    e("    cvt.u32.u64 %nonce32, %nonce;")
+    e("    add.u32 %nonce32, %base, %idx;")
+    e("    cvt.u64.u32 %nonce, %nonce32;")
     e("")
     e("    /* ---- expand r[0..7]: SipHash(key, nonce) ---- */")
     e("    mov.u64 %v0, %k0;")
@@ -208,36 +205,33 @@ def generate(keys, prog, instructions, target="sm_75", version="7.5",
     for i in range(4):
         e("    mov.u64 %s, %s;" % (R[4 + i], V[i]))
     e("")
-    e("    mov.u32 %be, 1;")
+    e("    mov.u32 %zero, 0;")
+    e("    setp.eq.u32 %pbe, %zero, %zero;")
     e("    mov.u32 %res, 0;")
     e("")
 
     # ---- the program, unrolled -------------------------------------
+    # The replay is a back-edge, not a second copy: a taken branch jumps to
+    # the block start with %pbe true, and the clear-on-take makes the second
+    # pass fall through. That removes the duplicated body (31% of the program
+    # instructions) and the unconditional jump over it on every nonce.
     target_idx = 0
-    labels = 0
+    if instructions and prog[0] != 9:
+        e("BB_TGT_0:")
     for i in range(instructions):
         op, dst, src, imm = prog[4 * i:4 * i + 4]
         if op == 9:                                  # TARGET
             target_idx = i
+            e("BB_TGT_%d:" % i)
             continue
         if op == 10:                                 # BRANCH
-            labels += 1
-            lab = "BB_REPLAY_%d" % labels
-            cont = "BB_CONT_%d" % labels
+            lab = "BB_TGT_%d" % target_idx
             e("    /* %d: BRANCH -> %d */" % (i, target_idx))
             e("    and.b32 %%t0, %%res, 0x%08x;" % (imm & 0xFFFFFFFF))
             e("    setp.eq.u32 %p, %t0, 0;")
-            e("    setp.ne.u32 %q, %be, 0;")
-            e("    and.pred %p, %p, %q;")
+            e("    and.pred %p, %p, %pbe;")
+            e("    @%p xor.pred %pbe, %pbe, %pbe;")
             e("    @%%p bra %s;" % lab)
-            e("    bra %s;" % cont)
-            e("%s:" % lab)
-            e("    mov.u32 %be, 0;")
-            # The interpreter sets i = target then ++i, so the replayed body
-            # is target+1 .. i-1; the branch itself is not re-executed.
-            for j in range(target_idx + 1, i):
-                _emit_op(e, prog[4 * j:4 * j + 4], R, H, t, replay=True)
-            e("%s:" % cont)
             continue
         _emit_op(e, prog[4 * i:4 * i + 4], R, H, t, replay=False)
 
@@ -255,21 +249,30 @@ def generate(keys, prog, instructions, target="sm_75", version="7.5",
         e("    xor.b64 %s, %s, %s;" % ("%%w%d" % i, R[i], R[4 + i]))
     e("")
     e("    /* ---- digest words, big-endian, and the leading-zero count ---- */")
-    e("    mov.u32 %zero, 0;")
-    for i in range(4):
-        e("    cvt.u32.u64 %%lo, %%w%d;" % i)
-        e("    shr.u64 %%ta, %%w%d, 32;" % i)
-        e("    cvt.u32.u64 %hi, %ta;")
-        e("    prmt.b32 %s, %%lo, %%zero, 0x0123;" % H[2 * i])
-        e("    prmt.b32 %s, %%hi, %%zero, 0x0123;" % H[2 * i + 1])
-    e("    clz.b32 %%lz, %s;" % H[0])
+    # Cheap reject: the common nonce fails on its first word, so unpack h0,
+    # test it, and only then pay for the other six words and the clz chain.
+    e("    mov.b64 {%h0, %h1}, %w0;")
+    e("    prmt.b32 %h0, %h0, %zero, 0x0123;")
+    e("    clz.b32 %lz, %h0;")
+    e("    setp.lt.u32 %p, %lz, %difficulty;")
+    e("    setp.ne.u32 %q, %lz, 32;")
+    e("    and.pred %p, %p, %q;")
+    e("    @%p bra BB_DONE;")
     e("    mov.u32 %total, %lz;")
     e("    setp.eq.u32 %p, %lz, 32;")
-    for i in range(1, 8):
-        e("    clz.b32 %%lz, %s;" % H[i])
-        e("    setp.eq.u32 %q, %lz, 32;")
-        e("    and.pred %p, %p, %q;")
-        e("    @%p add.u32 %total, %total, %lz;")
+    e("    prmt.b32 %h1, %h1, %zero, 0x0123;")
+    e("    clz.b32 %lz, %h1;")
+    e("    setp.eq.u32 %q, %lz, 32;")
+    e("    and.pred %p, %p, %q;")
+    e("    @%p add.u32 %total, %total, %lz;")
+    for i in range(1, 4):
+        e("    mov.b64 {%%h%d, %%h%d}, %%w%d;" % (2 * i, 2 * i + 1, i))
+        for h in (H[2 * i], H[2 * i + 1]):
+            e("    prmt.b32 %s, %s, %%zero, 0x0123;" % (h, h))
+            e("    clz.b32 %%lz, %s;" % h)
+            e("    setp.eq.u32 %q, %lz, 32;")
+            e("    and.pred %p, %p, %q;")
+            e("    @%p add.u32 %total, %total, %lz;")
     e("    setp.ge.u32 %p, %total, %difficulty;")
     e("    @!%p bra BB_DONE;")
     e("")
@@ -277,13 +280,13 @@ def generate(keys, prog, instructions, target="sm_75", version="7.5",
     e("    atom.global.add.u32 %slot, [%results], 1;")
     e("    setp.lt.u32 %p, %slot, 8;")
     e("    @!%p bra BB_DONE;")
+    e("    mul.wide.u32 %off, %slot, 32;")
+    e("    add.u64 %ad, %results, %off;")
+    e("    st.global.v4.u32 [%%ad+48], {%s, %s, %s, %s};" % tuple(H[0:4]))
+    e("    st.global.v4.u32 [%%ad+64], {%s, %s, %s, %s};" % tuple(H[4:8]))
     e("    mul.wide.u32 %off, %slot, 4;")
     e("    add.u64 %ad, %results, %off;")
     e("    st.global.u32 [%ad+16], %nonce32;")
-    for i in range(8):
-        e("    mul.wide.u32 %off, %slot, 32;")
-        e("    add.u64 %ad, %results, %off;")
-        e("    st.global.u32 [%%ad+%d], %s;" % (48 + 4 * i, H[i]))
     e("")
     e("BB_DONE:")
     e("    ret;")

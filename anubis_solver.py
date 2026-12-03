@@ -114,8 +114,8 @@ ANUBIS_PROVIDER_ANUBIS = 0x01
 ANUBIS_PROVIDER_CROWDSEC = 0x02
 ANUBIS_PROVIDER_GOAWAY = 0x04
 
-BACKEND_BITS = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20)
-BACKEND_ORDER = ("cpu", "cuda", "levelzero", "vulkan", "opencl", "tpu")
+BACKEND_BITS = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40)
+BACKEND_ORDER = ("cpu", "cuda", "levelzero", "vulkan", "opencl", "tpu", "ptx")
 
 _RC_TEXT = {
     ANUBIS_ERR_ARG: "invalid argument",

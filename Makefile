@@ -28,6 +28,15 @@ NVCC_ARCH := $(if $(CUDA_ARCH),-arch=$(CUDA_ARCH),)
 config:
 	$(PY) tools/configure.py $(CONFIG_ARGS)
 
+# The PTX tier's benchmark, in C. Links the library the same way a user does.
+.PHONY: bench-ptx
+bench-ptx: $(LIB)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -o $(BUILD)/bench_ptx src/nvidia/ptx/bench_ptx.c \
+	    -Iinclude -Isrc -Isrc/hashx -L. -lanubis_solver \
+	    -Wl,-rpath,'$$ORIGIN/..' -lm
+	@echo "built $(BUILD)/bench_ptx"
+
 # ---- universal build -------------------------------------------------------
 # `make universal` is the one-file build: every backend whose toolchain and
 # headers exist is compiled into libanubis_solver.so, and the library picks one
@@ -105,6 +114,19 @@ CORE_SRC := src/core/anubis_solver.c src/core/card_backend.c \
             src/hashx/hashx.c src/meatrider/meatrider.c \
             src/meatrider/meatrider_simd.c src/meatrider/meatrider_backend.c \
             src/meatrider/meatrider_ptx_loader.c
+
+# NVIDIA PTX tier: the checked-in kernels are embedded as text, so the .so
+# needs only libcuda.so.1 at run time (no ptxas, no nvcc, no cubin dir). The
+# loader dlopen()s the driver; the backend emits the HashX JIT in C.
+CFLAGS   += -DANUBIS_HAVE_PTX -DANUBIS_PTX_EMBEDDED \
+            -DANUBIS_DLOPEN_CUDA -DANUBIS_MIN_CUDA_H
+LDFLAGS  += -ldl
+CORE_SRC += src/nvidia/ptx/ptx_loader.c src/nvidia/ptx/ptx_backend.c \
+            src/nvidia/ptx/ptx_hashx_jit.c
+
+# The header is generated from the .ptx files; regenerate it when they change.
+src/nvidia/ptx/ptx_embedded.h: tools/embed_ptx.py $(wildcard src/nvidia/ptx/*.ptx)
+	$(PY) tools/embed_ptx.py
 
 # Optional Vulkan backend (SHA-256 challenges). Auto-detects the headers;
 # the library dlopen()s libvulkan.so.1 at runtime, so there is no hard
@@ -241,7 +263,7 @@ OPENCL_ROW := $(if $(HAVE_OPENCL),yes,$(if $(filter 0,$(OPENCL)),no (OPENCL=0),n
 TPU_ROW    := $(if $(HAVE_TPU),yes,$(if $(filter 0,$(TPU)),no (TPU=0),no (src/google/tpu/tpu_backend.c not found)))
 FETCH_ROW  := $(if $(HAVE_FETCH),yes,$(if $(filter 0,$(FETCH)),no (FETCH=0),no (openssl/ssl.h not found)))
 QUICKJS_ROW := $(if $(HAVE_QUICKJS),yes,$(if $(filter 0,$(QUICKJS)),no (QUICKJS=0),no (3rd_party/quickjs missing)))
-BACKENDS_IN := $(strip $(if $(HAVE_CUDA),cuda) $(if $(HAVE_L0),levelzero) \
+BACKENDS_IN := $(strip $(if $(HAVE_CUDA),cuda) ptx $(if $(HAVE_L0),levelzero) \
                   $(if $(HAVE_VULKAN),vulkan) $(if $(HAVE_OPENCL),opencl) \
                   $(if $(HAVE_TPU),tpu) $(if $(HAVE_FETCH),fetch) cpu)
 
@@ -503,7 +525,8 @@ universal:
 report:
 	@echo "libanubis_solver.so: $(BACKENDS_IN)"
 	@printf '  %-9s %s\n' cpu "yes" \
-	    cuda "$(CUDA_ROW)" levelzero "$(L0_ROW)" vulkan "$(VULKAN_ROW)" \
+	    cuda "$(CUDA_ROW)" ptx "yes" \
+	    levelzero "$(L0_ROW)" vulkan "$(VULKAN_ROW)" \
 	    opencl "$(OPENCL_ROW)" tpu "$(TPU_ROW)" fetch "$(FETCH_ROW)"
 	@if [ -f $(LIB) ]; then \
 	    echo "  deps:    $$(readelf -d $(LIB) 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | paste -sd' ')"; \

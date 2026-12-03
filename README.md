@@ -1170,8 +1170,9 @@ See [docs/goaway.md](docs/goaway.md).
 ## GPU backends
 
 GPU use is opt-in and verified; the CPU is always available. Dispatch order:
-**CUDA → Level Zero → Vulkan → OpenCL → CPU** (whichever are compiled in and
-present).
+**CUDA → PTX → Level Zero → Vulkan → OpenCL → CPU** (whichever are compiled in
+and present). The PTX tier is the NVIDIA path that needs no `nvcc` at build
+time; `ANUBIS_PTX=1` forces SHA-256 onto it.
 
 | algorithm | enable with | backends |
 |---|---|---|
@@ -1245,13 +1246,17 @@ libanubis_solver 2.60
 |---|---|---|---|
 | `cpu` | every algorithm, AVX-512 / AVX2 / SHA-NI / NEON chosen at run time | nothing | nothing |
 | `cuda` | NVIDIA; SHA-256, Argon2id, HashX, tensor | `nvcc` | an NVIDIA driver |
+| `ptx` | NVIDIA; SHA-256 and the program-specialized HashX JIT, kernels embedded in the `.so` and driver-JITed | nothing (no `ptxas`) | an NVIDIA driver |
 | `levelzero` | Intel Xe (Arc, Iris Xe); same four | vendored `ze_api.h` | `libze_loader.so.1` |
 | `vulkan` | any Vulkan GPU (AMD, Intel, NVIDIA, lavapipe) | `vulkan.h` | `libvulkan.so.1` |
 | `opencl` | any OpenCL ICD (Intel NEO, AMD, NVIDIA, Mesa) | `CL/cl.h` | `libOpenCL.so.1` |
 | `tpu` | Google TPU; the `sha256` tier (HashX is measured by the standalone client) | nothing | `libtpu.so` (`ANUBIS_TPU_LIB`) |
 
-Dispatch order is `cuda → levelzero → vulkan → opencl → tpu → cpu`, each gated
-by a work threshold so the CPU keeps solving low difficulties. The inventory is
+Dispatch order is `cuda → ptx → levelzero → vulkan → opencl → tpu → cpu`,
+each gated by a work threshold so the CPU keeps solving low difficulties.
+`ANUBIS_PTX=1` forces SHA-256 onto the PTX tier (useful when a `.cu` sibling
+also exists); the HashX JIT is selected with `ANUBIS_GPU_HASHX=1` or
+`ANUBIS_PTX_HASHX=1`, and `ANUBIS_PTX_HASHX_JIT=0` uses its interpreter. The inventory is
 part of the C API: `anubis_backends_compiled()`, `anubis_backends_available()`
 and `anubis_backend_name()`, plus `"backends_compiled"` in `/v1/version`,
 `GET /v1/backends` in the API service and the `anubis_backends` MCP tool.

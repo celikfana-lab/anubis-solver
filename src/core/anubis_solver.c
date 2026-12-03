@@ -120,6 +120,10 @@ static int anubis_cpu_count(void) {
 #include "meatrider/meatrider.h"
 #include "meatrider/meatrider_backend.h"
 #include "meatrider/meatrider_simd.h"
+#if defined(ANUBIS_HAVE_PTX)
+#include "nvidia/ptx/ptx_backend.h"
+#include "nvidia/ptx/ptx_loader.h"
+#endif
 
 #if defined(ANUBIS_HAVE_VULKAN)
 extern int anubis_vulkan_available(void);
@@ -312,8 +316,50 @@ static int l0_hashx_enabled(void) {
 
 static int gpu_hashx_enabled(void) {
     const char *e = getenv("ANUBIS_GPU_HASHX");
+    if (e != NULL && e[0] != '\0' && e[0] != '0') {
+        return 1;
+    }
+#if defined(ANUBIS_HAVE_PTX)
+    /* the PTX JIT is the preferred HashX accelerator, so it shares the same
+     * opt-in and its own explicit switch */
+    e = getenv("ANUBIS_PTX_HASHX");
+    return e != NULL && e[0] != '\0' && e[0] != '0';
+#else
+    return 0;
+#endif
+}
+
+#if defined(ANUBIS_HAVE_PTX)
+/* SHA-256 PTX is the CUDA backend's ISA-level twin (2.75 vs 1.7 GH/s on a
+ * T4), so it is a fallback where nvcc built no CUDA kernel and an explicit
+ * choice (ANUBIS_PTX=1) where both exist. */
+static int ptx_sha_forced(void) {
+    const char *e = getenv("ANUBIS_PTX");
     return e != NULL && e[0] != '\0' && e[0] != '0';
 }
+
+static uint64_t ptx_min_work(int bits_mode) {
+    const char *s = getenv("ANUBIS_PTX_MIN_WORK");
+    if (s != NULL && s[0] != '\0') {
+        return strtoull(s, NULL, 0);
+    }
+    return bits_mode ? (1ull << 16) : (1ull << 20);
+}
+
+/* Run SHA-256 on PTX when it is the best NVIDIA path available: forced by
+ * ANUBIS_PTX=1, or the build/box has no CUDA kernel to prefer. */
+static int ptx_sha_wanted(void) {
+    if (ptx_sha_forced()) {
+        return 1;
+    }
+#if defined(ANUBIS_HAVE_CUDA)
+    if (anubis_cuda_available()) {
+        return 0;
+    }
+#endif
+    return 1;
+}
+#endif
 
 #if defined(ANUBIS_HAVE_CUDA) || defined(ANUBIS_HAVE_LEVELZERO) || defined(ANUBIS_HAVE_VULKAN)
 static int gpu_argon2_enabled(void) {
@@ -681,7 +727,8 @@ int anubis_tpu_solve(const uint8_t *challenge, uint32_t challenge_len,
 #endif
 
 #if defined(ANUBIS_HAVE_CUDA) || defined(ANUBIS_HAVE_LEVELZERO) || \
-    defined(ANUBIS_HAVE_VULKAN) || defined(ANUBIS_HAVE_OPENCL)
+    defined(ANUBIS_HAVE_VULKAN) || defined(ANUBIS_HAVE_OPENCL) || \
+    defined(ANUBIS_HAVE_PTX)
 static int gpu_hit_ok_nibbles(const char *ch, uint64_t nonce, int diff,
                               const char *hex) {
     char v[65];
@@ -1934,6 +1981,37 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
      * the browser implementation (nonce is a JS Number, printed in decimal). */
     (void)max_nonce;
 
+#if defined(ANUBIS_HAVE_PTX)
+    if (clen % 64u == 0 && ptx_sha_wanted() && anubis_ptx_available()) {
+        uint64_t expected = 1;
+        int i;
+        for (i = 0; i < difficulty && i < 40; i++) {
+            expected *= 16;
+        }
+        if (expected >= ptx_min_work(0)) {
+            uint32_t gnonce = 0;
+            char ghex[65];
+            double gms = 0.0;
+            uint64_t cap = expected < (0xFFFFFFFFull / 8)
+                               ? expected * 8
+                               : 0xFFFFFFFFull;
+            note_kernel("ptx");
+            int grc = anubis_ptx_solve(ctx.base.h, (uint32_t)clen, 0, 0,
+                                       difficulty, 0, cap, budget_ms, &gnonce,
+                                       ghex, &gms);
+            if (grc == 0 &&
+                gpu_hit_ok_nibbles(challenge, gnonce, difficulty, ghex)) {
+                *out_nonce = gnonce;
+                memcpy(out_hex, ghex, 65);
+                if (out_ms != NULL) {
+                    *out_ms = gms;
+                }
+                return ANUBIS_OK;
+            }
+        }
+    }
+#endif
+
 #if defined(ANUBIS_HAVE_CUDA)
     if (clen % 64u == 0 && anubis_cuda_available()) {
         uint64_t expected = 1;
@@ -2138,6 +2216,37 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
     job.bctx.mid = ctx.base.h;
     job.bctx.prefix_len = raw_len;
     job.bctx.use_le = ctx.use_le;
+
+#if defined(ANUBIS_HAVE_PTX)
+    if (raw_len % 64u == 0 && ptx_sha_wanted() && anubis_ptx_available()) {
+        uint64_t expected = 1;
+        int i;
+        for (i = 0; i < difficulty && i < 40; i++) {
+            expected *= 2;
+        }
+        if (expected >= ptx_min_work(1)) {
+            uint32_t gnonce = 0;
+            char ghex[65];
+            double gms = 0.0;
+            uint64_t cap = expected < (0xFFFFFFFFull / 8)
+                               ? expected * 8
+                               : 0xFFFFFFFFull;
+            note_kernel("ptx");
+            int grc = anubis_ptx_solve(ctx.base.h, (uint32_t)raw_len, 1,
+                                       ctx.use_le, difficulty, 1, cap,
+                                       budget_ms, &gnonce, ghex, &gms);
+            if (grc == 0 &&
+                gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
+                *out_nonce = gnonce;
+                memcpy(out_hex, ghex, 65);
+                if (out_ms != NULL) {
+                    *out_ms = gms;
+                }
+                return ANUBIS_OK;
+            }
+        }
+    }
+#endif
 
 #if defined(ANUBIS_HAVE_CUDA)
     if (raw_len % 64u == 0 && anubis_cuda_available()) {
@@ -2583,6 +2692,47 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
 
     ctx.state = state;
     ctx.size = state_size;
+
+#if defined(ANUBIS_HAVE_PTX)
+    /* The program-specialized PTX kernel is the fastest HashX accelerator
+     * this library has (24.5x the CUDA interpreter on one T4), so it goes
+     * ahead of CUDA inside the same opt-in. If the driver rejects a generated
+     * kernel, the interpreter in the same .so is the second try. */
+    if (gpu_hashx_enabled() && anubis_ptx_hashx_jit_available()) {
+        uint64_t expected = 1;
+        uint64_t cap;
+        uint32_t gnonce = 0;
+        char ghex[65];
+        double gms = 0.0;
+        int i;
+        int grc;
+
+        for (i = 0; i < difficulty && i < 32; i++) {
+            expected *= 2;
+        }
+        cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
+        note_kernel("ptx");
+        grc = anubis_ptx_hashx_solve_state(state, state_size, difficulty, cap,
+                                           budget_ms,
+                                           anubis_ptx_hashx_jit_enabled(),
+                                           &gnonce, ghex, &gms);
+        if (grc != 0 && anubis_ptx_hashx_available()) {
+            grc = anubis_ptx_hashx_solve_state(state, state_size, difficulty,
+                                               cap, budget_ms, 0, &gnonce,
+                                               ghex, &gms);
+        }
+        if (grc == 0 &&
+            gpu_hit_ok_hashx(challenge_hex, gnonce, difficulty, ghex)) {
+            hashx_free(state);
+            *out_nonce = gnonce;
+            memcpy(out_hex, ghex, 65);
+            if (out_ms != NULL) {
+                *out_ms = gms;
+            }
+            return ANUBIS_OK;
+        }
+    }
+#endif
 
 #if defined(ANUBIS_HAVE_CUDA)
     if (gpu_hashx_enabled() && anubis_cuda_hashx_available()) {
@@ -4227,6 +4377,9 @@ int anubis_backends_compiled(void) {
 #if defined(ANUBIS_HAVE_TPU)
     mask |= ANUBIS_BACKEND_TPU;
 #endif
+#if defined(ANUBIS_HAVE_PTX)
+    mask |= ANUBIS_BACKEND_PTX;
+#endif
     return mask;
 }
 
@@ -4236,6 +4389,11 @@ int anubis_backends_available(void) {
 #if defined(ANUBIS_HAVE_CUDA)
     if (anubis_cuda_available()) {
         mask |= ANUBIS_BACKEND_CUDA;
+    }
+#endif
+#if defined(ANUBIS_HAVE_PTX)
+    if (anubis_ptx_available()) {
+        mask |= ANUBIS_BACKEND_PTX;
     }
 #endif
 #if defined(ANUBIS_HAVE_LEVELZERO)
@@ -4276,6 +4434,8 @@ const char *anubis_backend_name(int backend) {
         return "opencl";
     case ANUBIS_BACKEND_TPU:
         return "tpu";
+    case ANUBIS_BACKEND_PTX:
+        return "ptx";
     default:
         return NULL;
     }

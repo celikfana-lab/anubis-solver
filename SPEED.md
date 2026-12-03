@@ -342,9 +342,12 @@ hashlib. Raw data: [`results/cuda-t4.json`](results/cuda-t4.json).
 
 `src/nvidia/ptx/` holds the SHA-256 kernels written directly as PTX, so
 `ptxas` assembles them and nothing else is needed on the build machine. They
-are not part of `libanubis_solver.so`: `ptx_loader.c` is a small driver-API
-loader with a flat ABI (`anubis_ptx_solve`, and `anubis_ptx_hashx_*` for the
-HashX interpreter). Every digest is re-verified by the CPU before it counts.
+are now compiled into `libanubis_solver.so` as embedded text: the library
+needs neither a cubin directory nor `ptxas`/`nvcc` at run time, and
+`ptx_loader.c` JITs the embedded copy through the driver. The same loader still
+builds as a standalone `.so` for the Python harness. Its flat ABI is
+`anubis_ptx_solve` plus `anubis_ptx_hashx_*` for HashX. Every digest is
+re-verified by the CPU before it counts.
 
 Measured on Kaggle with 2× Tesla T4, `ptxas` 13.0, 2026-11-17. The range is
 fixed and a hit is impossible, so MH/s is nonces ÷ wall time — launch and
@@ -385,6 +388,31 @@ Raw data: [`results/ptx-t4-2026-11-17.json`](results/ptx-t4-2026-11-17.json) and
 [`results/ptx-t4-ab-2026-11-18.json`](results/ptx-t4-ab-2026-11-18.json).
 Reproduce with `python3 src/nvidia/ptx/kaggle_ab.py` on any CUDA machine, or
 `kaggle kernels push -p src/nvidia/ptx/kaggle_hashx` for the HashX job.
+
+### High-difficulty, fixed work: the sustained rate (one T4, 2^32 nonces)
+
+The short rows above are clock-ramp limited: a T4 idles at 300 MHz and a 16 ms
+kernel does not boost it. With the kernels embedded in `libanubis_solver.so`
+(branch `ptx-c-port`), a full 2^32-nonce scan — difficulty 64, so the u32 range
+is exhausted rather than stopped at the first hit — gives the steady-state
+number. Colab, 1× Tesla T4, 2026-12-03, block 512, chunk 2^24:
+
+| workload | 2^32 hashes | rate |
+|---|---:|---:|
+| SHA-256 PTX, kernel-only | 1.55–1.74 s | **2.46–2.76 GH/s** |
+| SHA-256 PTX, wall | 1.66–1.91 s | 2.25–2.59 GH/s |
+| HashX JIT | 3.00–3.14 s | **1.37–1.43 GH/s** |
+| HashX interpreter | ~75 s | 57 MH/s |
+
+The JIT is **25.1x** the interpreter across the full run (1.430 GH/s against
+57.0 MH/s), and SHA-256 is at 1.74–1.88 MH/s per MHz depending on the clock the
+card actually held. The long run also removes the short-window artifacts that
+made the first rows look slower: the 24-bit SHA row at 1.88 GH/s and the 50 ms
+JIT rows at 1.25–1.55 GH/s are boost/throttle transients, not kernel ceilings.
+
+Raw data: [`results/ptx-c-1xt4-colab-2026-12-03.json`](results/ptx-c-1xt4-colab-2026-12-03.json).
+Reproduce with `python3 src/nvidia/ptx/bench_ptx_high.py --reps 3` on any
+machine with one CUDA device (add `--interp` for the 75 s interpreter row).
 
 ## Intel GPU: oneAPI Level Zero vs Vulkan
 
@@ -627,7 +655,11 @@ wall time of the scan including launch and copy-back. Best of three reps.
 The JIT is 42 registers, 0 bytes of stack, 0 spills; the interpreter is 56
 registers, a 96-byte frame and 20 `LDL` + 19 `STL` per hash. A cold driver JIT
 of the 45,711-byte PTX took 263 ms; a second load in the same runtime took 1 ms
-from the driver's cache. Every digest was checked against `hashx_hash()` at
+from the driver's cache. The C emitter inside the library (commit `bf1c968`)
+drops the duplicated branch-replay bodies: 35,666 bytes of PTX, 38 registers
+and 36,096 bytes of sm_75 `.text` against 48,384, with the same ABI. Its
+sustained 2^32-nonce number is in
+[the high-difficulty section above](#high-difficulty-fixed-work-the-sustained-rate-one-t4-232-nonces). Every digest was checked against `hashx_hash()` at
 nonces 0, 1, 7, 123456 and 2^32-1, and the 12- and 16-bit searches returned the
 first real solution (548 and 30948).
 

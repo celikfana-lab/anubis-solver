@@ -43,6 +43,7 @@ python3 src/nvidia/ptx/test_hashx_ptx.py  # HashX PTX via the simulator + hashx.
 python3 src/nvidia/ptx/test_hashx_ptx_jit.py  # the unrolled HashX kernel, 14 checks
 python3 src/nvidia/ptx/test_hashx_ptx_jit_c.py # C emitter vs the Python generator
 make bench-ptx && ./build/bench_ptx           # the PTX tier, benchmarked in C
+python3 src/nvidia/ptx/bench_ptx_high.py --reps 3  # 2^32-nonce sustained rate
 kaggle kernels push -p src/nvidia/ptx/kaggle_gpu_c   # the same on 2x T4
 python3 src/nvidia/ptx/bench_argon2id_ptx.py  # Argon2id as PTX vs CUDA, needs nvcc + GPU
 python3 tools/meatrider_backends.py      # every meatrider kernel: digest parity + rate

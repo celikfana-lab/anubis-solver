@@ -158,7 +158,12 @@ def replace_ld(buf, number, payload):
     return bytes(out)
 
 
+_BUNDLE_TAG_BYTES = frozenset((n << 3) | 2 for n in range(1, 13))
+
+
 def _looks_like_bundle(b):
+    if not b or b[0] not in _BUNDLE_TAG_BYTES:
+        return False
     try:
         fs = fields(b)
     except Exception:  # noqa: BLE001
@@ -205,6 +210,9 @@ def scan_for_program(data, min_bundles=32):
                     break
                 p = q + ln
             best = (i, p)
+            # a run found from its first byte is the longest one here; skip it
+            i = data.find(b"\x0a", p)
+            continue
         i = data.find(b"\x0a", i + 1)
     if best is None:
         return None

@@ -107,8 +107,10 @@ if [ -s "$TMPL_PROG" ]; then
     $PY isa/pf_disasm.py "$TMPL_PROG" --head 24 2>/dev/null
     echo "-- tail --"
     $PY isa/pf_disasm.py "$TMPL_PROG" --tail 24 2>/dev/null
-    echo "-- I/O ops in the template program --"
-    $PY isa/pf_disasm.py "$TMPL_PROG" --stats 2>/dev/null | grep -E "vld|vst|vpop|vpush|setiar|sld|sst" || true
+    echo "-- I/O ops near the head and tail --"
+    { $PY isa/pf_disasm.py "$TMPL_PROG" --head 2000
+      $PY isa/pf_disasm.py "$TMPL_PROG" --tail 2000
+    } 2>/dev/null | grep -E "vld|vst|vpop|vpush|setiar|sld|sst" || true
 fi
 
 echo

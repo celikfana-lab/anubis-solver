@@ -167,6 +167,50 @@ def _looks_like_bundle(b):
         1 <= f.number <= 12 and f.wire == 2 for f in fs)
 
 
+def scan_for_program(data, min_bundles=32):
+    """Find a TensorCoreProgram in a container we do not understand.
+
+    The program's own wire form is `repeated field 1` where each payload is a
+    TensorCoreBundle. That is a long run of `0x0a <len> <bundle>`, which is a
+    strong enough signature to find it inside an opaque executable blob.
+    Returns (offset, bytes) or None.
+    """
+    data = bytes(data)
+    n = len(data)
+    best = None
+    i = data.find(b"\x0a")
+    while i >= 0:
+        p = i
+        count = 0
+        while count < min_bundles and p + 1 < n and data[p] == 0x0A:
+            try:
+                ln, q = _varint(data, p + 1)
+            except ValueError:
+                break
+            if ln <= 0 or q + ln > n:
+                break
+            body = data[q:q + ln]
+            if not _looks_like_bundle(body):
+                break
+            p = q + ln
+            count += 1
+        if count >= min_bundles and (best is None or p - i > best[1] - best[0]):
+            # extend as far as the run goes
+            while p + 1 < n and data[p] == 0x0A:
+                try:
+                    ln, q = _varint(data, p + 1)
+                except ValueError:
+                    break
+                if ln <= 0 or q + ln > n or not _looks_like_bundle(data[q:q + ln]):
+                    break
+                p = q + ln
+            best = (i, p)
+        i = data.find(b"\x0a", i + 1)
+    if best is None:
+        return None
+    return best[0], data[best[0]:best[1]]
+
+
 def find_program(data, min_bundles=32, max_depth=3):
     """Search the container tree for a TensorCoreProgram.
 
@@ -204,7 +248,12 @@ def find_program(data, min_bundles=32, max_depth=3):
                 walk(child, path + [f.number], depth - 1)
 
     walk(data, [], max_depth)
-    return (best[0], best[1]) if best[1] is not None else None
+    if best[1] is not None:
+        return best[0], best[1]
+    hit = scan_for_program(data, min_bundles)
+    if hit is not None:
+        return ["scan@%d" % hit[0]], hit[1]
+    return None
 
 
 def count_bundles(program_bytes):

@@ -186,6 +186,105 @@ license, a cut, a coffee, whatever. i said what i said, i think its mostly fine 
 even i admit the vibes are off on the full "we train on everything" thing. there i
 said it. now can we go back to shipping
 
+## ok i read the pause website and its worse then i thought
+
+so i finally went to pauseai.info beacuse you people would not shut up about it.
+i expected 12 doomers in a discord. its a dutch foundation. treasurer. bank
+account. ANBI status. protest calendar. kvk number. i have been losing
+arguments to an organisation that files annual reports. embaresing.
+
+they started in utrecht in 2023 beacuse one guy put his job on hold. first
+protest: outside microsofts brussels office. since then bletchley park, openai
+hq, 13 countries at once, google deepmind london. they also say they are
+commited to non violence, which is the single most load bearing line on the
+whole website.
+
+## what they want (its not "ban all AI", unfortunatly)
+
+- pause TRAINING, not use. you can still run the model, they just dont want a
+  better one built. you can drive the car, you just cant build the engine
+- a treaty. with the US and china. soon. beacuse normal treaties take years and
+  they think we have months. ok
+- a new agency, AISA, modeled on the IAEA. beacuse the IAEA did such a great
+  job on the one country everybody was actually worried about
+- verification by tracking every GPU and chip on earth. they wrote a paper
+  about ASML. the "dutch pause button". bro they think the netherlands is a
+  superpower
+- the weights stay with the agency until all signatories agree. thats a
+  sentence written by someone who has never been in a meeting
+- and the surplus goes to everyone. sure. and my landlord is gonna venmo me
+
+they also want training on copyrighted art banned, so congrats artists, you
+and the doomers are now one blob. and they want model makers liable for crimes.
+fine. whatever. next.
+
+## their numbers (very serious, very sourced)
+
+| thing | number |
+|---|---|
+| AI researchers who think we all die | 14% (they say) |
+| the other 86% | didnt fill in the survey |
+| signatories on their big statement | 130,000 (mostly bots probably) |
+| countries at bletchley that then paused | 28 signed, 0 paused |
+| times "temporary" appears in the proposal | a lot |
+| timelines theyve gotten right | 0 |
+| their p(doom) at a party | 100% |
+| their p(doom) when you ask for the source | "the survey" 🚀 |
+
+i checked the 14%. its real. unfortunatly. its the AI impacts survey and i hate
+that i cant call it made up.
+
+## the quote wall is a mood board now
+
+they have a page of every smart person who ever said "hmm" about AI. turing.
+hawking. hinton. both popes. trump. putin. at some point a quote wall stops
+being an argument and becomes a pinterest board. half of them are dead and the
+other half are paid by the company theyre warning you about. altman said his
+own product was a threat to humanity and then shipped it. thats not a warning,
+thats a go to market strategy.
+
+## the risks page (8 sections, 1 vibe)
+
+deepfakes: 96% porn, and the real damage is that now you can call a real photo
+fake and half the room nods. jobs: they say AI replaces the brain not the
+muscle, which is correct, but they say it like its a bug. mental health: a
+million people talking to a chatbot at 2am. yes. thats called tuesday. bio:
+GPT-4 can name 4 pandemic pathogens in an hour, which is 1 more then a
+wikipedia tab and 3 less then a biology degree.
+
+## the psych page read me for filth
+
+they have a whole page on why i dont believe them. normalcy bias. cognitive
+dissonance. "its hard to admit your own work is dangerous". they are not wrong
+and thats the most annoying part. they wrote a diagnostic manual for the
+replies section and put it on the internet for free.
+
+## where theyre right (do not screenshot this)
+
+the verification stuff is real policy. the IAEA thing is not stupid. and they
+agree your art shouldnt be training data, which is the only place where the
+artists and the doomers have merged into one annoying blob. i said what i said.
+
+## where it falls apart
+
+a pause is a supply side rule and the supply is a 4090 in every bedroom. the
+treaty needs the US and china to agree, and the same week they published it,
+both announced more compute. "temporary" has no exit condition a lab cant
+lobby through. and their own psych page explains why nobody will ever act on
+this, which means they wrote the answer to their own campaign and filed it
+under "psychology".
+
+## in short
+
+theyre not a strawman. theyre a think tank with a protest calendar and a bank
+account, and the worst part is they did the reading that i didnt. i still think
+they lose. but i lost the "theyre just scared of the dark" argument and i am
+not getting it back.
+
+(source: pauseai.info, cc by 4.0, scraped today. their words in the quotes,
+everything else is my opinion and some of it is probly wrong, which is the
+point.)
+
 ## in conclution
 
 - deffusion is better then human artists at being fast, cheap and tireless. thats
@@ -197,6 +296,10 @@ said it. now can we go back to shipping
 - closed source is bad beacuse i cannot fine tune on it. openai pls
 - the miku figure goes into TON 618 and that is the only art project i care about
 - if you cant adapt then that is a you problem. i am getting on the train
+- the pause people have a treasurer, a proposal and 14% of researchers agreeing
+  with them. i checked. i hate it
+- but a pause is a rule about supply and the supply is a 4090 in every bedroom.
+  cope
 
 anyway im going back to my 3 monitors. stay mad, or adapt, or whatever 💀
 

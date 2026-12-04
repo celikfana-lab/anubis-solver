@@ -235,6 +235,23 @@ This is how a Colab template becomes readable on a machine with no TPU:
 `pf_template.py TMPL --dump-program prog.bin`, copy `prog.bin` back, then
 `pf_disasm.py prog.bin`.
 
+## 4c. What `--serialize` actually writes
+
+`PJRT_Executable_Serialize` returns a **Riegeli/records** file
+(`xla::TpuExecutable::Deserialize(riegeli::Reader&)`), not a protobuf. Parse it
+with `pf_riegeli.py`; the 64-byte head is the block + file-signature chunk.
+Records, in order: type info, `xla.DeepseaExecutableProto`,
+`platforms_deepsea.jellyfish.xdb.CompilerMetadata`, two empty records, more
+HLO/metadata, misc.
+
+The tensor-core code is **not** `IsaProgramProto.pufferfish_tensorcore_program`
+(field 12). The `DeepseaExecutableProto`'s `TpuCoreProgramProto` carries a tiny
+sequencer proto and `memory_segments.initialized_data` (295,936 bytes on
+libtpu 0.0.50, 310,784 on 0.0.54). `tpu::DecodeProgram<TensorCoreProgram>`
+rejects that image at every byte offset, so the pxc encoding is produced at
+load from a compact/memory form. Consequence: a serialized executable cannot be
+patch-and-loaded with a hand-authored `TensorCoreProgram`.
+
 ## 5. The compiler-free path
 
 ```

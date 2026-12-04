@@ -77,6 +77,46 @@ challenge ─► hashx.c ─► gen_hashx_pf ─► pf_alloc (32 regs) ─┬─
 
 ---
 
+## Template anatomy — measured 2026-12-04 (this changes the plan)
+
+We downloaded both Colab templates and parsed them locally (`pf_riegeli.py`).
+They are **Riegeli/records** files, not protobufs:
+
+| record | 0.0.50 | 0.0.54 | content |
+|---|---|---|---|
+| 0 | 48 B | 48 B | type info (`xla.TpuExecutableProto`) |
+| 1 | 296,148 | 311,006 | `xla.DeepseaExecutableProto` (core program) |
+| 2 | 5,004,330 | 5,005,576 | `CompilerMetadata` |
+| 3-4 | 0 | 0 | empty |
+| 5 | 1,622,307 | 1,622,359 | more HLO / metadata |
+| 6 | 4,446 | 4,627 | misc |
+
+Record 1's core program (`TpuCoreProgramProto`) holds:
+
+* `tensor_core.sequencer` — a **78-byte** `TpuSequencerProgramProto`
+  (platform/fingerprint only, no program), and
+* `memory_segments.initialized_data` — **295,936 bytes (0.0.50) /
+  310,784 bytes (0.0.54)** of code image, plus a 1 MiB uninitialized segment.
+
+**There is no `pufferfish_tensorcore_program` (field 12) anywhere in either
+file**, and libtpu's own `DecodeProgram<TensorCoreProgram>` rejects the code
+image ("First check byte is invalid"), including a byte-by-byte scan of the
+whole image under 0.0.54. So:
+
+* the old plan — patch field 12 and keep the rest — **does not apply**. The pxc
+  encoding happens at load from this compact/memory image.
+* the template's code image is ~6,000 bundle-equivalents; our unrolled vector
+  program is 412,960 bundles. XLA evidently lowers the StableHLO HashX to the
+  **scalar core** (hardware `smul.u32`, real branches), which is exactly the
+  scalar variant the first handoff recommended — our vector kernel is the
+  wrong shape for this template.
+
+What still works and is worth keeping: the **compiler-free load**
+(`--serialize` once, then `--load` with no compile) on both 0.0.50 and 0.0.54
+(the 0.0.54 client runs on Colab's TPU when installed side-by-side:
+`pip install --target /content/libtpu54 libtpu==0.0.54`, then
+`LIBTPU=... LIBTPU_VERSION=0.0.54`). The compile is 14-16 s.
+
 ## RUN THIS IN COLAB (the next action)
 
 Nothing else is blocking on the host. On a Colab TPU runtime, from
@@ -87,10 +127,9 @@ sh colab_tpu_hashx.sh
 ```
 
 It builds `hashx_pjrt`, does the **one** XLA compile (`--serialize`), loads the
-template in a fresh process (no compile), dumps field 12, disassembles the
-template's tensor-core program head/tail and I/O ops, builds our 32-vreg
-program for the same challenge, pads it to the template's bundle count, patches
-field 12, and tries to load it.
+template in a fresh process (no compile), then tries to find a field-12 program
+in the template. That search now returns nothing, by design of the format (see
+"Template anatomy"); steps 4-6 cannot work against this executable.
 
 Send back:
 1. the `load-run:` line from the unpatched template (step 2) and the patched

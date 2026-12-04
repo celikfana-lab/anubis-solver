@@ -1,0 +1,14 @@
+{
+  "id": "monktelv31/anubis-ptx-c-2x-t4",
+  "title": "Anubis PTX C 2x T4",
+  "code_file": "run.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}

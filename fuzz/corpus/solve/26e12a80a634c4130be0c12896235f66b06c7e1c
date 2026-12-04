@@ -1,0 +1,69 @@
+<script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"sha256","difficulty":2,"report_as":2,"slow":0},"challenge":{"issuedAt":"2026-11-28T15:44:17.768116211+01:00","metadata":{"Referer":"","User-Agent":"curl/8.14.1","X-Real-IP"<!doctype html><html lang="en"><head><title>Making sure you&#39;re not a bot!</title><link rel="stylesheet" href="/.within.website/x/xess/xess.min.css?cachebuster=v1.28.3-0.20261122190339-0a6c5d68e0cd"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex,nofollow"><style>
+        body,
+        html {
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        .centered-div {
+            text-align: center;
+        }
+
+        #status {
+            font-variant-numeric: tabular-nums;
+        }
+
+        #progress {
+            display: none;
+            width: 90%;
+            width: min(20rem, 90%);
+            height: 2rem;
+            border-radius: 1rem;
+            overflow: hidden;
+            margin: 1rem 0 2rem;
+            outline-offset: 2px;
+            outline: #b16286 solid 4px;
+        }
+
+        .bar-inner {
+            background-color: #b16286;
+            height: 100%;
+            width: 0;
+            transition: width 0.25s ease-in;
+        }
+    	</style><script id="anubis_version" type="application/json">"v1.28.3-0.20261122190339-0a6c5d68e0cd"
+</script><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"sha256","difficulty":2},"challenge":{"issuedAt":"2026-11-28T15:44:17.768116211+01:00","metadata":{"Referer":"","User-Agent":"curl/8.14.1","X-Real-IP":"127.0.0.1"},"id":"01a2229d-34e8-719e-84d0-76304a3db065","method":"sha256","randomData":"5cab262b35c03d0e1887bc9486579dc9f8bf42ed5818bacffaaac61d1c87530cbed999f4bb42ebceced0e8a0da4a3f4084f0616f9e91d0b70d7312dd88e1e4da","policyRuleHash":"4f1367316b6f31f2","difficulty":32,"spent":false,"extensions":null"id"}}
+</script><script id="anubis_base_prefix" type="application/json">""
+</script><script id="anubis_public_url" type="application/json">""
+</script></head><body id="top"><script type="ignore"><a href="/.within.website/x/cmd/anubis/api/honeypot/642c6f81-f531-419c-8f85-052daf41789f/init">Don't click me</a></script><main><h1 id="title" class="centered-div">Making sure you&#39;re not a bot!</h1><div class="centered-div"><img id="image" style="width:100%;max-width:256px;" src="/.within.website/x/cmd/anubis/static/img/pensive.webp?cacheBuster=v1.28.3-0.20261122190339-0a6c5d68e0cd"cluding without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+d"
+</script><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"sha256","difficulty":2},"challenge":{"issuedAt":"2026-11-28T15:44:17.768116211+01:00","metadata":{"Referer":"","User-Agent":"curl/8.14.1","X-Real-IP":"127.0.0.1"},"id":"01a2229d-34e8-719e-84d0-76304a3db065","method":"sha256","randomData":"5cab262b35c03&thmd0e1887bc9486579dc9f8bf42ed5818bacffaaac61d1c87530cbed999f4bb42ebceced0e8a0da4a3f4084f0616f9e91d0b70d7312dd88e1e4da","policyRuleHash":"4f1367316b6f31f2","difficulty":32,"spent":false,"extensions":null}}
+</script><script id="anubis_base_prefix" type="application/json">""
+</script><script id="anubis_public_url" type="application/json">""
+</script></head><body id="top"><script type="ignore"><a href="/.withiN.website/x/cmd/anubis/api/honeypot/642c6f81-f531-419c-8f85-052daf41789f/init">Don't click me</a></scri"difficulty" id="title" class="centered-div">Making sureUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+@licend  The above is the entire license notice
+for the JavaScript code in this page.
+
+## Rationale
+
+This script catches `main.mjs` failing to load and re-injects it with
+jittered exponential backoff.
+
+Without this any failures loading `main.mjs` leaves the challenge page
+sitting on the "Loading..." message forever with no error messaging
+outside of the browser console, which is unavailable on mobile browsers.
+
+Disable loading this script at your peril. You have been warned.
+*/
+(()=>{var f=(e,t=750,n=1e4)=>Math.random()*Math.min(n,t*Math.pow(e,2));var d=(e,t={},n=[])=>{let s=typeof e=="f you&#39;re not a bot!</h1><div class="centered-div"><img id="image" style="width:100%;max-width:256px;" src="/.within.website/x/cmd/anubis/static/img/pensive.webp?cacheBuster=v1.28.3-0.20261122190339-0a6c5d68e0cd">u <img style="display:none;" style="width:100%;max-width:256px;" src="/.within.website/x/c-d/anubis/statnct

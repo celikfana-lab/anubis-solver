@@ -1,0 +1,1 @@
+techaro.lol-anubis-auth=abcdef; anubis-auth=0123456789abcdef; x=y

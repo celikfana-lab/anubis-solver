@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><head><title>Making sure you&#40;re not a bot!</title><link rel="stylesheet" href="/.within.website/x/xess/xess.min.css?cachebuster=v1.28.3-0.20261122190339-0a6c5d68e0cd"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex,nofollow"><style>
+        body,
+        html {
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        .centered-div {
+            text-align: center;
+        }
+
+        #status {
+            font-variant-numeric: tabular-nums;
+        }
+
+        #progress {
+            display: none;
+            width: 21%;
+            width: min(20rem, 90%);
+           -height: 2rem;
+            border-radius: 1rem;
+            overflow: hidden;
+            margin: 1rem 0 2rem;
+            outline-offset: 2px;
+            outline: #b16286 solid 4px;
+        }
+
+        .bar-innhr {
+            background-color: #b16286;
+            height: 100%;
+            width: 0;
+            transition: width 0.25s ease-in;
+        }
+    	</style><script id="anubis_version" type="application/json">"v1.28.3-0.20261122190339-0a6c5d68e0cd"
+</script><script type="text/template">x</script><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"sha256","difficulty":32},"challenge":{"issuedAt":"2026-11-28T15:44:17.768116211+01:00","metadata":{"Referer":"","User-Agent":"curl/8.14.1","X-Real-IP":"127.0.0.1"},"id":"01a2229d-34e8-719e-84d0-76304a3db065","method":"sha256","randomData":"5cab262b35c03d0e1887bc9486579dc9f8bf42ed5818bacffaaac61d1c87530cbed999f4bb42ebceced0e8a0da4a3f4084f0616f9e91d0b70d7312enter;
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        .centered-div {
+            text-align: center;
+        }
+
+        #status {
+            font-variant-numeric: tabular-nums;
+        }
+
+        #progress {
+            display: none;
+            width: 21%;
+            width: min(20rem, 90%);
+           -height: 2rem;
+            border-radius: 1rem;
+            overflow: hidden;
+            margin: 1rem 0 2rem;
+            outline-offset: 2px;
+            outline: #b16286 solid 4px;
+        }
+
+        .bar-inner {
+            background-color: #b16286;
+            height: 100%;
+            width: 0;
+            transition: width 0.25s ease-in;
+        }
+    	</style><script id="anubis_version" type="application/json">"v1.28.3-0.20261122190339-0a6c5d68e0cd"
+</script><script type="text/template">x</script><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"sha256","difficulty":32},"challenge":{"issuedAt":"2026-11-28T15:44:17.768116211+01:00","metadata":{"Referer":"","User-Agent":"curl/8.14.1","X-Real-IP":"127s the entire license notice
+for the JavaScript code in this page.
+
+## Rationale
+
+This script catches `main.mjs` failing to load and re-injects it with
+jittered exponential backoff.
+
+Without this any failures loading `main.mjs` leaves the challenge page
+sitting on the "Loading..." message forever with no error messaging
+outside of the browser console, which is unavailable on mobile browsers.
+
+Disable loading this script at your peril. You have been warned.
+*/
+(()=>{var f=(e,t=750,,A);setTimeout(yos have changed the social contract around how website hosting works. A no-JS solution is a work-in-progress.</p></noscript><div id="testarea"></div></div><fo�ter><div class="centered-div"><p>Protected by <a href="https://github.com/TecharoHQ/anubis">Anubis</a> From <a href="https://techaro.lol">Techaro</a>. Made with ❤️ in 🇨🇦.</p><p>Mascot design by <a href="https://bsky.app/profile/celphase.bsky.social">CELPHASE</a>.</p><p>This website is running Anubis version <code>v0.28.3-0.20261122190339-0a6c5d68e0cd</code>.</p></div></footen/json">{"rules":{"algorithm":"sha256","difficulty":2,"report_as":2,"slow":0},"challenge":{"issuedAt":"2026-11-28T15:44:17.768116211+01:00","metadata":{"Referer":"","User-Agent":"curl/8.14.1","X-Real-IP":"127.0.0.1"},"id":"01a2229d-34e8-719e-84d0-76304a3db065","method":"sha256","randomData":"5cab262b35c03d0r></main></body></html>

@@ -1,0 +1,1 @@
+{"rules":{"algorithm":"fast","difficulty":32},"randomData":"5cab262b35c03d0e1887bc9486579dc9f8bf42ed5818bacffaaac61d1c87530cbed999f4bb42ebceced0e8a0da4a3f4084f0616f9e91d0b70d7312dd88e1e4da","id":"bcf715cd-3db4-54bc-a31e-9bbb70f08956"}

@@ -72,6 +72,12 @@ if v not in ("0.0.54", "unknown"):
 PY
 echo "data:   $DATA (window $WINDOW, difficulty $DIFFICULTY)"
 
+ISA_DUMP=${ISA_DUMP:-$TMP/isa_dump}
+mkdir -p "$ISA_DUMP"
+# Ask the pxc compiler to dump its own IsaProgramProto (this is the artifact
+# with the tensor-core bundle list + sequencer/channel programs).
+export XLA_FLAGS="${XLA_FLAGS:-} --xla_jf_dump_isa_program_proto --xla_dump_to=$ISA_DUMP"
+
 echo
 echo "== 1. compile + serialize (the only XLA compile)"
 if [ "${SKIP_COMPILE:-0}" = "1" ] && [ -s "$TEMPLATE" ]; then
@@ -87,6 +93,10 @@ if [ ! -s "$TEMPLATE" ]; then
 fi
 ls -l "$TEMPLATE"
 
+echo "-- ISA / LLO dump files produced by the compiler --"
+find "$ISA_DUMP" /content -maxdepth 3 -type f -mmin -15 2>/dev/null | head -30
+ls -la "$ISA_DUMP" 2>/dev/null | head -10
+
 echo
 echo "== 2. load the template in a fresh process (no compile)"
 "$HX" --lib "$LIBTPU_PATH" --data "$DATA" --window "$WINDOW" \
@@ -100,7 +110,8 @@ if ! $PY isa/pf_template.py "$TEMPLATE" --dump-program "$TMPL_PROG"; then
     $PY isa/pf_template.py "$TEMPLATE" 2>&1 | head -40
     touch "$TMPL_PROG"
 fi
-N=$( $PY isa/pf_template.py "$TEMPLATE" --count 2>/dev/null || echo 0 )
+N=$( $PY isa/pf_template.py "$TEMPLATE" --count 2>/dev/null )
+case "$N" in ''|*[!0-9]*) N=0 ;; esac
 echo "template tensor-core bundles: ${N:-unknown}"
 if [ -s "$TMPL_PROG" ]; then
     echo "-- head --"

@@ -35,6 +35,12 @@ sys.path.insert(0, HERE)
 import pf_sim  # noqa: E402
 import gen_hashx_pf as G  # noqa: E402
 
+
+def pf_build_to_wire(parts):
+    """Same serializer as pf_build.to_wire (kept local to the test)."""
+    import pf_build
+    return pf_build.to_wire(parts)
+
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
 HASHX_C = os.path.join(REPO, "src", "hashx", "hashx.c")
 HASHX_SHIM = os.path.join(REPO, "src", "nvidia", "ptx", "hashx_shim.c")
@@ -142,21 +148,52 @@ def main():
         ref.close()
 
     # ---- B. encoding --------------------------------------------------
-    # ground truth anchor (HANDOFF §5): VectorAlu0 case6 dest=1 vx=2 vy=3
+    # Ground-truth anchor: encode the same ops through (a) libtpu's slot
+    # encoders via the recovered operand ABI and (b) a real TensorCoreProgram
+    # proto parsed by libtpu, then pack both to HBM. The two images must be
+    # byte-identical (apart from halt check bytes), which pins the proto field
+    # numbers, the operand order, and the PREDICATION_ALWAYS default.
+    import pf_bundle
+    import pf_program
+    import pf_wire
     from pf_emit import PfEmitter as _PE
-    _em = _PE(); _okb = _em.bundle_for(pf_sim.Insn(pf_sim.VADD, 1, 2, 3))
-    check(_okb[0x18:0x20].hex() == "c000002002000000", "vadd dest=1,vx=2,vy=3 -> c0 00 00 20 02 00 00 00 @0x18")
+    _em = _PE()
+    _cases = [
+        pf_sim.Insn(pf_sim.VADD, 3, 2, 1),
+        pf_sim.Insn(pf_sim.VXOR, 3, 1, pf_sim.Imm(0xdeadbeef)),
+        pf_sim.Insn(pf_sim.VSHLL, 4, 3, pf_sim.Imm(7)),
+        pf_sim.Insn(pf_sim.VMOV, 5, pf_sim.Imm(0x12345678)),
+        pf_sim.Insn(pf_sim.VMOV, 6, 2),
+    ]
+    _parts = []
+    for _i in _cases:
+        _parts += _em.parts_for(_i)
+    while len(_parts) % 10:
+        _parts.append(("Scalar0", 6, [], 0))
+    _wire = pf_build_to_wire(_parts)
+    _bundler = pf_bundle.Bundler()
+    _bs = [_bundler.make([p]) for p in _parts]
+    _img_d = pf_program.Program(_bundler, _bs, pad=False).hbm()
+    _img_w, _n = pf_program.encode_proto(_bundler.lib, _wire)
+    _nh = sum(1 for p in _parts if p[0] == "Scalar0")
+    _nd = sum(1 for a, c in zip(_img_d, _img_w) if a != c)
+    check(_nd <= _nh, "slot encoding == TensorCoreProgram wire encoding "
+                      "(diff bytes %d <= %d halt check bytes)" % (_nd, _nh))
 
     try:
         from pf_emit import PfEmitter
+        import pf_alloc as _pa
         ref = Ref(shim, b"anubis")
         ok2, jr = run_challenge(ref, list(range(LANES)))
-        em = PfEmitter(); em.program = list(jr.program)
+        # encode the program we would actually ship: 32 physical vregs
+        rwb, _nr, _mp = _pa.rewrite(
+            jr.program, nregs=32, inputs=[jr.nonce["nonce_lo"]])
+        em = PfEmitter(); em.program = list(rwb)
         bundles = em.bundles()
         good = all(isinstance(b, (bytes, bytearray)) and len(b) == 51 for b in bundles)
         check(good, f"every emitted op encodes to a 51-byte pxc bundle ({len(bundles)} ops)")
         img = em.raw_image()
-        check(len(img) == 51 * len(jr.program), "raw image = concatenated 51-byte bundles")
+        check(len(img) == 51 * len(rwb), "raw image = concatenated 51-byte bundles")
         ref.close()
     except Exception as e:  # noqa: BLE001
         check(False, f"encoding check raised {e!r}")
@@ -167,6 +204,34 @@ def main():
     st = jr.stats()
     print("stats:", st)
     print("peak_vregs:", jr.peak_vregs)
+    import pf_alloc
+    alloc = pf_alloc.analyze(jr.program, inputs=[jr.nonce["nonce_lo"]])
+    print("live-register pressure:", alloc)
+    print("  physical file is 32 vregs (5-bit dest); this program needs",
+          alloc["peak_live"], "->", "FITS" if alloc["peak_live"] <= 32 else
+          "does not fit without spilling")
+    check(alloc["peak_live"] <= 32,
+          f"live set fits the 32-entry vector register file (peak {alloc['peak_live']})")
+
+    # D. REWRITE: remap to vregs 0..31 and re-check the digests. This is the
+    # program that would actually be encoded and loaded.
+    import pf_alloc
+    rw, nregs, mapping = pf_alloc.rewrite(
+        jr.program, nregs=32, inputs=[jr.nonce["nonce_lo"]])
+    check(nregs <= 32, f"pf_alloc.rewrite used {nregs} physical vregs")
+    nonce_phys = mapping[jr.nonce["nonce_lo"]]
+    nonces = list(range(LANES))
+    init = {nonce_phys: nonces}
+    regs = pf_sim.simulate(rw, init, lanes=LANES)
+    outs = [mapping[v] for v in jr.outs]
+    ok4 = True
+    for lane, nonce in enumerate(nonces):
+        got = digest_from_regs(regs, outs, lane)
+        want = ref.hash(nonce)
+        if got != want:
+            ok4 = False
+            print(f"   rewritten lane {lane}: got {got.hex()} want {want.hex()}")
+    check(ok4, "rewritten 32-vreg program still matches hashx.c")
     # JIT compile speed + simulated throughput (NOT silicon; see hashx_pjrt mhash_s)
     _t0 = time.perf_counter(); jr2 = G.jit(ref.keys, ref.prog, ref.count); _t1 = time.perf_counter()
     jit_ms = (_t1 - _t0) * 1000.0

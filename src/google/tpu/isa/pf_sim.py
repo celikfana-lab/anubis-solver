@@ -8,6 +8,13 @@ against hashx.c, and the pxc encodings are checked byte-exactly against
 libtpu's own encoders. What this can NOT prove without TPU silicon is that
 pxc hardware scheduling behaves identically -- see PENDING_ON_SILICON in
 gen_hashx_pf.py.
+
+Immediate operands
+------------------
+`Imm(value)` may be used as the `b` operand of a binary/shift/compare op.
+It lowers to the pxc `VectorY` immediate form (y_src = VECTOR_Y_IMM1_IMM0,
+imm0/imm1 = the two 16-bit halves), so no register is consumed. This is the
+whole reason the HashX kernel can fit the 32-entry vector register file.
 """
 MASK = 0xFFFFFFFF
 LANES = 8
@@ -29,6 +36,48 @@ VNE32 = "vne32"
 VSEL = "vsel"
 BCONST = "bconst"
 HALT = "halt"
+# mask-register ops (pxc `vm0..vm7`; a separate register file from the vregs)
+VMASK_EQ = "vmask_eq"      # mreg = (a == b) per lane
+VMASK_AND = "vmask_and"    # mreg = mreg & mreg
+VMASK_OR = "vmask_or"
+VMASK_NOT = "vmask_not"
+VSELM = "vselm"            # vreg = mreg ? t : f
+
+
+class Imm:
+    """A per-lane 32-bit immediate operand (no register)."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = int(value) & MASK
+
+    def __repr__(self):
+        return f"Imm(0x{self.value:08x})"
+
+    def __eq__(self, other):
+        return isinstance(other, Imm) and other.value == self.value
+
+    def __hash__(self):
+        return hash(("Imm", self.value))
+
+
+class MReg:
+    """A pxc mask register (the `vm0..vm7` file used by vsel/veq/vmand)."""
+
+    __slots__ = ("index",)
+
+    def __init__(self, index):
+        self.index = int(index) & 31
+
+    def __repr__(self):
+        return f"m{self.index}"
+
+    def __eq__(self, other):
+        return isinstance(other, MReg) and other.index == self.index
+
+    def __hash__(self):
+        return hash(("MReg", self.index))
 
 
 class Insn:
@@ -73,16 +122,46 @@ def _lane_op(op, x, y, shift):
 
 
 def simulate(program, regs, lanes=LANES):
-    """regs: dict vreg -> list[int] (length lanes) u32. Returns regs."""
+    """regs: dict vreg -> list[int] (length lanes) u32. Returns regs.
+
+    Mask registers are internal (a separate file); they are not returned.
+    """
     regs = {k: [v & MASK for v in vs] for k, vs in regs.items()}
+    mregs = {}
 
     def vec(r, width):
-        v = regs.get(r, [0] * width)
+        if isinstance(r, Imm):
+            return [r.value] * width
+        table = mregs if isinstance(r, MReg) else regs
+        v = table.get(r, [0] * width)
+        return v + [0] * (width - len(v))
+
+    def mvec(r, width):
+        v = mregs.get(r, [0] * width)
         return v + [0] * (width - len(v))
 
     for insn in program:
         if insn.op == HALT:
             break
+        if insn.op == VMASK_EQ:
+            a = vec(insn.a, lanes); b = vec(insn.b, lanes)
+            mregs[insn.dst] = [1 if a[i] == b[i] else 0 for i in range(lanes)]
+            continue
+        if insn.op in (VMASK_AND, VMASK_OR):
+            a = mvec(insn.a, lanes); b = mvec(insn.b, lanes)
+            fn = (lambda x, y: x & y) if insn.op == VMASK_AND else (lambda x, y: x | y)
+            mregs[insn.dst] = [fn(a[i], b[i]) & 1 for i in range(lanes)]
+            continue
+        if insn.op == VMASK_NOT:
+            a = mvec(insn.a, lanes)
+            mregs[insn.dst] = [1 - (a[i] & 1) for i in range(lanes)]
+            continue
+        if insn.op == VSELM:
+            m = mvec(insn.a, lanes)
+            t = vec(insn.b, lanes)
+            f = vec(insn.imm, lanes)
+            regs[insn.dst] = [t[i] if (m[i] & 1) else f[i] for i in range(lanes)]
+            continue
         w = len(vec(insn.dst if insn.dst is not None else 0, lanes)) or lanes
         n = len(vec(insn.a, lanes)) if insn.a is not None else lanes
         n = max(n, len(vec(insn.b, lanes)) if insn.b is not None else 0, lanes)
@@ -99,11 +178,11 @@ def simulate(program, regs, lanes=LANES):
             regs[insn.dst] = [(~x) & MASK for x in vec(insn.a, n)]
             continue
         if insn.op in (VSHLL, VSHRL, VSHRA):
-            # shift amount read from register `vy`, uniform (lane 0). pxc
-            # reads `vy`; we synthesize a const into it. (SILICON-VERIFY:
-            # whether pxc reads shift as imm or per-lane register.)
-            vy = vec(insn.b, n)
-            sh = vy[0] & 63
+            # shift amount: an Imm, or a register read uniformly (lane 0).
+            if isinstance(insn.b, Imm):
+                sh = insn.b.value & 63
+            else:
+                sh = vec(insn.b, n)[0] & 63
             regs[insn.dst] = [_lane_op(insn.op, x, 0, sh) for x in vec(insn.a, n)]
             continue
         if insn.op in (VEQ32, VNE32):

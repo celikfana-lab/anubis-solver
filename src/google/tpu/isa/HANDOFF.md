@@ -1,12 +1,13 @@
 # Pufferfish (pxc) TPU ISA — reverse-engineering handoff
 
-**Status:** partial. The ISA/slot encoders are recovered and callable.
-A HashX→pxc raw-ISA JIT (`gen_hashx_pf.py`, see `ISA_HASHX.md`) now emits
-51-byte bundles, **verified semantic == hashx.c (8 lanes) + byte-exact vs
-libtpu encoders, NO silicon**; an executable loader is **not** finished.
-Added: `pf_builder.py`, `pf_emit.py`, `pf_sim.py`, `pf_layout.py`,
-`pfisa_layout.json`, `gen_hashx_pf.py`, `test_hashx_pf.py`, `ISA_HASHX.md`. No TPU hardware is attached to
-this host, so nothing below was executed on silicon.
+**Status (updated 2026-12-03, see §10):** packaging, loader, **and the 32-vreg
+HashX kernel** are done on the host; only silicon validation is left. §3/§5
+below are kept for history -- their register-pressure conclusion and operand
+labels are superseded. Raw bundles, multi-slot packing, the HBM program
+image, the `TPUExecutableProto` field map, and a template patcher are all
+recovered and tested on the host. `hashx_pjrt --load FILE` now deserializes a
+serialized executable (no XLA compile). No TPU hardware is attached to this
+host, so nothing below was executed on silicon.
 
 ---
 
@@ -215,13 +216,24 @@ anubis-solver/src/google/tpu/isa/
   pfisa_ops.json            per-slot: formatter cases/mnemonics/keys +
                             encoder case -> and/or mask, shift, opcode
   pfisa_ops_by_slot.json    per-slot proto message (operation) names
-  pfisa_runtime.py          ctypes encoder harness (the useful one)
+  pfisa_runtime.py          ctypes encoder harness (one slot -> one bundle)
+  pf_bundle.py              real multi-slot bundle packing via
+                            EncodeBundleInternal (51 bytes, real check byte)
+  pf_program.py             TensorCoreProgram -> HBM image via
+                            EncodeProgramForHbmInternal; DecodeProgram check
+  pf_wire.py                dependency-free TensorCoreProgram wire encoder
+  pf_template.py            serialized-executable inspector/patcher (field 12)
+  pf_alloc.py               liveness + linear-scan allocator/report
+  pfdesc.py                 embedded FileDescriptorProto extractor
+  pf_proto.py               descriptor-set -> protobuf message classes
   pfisa_ops.h               generated case/opcode defines for HashX-needed ops
   ISA.md                    shorter recovered-ISA notes
   HANDOFF.md                this file
 ```
 
-`pfisa_extract.py` re-runs in ~1 minute:
+`pfisa_extract.py` re-runs in ~1 minute. `pfdesc.py` re-extracts the pxc
+descriptor closure (16 files, ~195 KB); the `.pb` is not committed because it
+is derived from the wheel.
 
 ```
 .venv/bin/python anubis-solver/src/google/tpu/isa/pfisa_extract.py
@@ -238,16 +250,22 @@ It needs `pyelftools` (installed in the venv) and `c++filt`.
   `PJRT_Client_Compile` are all **non-null**. A raw-program load path exists.
 * `argon2_pjrt.c` already implements both serialize and
   `DeserializeAndLoad` (see `serialize_executable` / `load_executable`).
-* The serialized form is `xla.TpuExecutableProto` +
-  `xla.jellyfish.TpuCompilationEnvironment` (README/SPEED.md).
-* **Blocker:** producing that proto from scratch is not practical without a
-  working TPU compile. The intended route is:
-  1. compile+serialize a program on a real TPU (`--serialize FILE`),
-  2. parse the proto, locate the core-program ISA bytes,
-  3. replace them with our 51-byte bundles, keeping sizes/metadata consistent,
-  4. `PJRT_Executable_DeserializeAndLoad`.
-  A serialized template was produced on Colab in earlier work (7–20 MB) but was
-  not saved into this workspace.
+* The serialized form is `tensorflow.TPUExecutableProto` (all caps `TPU`):
+  field 1 = `xla.IsaProgramProto`; inside it field 12 =
+  `asic_sw.deepsea.pxc.isa.TensorCoreProgram` (the full proto, not a byte
+  blob). `TpuCompilationEnvironment` is a sibling, not the same message.
+* `pf_template.py` parses the wire format directly: it replaces only field 12
+  and copies every other field (sequencer, channel program, segment table,
+  memory metadata) byte-for-byte. It refuses a patch whose bundle count
+  differs, because the sequencer addresses bundles by number; `pad_to` grows
+  with halt bundles.
+* `hashx_pjrt --serialize FILE` writes the template; `--load FILE` calls
+  `PJRT_Executable_DeserializeAndLoad` and executes it in a fresh process,
+  with no compile. `colab_tpu_load.sh` runs the sequence and then tries a
+  hand-built vadd program of the same bundle count.
+* **Remaining loader risk:** the serialized form may store a compact (split)
+  variant instead of field 12. `pf_template.py` prints all top-level fields
+  and says so; inspect the first Colab template before relying on step 5.
 
 ---
 
@@ -284,25 +302,39 @@ GHIDRA_HEADLESS_MAXMEM=4G \
      exist in libtpu but are not referenced by the slot formatters; likely an
      LLO-level pattern that expands to shifts/adds or MXU);
    * emit a 32×32→64 shift-add sequence with `vadd`/`vshll`.
-2. **Bundle layout.** Bundle is 51 bytes; observed ranges: VALU0 at 0x18,
-   VALU1 at 0x14/0x17, Scalar0 at 0x30, VALU0 operand bit 7 writes byte 42.
-   Recover the exact map from `TensorCoreCodecBase<...>::EncodeBundle` @
-   `0x1155d3b0` or by encoding one slot at a time into a marker-filled buffer.
-   One instruction per bundle is a valid (slow) schedule.
-3. **Program packaging.** Determine header/check-byte format of the HBM image
-   (`BundleSizeBytes=51`, `HasCheckByteForDma=1`). `EncodeProgram` @
-   `0x12680180` constructs the codec and calls the virtual; the codec object's
-   vtable is at `0x14b1b140`.
-4. **Template-patch loader.** Get one serialized executable from a TPU
-   (`--serialize`), parse it, swap the core-program bytes, reload with
-   `PJRT_Executable_DeserializeAndLoad`. This avoids ever building the proto
-   from scratch.
-5. **HashX codegen.** HashX VM: 8×u64 regs, add/xor/and/or/shifts/mul(low,high),
+2. **Bundle layout — done.** `pf_bundle.py` builds a real
+   `TensorCoreBundle` with up to twelve slot messages and calls
+   `EncodeBundleInternal`; the 51-byte output has the real check byte and
+   inter-slot packing. One op per bundle is no longer required by the packer.
+3. **Program packaging — done.** `pf_program.py` builds the program object,
+   calls `EncodeProgramForHbmInternal`, and checks the result with
+   `DecodeProgram`. The packer requires a **non-zero multiple of 10 bundles**
+   and a **multiple of 512 bytes**; each `10 bundles -> 512 bytes` chunk is
+   bit-packed, not a concatenation. `pf_wire.py` emits the same
+   `TensorCoreProgram` bytes with no protobuf dependency.
+4. **Template-patch loader — tools done, silicon pending.** `pf_template.py`
+   replaces field 12 of `IsaProgramProto` and preserves the rest;
+   `hashx_pjrt --load` deserializes it. What is still unproven is whether the
+   Colab template carries the full field-12 message or a compact variant, and
+   whether the sequencer tolerates a replaced body. The first run of
+   `colab_tpu_load.sh` answers both.
+5. **Register pressure — the real HashX blocker.** The 5-bit dest field gives
+   32 vregs. The current monotonic JIT names ~33k vregs; liveness says 88
+   live at the peak, or 59 with one bounded shift register and cached
+   all-ones. `pf_alloc.py` reports/rewrites when a program fits; it refuses to
+   invent spills. Options, in order of risk:
+   * recover a larger physical file (the VALU0/VALU1 banks may be separate;
+     a dest=1 vs dest=33 alias test on silicon settles it);
+   * spill the 16-register branch snapshot to HBM (needs vector load/store +
+     address setup);
+   * a scalar-core HashX variant (one nonce per invocation, 16 scalars for
+     the 8×u64 state) that fits the scalar register file.
+6. **HashX codegen.** HashX VM: 8×u64 regs, add/xor/and/or/shifts/mul(low,high),
    branch-back. Emit 64-bit ops as 32-bit pairs in vector registers; use
    VALU1 shifts (`vshll/vshrl/vshra`), VALU0 add/logic/compare/select, and
    Scalar0 branches (`sbr.rel`). Unroll the branch body twice and blend with
    `vsel`, as the existing GPU backends do.
-6. **Version safety.** All encoder addresses/offsets are for libtpu 0.0.54 only.
+7. **Version safety.** All encoder addresses/offsets are for libtpu 0.0.54 only.
    Check the wheel version or `libtpu.so` sha256 before using hard-coded
    offsets; a symbol-table lookup at runtime is the robust alternative.
 
@@ -324,6 +356,24 @@ cd /media/miku6/kubuntu_2404/home/miku/DOWN/pyani
 .venv/bin/python anubis-solver/src/google/tpu/isa/pfisa_runtime.py \
     Scalar0 29 7 1 2 3
 
+# real multi-slot bundle + HBM program + template patch (host only, no TPU)
+(cd anubis-solver/src/google/tpu/isa && python3 test_pf_loader.py)
+
+# build a 10-bundle vadd program / inspect+patch a template
+python3 anubis-solver/src/google/tpu/isa/pf_wire.py --vadd 10 --out /tmp/v10.bin
+python3 anubis-solver/src/google/tpu/isa/pf_template.py /tmp/tmpl.bin --count
+python3 anubis-solver/src/google/tpu/isa/pf_template.py /tmp/tmpl.bin \
+    --program /tmp/v10.bin --out /tmp/patched.bin
+
+# re-extract the pxc descriptor closure (needs google.protobuf)
+python3 anubis-solver/src/google/tpu/isa/pfdesc.py --lib .../libtpu.so \
+    --proto platforms/asic_sw/lib/deepsea/pxc/common/isa/tensorcore_program.proto \
+    --out /tmp/pf_descriptors.pb
+python3 anubis-solver/src/google/tpu/isa/pf_proto.py /tmp/pf_descriptors.pb
+
+# on Colab: the only compile, then a no-compile load, then a raw patch
+sh anubis-solver/src/google/tpu/colab_tpu_load.sh
+
 # confirm PJRT deserialize support
 # (compile /tmp/pjrt_api_probe.c against src/google/tpu/pjrt_c_api.h, run with libtpu path)
 ```
@@ -337,3 +387,50 @@ cd /media/miku6/kubuntu_2404/home/miku/DOWN/pyani
 * Some proto/oneof access requires a valid `+0x48` pointer; a NULL operand block
   segfaults the encoder. Always pass a zeroed operand block.
 * Repo state is not committed; `anubis-solver` may be dirty.
+* The pxc vector destination is 5 bits: dest 32 aliases dest 0. A program that
+  needs more than 32 live vregs cannot be encoded correctly; check with
+  `pf_alloc.analyze` before claiming a raw kernel is loadable.
+* `EncodeProgramForHbmInternal` needs a non-zero multiple of 10 bundles and a
+  multiple of 512 bytes; each chunk is bit-packed. Do not concatenate 51-byte
+  bundles and call it an HBM image.
+
+
+---
+
+## 10. Update 2026-12-03 — register pressure solved, operand order corrected
+
+The blocker in §3 is gone. `gen_hashx_pf` now emits a program with a live-set
+peak of **32** (exactly the 5-bit vector file), verified by `pf_alloc.analyze`
+and by rewriting to vregs 0..31 and re-checking digests against `hashx.c`.
+
+What made it fit (details in `ISA_HASHX.md`, ISA reference in `ISA_PXC.md`):
+
+1. **`VectorY` immediates.** libtpu's descriptors (recovered with `pfdesc.py`)
+   show `TensorCoreVectorAlu0/1` has a `y_src` selector. `VECTOR_Y_IMM1_IMM0`
+   makes y the 32-bit `(imm1<<16)|imm0`, so every constant and every shift
+   amount is an immediate operand instead of a cached register. This alone
+   removed the ~20 long-lived constant/shift registers.
+2. **In-place predicated branch replay.** The 16-register snapshot plus its
+   16-register working copy is gone; the body is replayed in place with each
+   write predicated per lane (`dst = take ? new : dst`).
+3. Multiplies were reordered so no product result sits live across the other
+   multiplies (`mul64`, `umulh64`, `mulhi32`, `_mul32`).
+
+Two corrections to the older sections:
+
+* **§5 operand labels were wrong.** The slot encoder's operand array is
+  **proto field order** `[vx, y_src, dest, y_src_vreg, vs0..2, imm0..5]`; the
+  field at bundle bits 225..229 (called `dest` in §5) is fed from `vx`. The
+  direct path and the `TensorCoreProgram` wire path now agree byte-for-byte
+  (`pf_build.py --check-only`).
+* **Predication defaults to ALWAYS.** The generated message's field 1
+  (`predication`, struct offset `+0x1c`) defaults to `PREDICATION_ALWAYS = 15`.
+  A zeroed raw message emits `PREG0_IS_1` and the instruction would not run
+  unconditionally. `pf_bundle.py` sets it explicitly.
+* `init_state` wrote `r4..r7` before the last four SipHash rounds instead of
+  after; fixed (verified against `hashx.c`).
+
+New files: `ISA_PXC.md` (the recovered ISA), `pf_build.py` (IR ->
+`TensorCoreProgram` wire bytes, with the cross-check). The loadable artifact is
+`/tmp/hashx.program` — 6.7 MB, 413,631 bundles — for
+`pf_template.py --program ... --out ...` then `hashx_pjrt --load ...`.

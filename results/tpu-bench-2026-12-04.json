@@ -1,0 +1,23 @@
+{
+  "when": "2026-12-04",
+  "where": "Google Colab, TPU runtime (one addressable device), libtpu 0.0.50",
+  "client": "src/google/tpu/hashx_pjrt.c, src/google/tpu/sha256_pjrt.c",
+  "difficulty": 32,
+  "note": "One fresh process per row. For HashX the window is baked into the compiled StableHLO, so every row pays its own compile: that compile is the whole decision for whether the TPU tier is worth using.",
+  "rows": [
+    {"tier": "hashx", "window": 8192,    "hashes": 2007040,  "ms": 66.298,  "mhash_s": 30.273,  "compile_ms": 15193},
+    {"tier": "hashx", "window": 32768,   "hashes": 2031616,  "ms": 33.714,  "mhash_s": 60.261,  "compile_ms": 14796},
+    {"tier": "hashx", "window": 131072,  "hashes": 2097152,  "ms": 14.033,  "mhash_s": 149.445, "compile_ms": 15882},
+    {"tier": "hashx", "window": 524288,  "hashes": 4194304,  "ms": 20.020,  "mhash_s": 209.501, "compile_ms": 16710},
+    {"tier": "hashx", "window": 1048576, "hashes": 8388608,  "ms": 37.320,  "mhash_s": 224.776, "compile_ms": 17139},
+    {"tier": "hashx", "window": 4194304, "hashes": 33554432, "ms": 134.845, "mhash_s": 248.837, "compile_ms": 18535},
+    {"tier": "sha256", "window": 8192,   "hashes": 2007040,  "ms": 68.008,  "mhash_s": 29.512,  "compile_ms": 1555},
+    {"tier": "sha256", "window": 32768,  "hashes": 2031616,  "ms": 22.586,  "mhash_s": 89.948,  "compile_ms": 1264},
+    {"tier": "sha256", "window": 131072, "hashes": 2097152,  "ms": 7.432,   "mhash_s": 282.170, "compile_ms": 1569},
+    {"tier": "sha256", "window": 524288, "hashes": 4194304,  "ms": 9.711,   "mhash_s": 431.915, "compile_ms": 1567}
+  ],
+  "break_even": {
+    "hashx": "compile ~15-18.5 s; at ~249 MHash/s that is ~3.7-4.6 GHash (~2^32) of search before the TPU pays for its own compile. Normal Anubis challenges are far below this.",
+    "sha256": "compile ~1.3-1.6 s; at ~432 MHash/s that is ~0.56-0.69 GHash (~2^29), which is why the .so gates the TPU tier at ANUBIS_TPU_MIN_WORK=2^28."
+  }
+}

@@ -662,7 +662,7 @@ int main(int argc, char **argv) {
                 printf("{\"hashes\":%lld,\"ms\":%.3f,\"mhash_s\":%.3f,"
                        "\"window\":%d,\"difficulty\":%d,\"compile_ms\":%d,"
                        "\"nonce\":%u,\"digest\":\"%s\",\"verified\":%s,"
-                       "\"hits\":%lld}\\n",
+                       "\"hits\":%lld}\n",
                        done, ms, (double)done / (ms / 1000.0) / 1e6, lanes,
                        difficulty, compile_ms, found ? found_nonce : 0, hex,
                        verified ? "true" : "false", hits);

@@ -54,8 +54,11 @@ def bench(binary, args, window, hashes):
     if not line:
         print(r.stdout[-400:], flush=True)
         return None
+    text = line[-1].strip()
+    if text.endswith("\\n"):
+        text = text[:-2]
     try:
-        return json.loads(line[-1])
+        return json.loads(text)
     except json.JSONDecodeError:
         print("bad json:", line[-1][:200], flush=True)
         return None

@@ -264,6 +264,31 @@ def find_program(data, min_bundles=32, max_depth=3):
     return None
 
 
+def standard_program(data):
+    """field 1 -> field 12, or None if the blob is not that container."""
+    try:
+        isa = first(data, 1)
+    except Exception:  # noqa: BLE001
+        return None
+    if isa is None or isa.wire != 2:
+        return None
+    try:
+        tc = first(isa.value, 12)
+    except Exception:  # noqa: BLE001
+        return None
+    if tc is None or tc.wire != 2:
+        return None
+    return ["1", "12"], tc.value
+
+
+def resolve_program(data, min_bundles=32):
+    """Standard container first, then the tree/scan fallback."""
+    hit = standard_program(data)
+    if hit is not None:
+        return hit
+    return find_program(data, min_bundles=min_bundles)
+
+
 def count_bundles(program_bytes):
     """Number of repeated field 1 entries in a pxc TensorCoreProgram."""
     n = 0
@@ -274,7 +299,18 @@ def count_bundles(program_bytes):
 
 
 def inspect(template):
-    tfs = fields(template)
+    try:
+        tfs = fields(template)
+    except Exception as e:  # noqa: BLE001
+        print("container is not a plain TPUExecutableProto: %s" % e)
+        hit = resolve_program(template)
+        if hit is None:
+            print("!! no TensorCoreProgram found by scan either")
+            return False
+        path, prog = hit
+        print("found TensorCoreProgram at %s: %d bundles"
+              % (".".join(map(str, path)), count_bundles(prog)))
+        return True
     print("executable: %d bytes, %d fields" % (len(template), len(tfs)))
     for f in tfs:
         print("  field %-3d wire %d  %6d bytes" %
@@ -369,35 +405,20 @@ def main(argv=None):
             return 1
         return 0
     if args.dump_program:
-        isa = first(data, 1)
-        tc = first(isa.value, 12) if isa is not None and isa.wire == 2 else None
-        if tc is None:
-            print("!! field 1 -> field 12 not found; searching the container",
+        hit = resolve_program(data)
+        if hit is None:
+            print("!! no TensorCoreProgram found; run --diagnose",
                   file=sys.stderr)
-            hit = find_program(data)
-            if hit is None:
-                print("!! no TensorCoreProgram found; run --diagnose",
-                      file=sys.stderr)
-                return 1
-            path, prog = hit
-            print("found at field path %s" % (".".join(map(str, path)),),
-                  file=sys.stderr)
-            open(args.dump_program, "wb").write(prog)
-            print("wrote %s (%d bytes, %d bundles)"
-                  % (args.dump_program, len(prog), count_bundles(prog)))
-            return 0
-        open(args.dump_program, "wb").write(tc.value)
+            return 1
+        path, prog = hit
+        print("program at %s" % (".".join(map(str, path)),), file=sys.stderr)
+        open(args.dump_program, "wb").write(prog)
         print("wrote %s (%d bytes, %d bundles)"
-              % (args.dump_program, len(tc.value), count_bundles(tc.value)))
+              % (args.dump_program, len(prog), count_bundles(prog)))
         return 0
     ok = inspect(data) if not args.count else False
     if args.count:
-        isa = first(data, 1)
-        tc = first(isa.value, 12) if isa is not None and isa.wire == 2 else None
-        if tc is not None:
-            print(count_bundles(tc.value))
-            return 0
-        hit = find_program(data)
+        hit = resolve_program(data)
         if hit is None:
             print("0")
             return 1

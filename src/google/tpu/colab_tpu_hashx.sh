@@ -47,7 +47,11 @@ print(c[0] if c else '')
 PY
 )
 if [ -z "$LIBTPU_PATH" ]; then
+    LIBTPU_PATH=$($PY -c "import libtpu, os; print(os.path.join(os.path.dirname(libtpu.__file__), 'libtpu.so'))" 2>/dev/null || true)
+fi
+if [ -z "$LIBTPU_PATH" ]; then
     echo "libtpu.so not found - is this a TPU runtime?" >&2
+    echo "Runtime -> Change runtime type -> TPU, then re-run." >&2
     exit 1
 fi
 export LIBTPU="$LIBTPU_PATH"
@@ -63,6 +67,8 @@ print("libtpu version: %s  sha256[:16]: %s" % (v, h))
 if v not in ("0.0.54", "unknown"):
     print("NOTE: addresses and bit layouts were recovered from 0.0.54;")
     print("      this wheel may differ. If an encoder call crashes, that is why.")
+    print("      To retry the slot encoders for this wheel:")
+    print("        pip install -q pyelftools && \$PY isa/pfisa_extract.py")
 PY
 echo "data:   $DATA (window $WINDOW, difficulty $DIFFICULTY)"
 

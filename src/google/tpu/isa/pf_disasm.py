@@ -39,7 +39,7 @@ import pf_bundle      # noqa: E402
 import pf_program     # noqa: E402
 import pf_template    # noqa: E402
 
-FORMAT_BUNDLE_WITH_LOCATION = 0x115618A0
+from pf_bundle import addr_set  # noqa: E402
 
 
 class Disassembler:
@@ -48,7 +48,7 @@ class Disassembler:
         self._fn = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p,
                                     ctypes.c_void_p, ctypes.c_long,
                                     ctypes.c_void_p)(
-            self.lib.base + FORMAT_BUNDLE_WITH_LOCATION)
+            self.lib.base + addr_set(self.lib.version)["format"])
         self._meta = (ctypes.c_ubyte * 0x100)()
 
     def _bundle_ptrs(self, program_bytes):

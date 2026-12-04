@@ -201,6 +201,11 @@ if __name__ == "__main__":
         except Exception as e:
             out[slot] = {"error": repr(e)}
         print(slot, "ok", file=sys.stderr)
+    try:
+        from importlib.metadata import version as _pkgver
+        out["_version"] = _pkgver("libtpu")
+    except Exception:
+        out["_version"] = None
     json.dump(out, open(os.path.join(os.path.dirname(__file__), "pfisa_ops.json"), "w"), indent=1)
     for slot, r in out.items():
         print(f"== {slot} enc={r.get('encoder')} fmt={r.get('formatter')} "

@@ -74,9 +74,13 @@ echo "data:   $DATA (window $WINDOW, difficulty $DIFFICULTY)"
 
 echo
 echo "== 1. compile + serialize (the only XLA compile)"
-"$HX" --lib "$LIBTPU_PATH" --data "$DATA" --window "$WINDOW" \
-      --difficulty "$DIFFICULTY" --bench-hashes 1 \
-      --serialize "$TEMPLATE" 2>&1 | tail -4
+if [ "${SKIP_COMPILE:-0}" = "1" ] && [ -s "$TEMPLATE" ]; then
+    echo "SKIP_COMPILE=1 and $TEMPLATE exists: reusing it"
+else
+    "$HX" --lib "$LIBTPU_PATH" --data "$DATA" --window "$WINDOW" \
+          --difficulty "$DIFFICULTY" --bench-hashes 1 \
+          --serialize "$TEMPLATE" 2>&1 | tail -4
+fi
 if [ ! -s "$TEMPLATE" ]; then
     echo "no template written; stopping" >&2
     exit 1
@@ -90,15 +94,22 @@ echo "== 2. load the template in a fresh process (no compile)"
 
 echo
 echo "== 3. dump + disassemble the template's tensor-core program"
-$PY isa/pf_template.py "$TEMPLATE" --dump-program "$TMPL_PROG" || exit 1
+if ! $PY isa/pf_template.py "$TEMPLATE" --dump-program "$TMPL_PROG"; then
+    echo "-- field 12 not where 0.0.54 put it; here is the container:"
+    $PY isa/pf_template.py "$TEMPLATE" --diagnose
+    $PY isa/pf_template.py "$TEMPLATE" 2>&1 | head -40
+    touch "$TMPL_PROG"
+fi
 N=$( $PY isa/pf_template.py "$TEMPLATE" --count 2>/dev/null || echo 0 )
 echo "template tensor-core bundles: ${N:-unknown}"
-echo "-- head --"
-$PY isa/pf_disasm.py "$TMPL_PROG" --head 24 2>/dev/null
-echo "-- tail --"
-$PY isa/pf_disasm.py "$TMPL_PROG" --tail 24 2>/dev/null
-echo "-- I/O ops in the template program --"
-$PY isa/pf_disasm.py "$TMPL_PROG" --stats 2>/dev/null | grep -E "vld|vst|vpop|vpush|setiar|sld|sst" || true
+if [ -s "$TMPL_PROG" ]; then
+    echo "-- head --"
+    $PY isa/pf_disasm.py "$TMPL_PROG" --head 24 2>/dev/null
+    echo "-- tail --"
+    $PY isa/pf_disasm.py "$TMPL_PROG" --tail 24 2>/dev/null
+    echo "-- I/O ops in the template program --"
+    $PY isa/pf_disasm.py "$TMPL_PROG" --stats 2>/dev/null | grep -E "vld|vst|vpop|vpush|setiar|sld|sst" || true
+fi
 
 echo
 echo "== 4. build our 32-vreg HashX program"

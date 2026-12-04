@@ -61,8 +61,40 @@ def _varint(buf, p):
             raise ValueError("varint too long")
 
 
+def _skip(buf, p, wire, number):
+    """Advance past one field value; supports protobuf groups (wire 3/4)."""
+    if wire == 0:
+        _, p = _varint(buf, p)
+        return p
+    if wire == 1:
+        return p + 8
+    if wire == 5:
+        return p + 4
+    if wire == 2:
+        n, p = _varint(buf, p)
+        if p + n > len(buf):
+            raise ValueError("truncated field %d" % number)
+        return p + n
+    if wire == 3:                       # start group: walk to matching end
+        while True:
+            if p >= len(buf):
+                raise ValueError("unterminated group %d" % number)
+            key, p = _varint(buf, p)
+            n2, w2 = key >> 3, key & 7
+            if w2 == 4:
+                if n2 != number:
+                    raise ValueError("group %d closed by %d" % (number, n2))
+                return p
+            p = _skip(buf, p, w2, n2)
+    raise ValueError("unsupported wire type %d (field %d)" % (wire, number))
+
+
 def fields(buf):
-    """Iterate top-level protobuf fields, preserving raw byte ranges."""
+    """Iterate top-level protobuf fields, preserving raw byte ranges.
+
+    Handles length-delimited, varint, fixed32/64 fields and (deprecated)
+    protobuf groups, which the serialized TPU executable does contain.
+    """
     buf = bytes(buf)
     p = 0
     out = []
@@ -72,6 +104,8 @@ def fields(buf):
         number, wire = key >> 3, key & 7
         if number == 0:
             raise ValueError("field 0 at %d" % start)
+        if wire == 4:
+            raise ValueError("unexpected end-group %d at %d" % (number, start))
         if wire == 0:
             val, p = _varint(buf, p)
         elif wire == 1:
@@ -86,8 +120,12 @@ def fields(buf):
         elif wire == 5:
             val = buf[p:p + 4]
             p += 4
+        elif wire == 3:
+            q = p
+            p = _skip(buf, p, 3, number)
+            val = buf[q:p]
         else:
-            raise ValueError("unsupported wire type %d" % wire)
+            raise ValueError("unsupported wire type %d at %d" % (wire, start))
         out.append(Field(number, wire, start, p, val))
     return out
 
@@ -118,6 +156,55 @@ def replace_ld(buf, number, payload):
     if not hit:
         out += pf_wire.ld(number, payload)
     return bytes(out)
+
+
+def _looks_like_bundle(b):
+    try:
+        fs = fields(b)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(fs) and len(fs) <= 12 and all(
+        1 <= f.number <= 12 and f.wire == 2 for f in fs)
+
+
+def find_program(data, min_bundles=32, max_depth=3):
+    """Search the container tree for a TensorCoreProgram.
+
+    The 0.0.50 serialized executable need not put it at field 1 -> field 12;
+    this walks length-delimited fields and returns the largest candidate that
+    looks like `repeated TensorCoreBundle`. Returns (path, bytes) or None.
+    """
+    best = [None, None]
+
+    def consider(value, path):
+        try:
+            fs = fields(value)
+        except Exception:  # noqa: BLE001
+            return False
+        bundles = [f for f in fs if f.number == 1 and f.wire == 2]
+        if len(bundles) >= min_bundles:
+            if all(_looks_like_bundle(f.value) for f in bundles):
+                if best[1] is None or len(value) > len(best[1]):
+                    best[0], best[1] = path, value
+                return True
+        return False
+
+    def walk(value, path, depth):
+        try:
+            fs = fields(value)
+        except Exception:  # noqa: BLE001
+            return
+        for f in fs:
+            if f.wire != 2:
+                continue
+            child = f.value
+            if consider(child, path + [f.number]):
+                continue
+            if depth > 0 and len(child) > 8:
+                walk(child, path + [f.number], depth - 1)
+
+    walk(data, [], max_depth)
+    return (best[0], best[1]) if best[1] is not None else None
 
 
 def count_bundles(program_bytes):
@@ -205,19 +292,43 @@ def main(argv=None):
                     help="pad --program with halt bundles to N")
     ap.add_argument("--count", action="store_true",
                     help="print the template's tensor-core bundle count and exit")
+    ap.add_argument("--diagnose", action="store_true",
+                    help="print top-level fields and the first 64 bytes")
     ap.add_argument("--dump-program", metavar="FILE",
                     help="write the template's field-12 TensorCoreProgram wire "
                          "bytes to FILE (disassemble with pf_disasm.py)")
     args = ap.parse_args(argv)
 
     data = open(args.template, "rb").read()
+    if args.diagnose:
+        print("size", len(data), "head", data[:64].hex())
+        try:
+            for f in fields(data):
+                print("  field %-3d wire %d  %8d bytes" %
+                      (f.number, f.wire, len(f.value)
+                       if isinstance(f.value, (bytes, bytearray)) else 0))
+        except Exception as e:  # noqa: BLE001
+            print("parse failed:", e)
+            return 1
+        return 0
     if args.dump_program:
         isa = first(data, 1)
         tc = first(isa.value, 12) if isa is not None and isa.wire == 2 else None
         if tc is None:
-            print("!! no field-12 tensor-core program in this template",
+            print("!! field 1 -> field 12 not found; searching the container",
                   file=sys.stderr)
-            return 1
+            hit = find_program(data)
+            if hit is None:
+                print("!! no TensorCoreProgram found; run --diagnose",
+                      file=sys.stderr)
+                return 1
+            path, prog = hit
+            print("found at field path %s" % (".".join(map(str, path)),),
+                  file=sys.stderr)
+            open(args.dump_program, "wb").write(prog)
+            print("wrote %s (%d bytes, %d bundles)"
+                  % (args.dump_program, len(prog), count_bundles(prog)))
+            return 0
         open(args.dump_program, "wb").write(tc.value)
         print("wrote %s (%d bytes, %d bundles)"
               % (args.dump_program, len(tc.value), count_bundles(tc.value)))
@@ -226,10 +337,14 @@ def main(argv=None):
     if args.count:
         isa = first(data, 1)
         tc = first(isa.value, 12) if isa is not None and isa.wire == 2 else None
-        if tc is None:
+        if tc is not None:
+            print(count_bundles(tc.value))
+            return 0
+        hit = find_program(data)
+        if hit is None:
             print("0")
             return 1
-        print(count_bundles(tc.value))
+        print(count_bundles(hit[1]))
         return 0
     if args.program is None:
         return 0 if ok else 1

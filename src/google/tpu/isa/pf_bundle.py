@@ -28,13 +28,41 @@ import struct
 
 from pfisa_runtime import Lib, BUNDLE
 
-# libtpu 0.0.54 addresses (see HANDOFF.md). Re-extract with pfisa_extract.py
-# and update if the wheel changes.
-ENC_CTOR = 0x11561DA0
-BUNDLE_CTOR = 0x12946A80
-ENCODE_BUNDLE = 0x126C27F0
-ENCODE_PROGRAM_HBM = 0x126C28E0
-DECODE_PROGRAM = 0x12680560
+# Per-wheel addresses (see ISA_PXC.md). 0.0.50 is Colab's TPU runtime; the
+# 51-byte layout and the slot encodings are identical, only the addresses and
+# the member/free call shape differ. Re-extract with pfisa_extract.py on a new
+# wheel and add a row here.
+ADDRS = {
+    "0.0.54": dict(
+        enc_ctor=0x11561DA0, bundle_ctor=0x12946A80,
+        encode_bundle=0x126C27F0, encode_program_hbm=0x126C28E0,
+        decode_program=0x12680560, program_ctor=0x12945890,
+        parse_program=0x1402E7F0, format=0x115618A0,
+    ),
+    "0.0.50": dict(
+        enc_ctor=0x17FE6390, bundle_ctor=0x19D37140,
+        encode_bundle=0x19209380, encode_program_hbm=0x19209420,
+        decode_program=0x191A6CF0, program_ctor=0x19D36260,
+        parse_program=0x1B195120, format=0x17FE61C0,
+    ),
+}
+
+
+def addr_set(version):
+    if version not in ADDRS:
+        raise RuntimeError(
+            "libtpu %s has no recovered address set (%s); run "
+            "pfisa_extract.py against this wheel and add a row"
+            % (version, ", ".join(sorted(ADDRS))))
+    return ADDRS[version]
+
+
+# keep the 0.0.54 names importable (pf_program used to import two of them)
+ENC_CTOR = ADDRS["0.0.54"]["enc_ctor"]
+BUNDLE_CTOR = ADDRS["0.0.54"]["bundle_ctor"]
+ENCODE_BUNDLE = ADDRS["0.0.54"]["encode_bundle"]
+ENCODE_PROGRAM_HBM = ADDRS["0.0.54"]["encode_program_hbm"]
+DECODE_PROGRAM = ADDRS["0.0.54"]["decode_program"]
 
 # TensorCoreBundle proto field number -> in-memory message offset.
 SLOT_FIELDS = {
@@ -80,8 +108,9 @@ class Bundle:
 class Bundler:
     def __init__(self, lib=None):
         self.lib = lib or Lib()
+        self.addr = addr_set(self.lib.version)
         self._enc = (ctypes.c_ubyte * 0x100)()
-        ctor = self._fn(ENC_CTOR, None, ctypes.c_void_p)
+        ctor = self._fn(self.addr["enc_ctor"], None, ctypes.c_void_p)
         ctor(self._enc)
 
     def _fn(self, vaddr, restype, *args):
@@ -116,7 +145,8 @@ class Bundler:
         Only one instruction per slot is allowed; a slot may not appear twice.
         """
         bun = (ctypes.c_ubyte * 0x200)()
-        ctor = self._fn(BUNDLE_CTOR, None, ctypes.c_void_p, ctypes.c_void_p)
+        ctor = self._fn(self.addr["bundle_ctor"], None, ctypes.c_void_p,
+                        ctypes.c_void_p)
         ctor(bun, None)
         keep = []
         has = 0
@@ -137,8 +167,8 @@ class Bundler:
         _w64(bun, 0x10, has)
 
         sret = (ctypes.c_ubyte * 0x40)()
-        enc = self._fn(ENCODE_BUNDLE, ctypes.c_void_p, ctypes.c_void_p,
-                       ctypes.c_void_p, ctypes.c_void_p)
+        enc = self._fn(self.addr["encode_bundle"], ctypes.c_void_p,
+                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
         enc(sret, self._enc, bun)
         status = _u64(sret, 0)
         size = _u64(sret, 0x10)

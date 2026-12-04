@@ -6,6 +6,14 @@ Everything in this file was recovered from **libtpu 0.0.54**
 No TPU was attached. The byte layouts are from libtpu's own encoders and its
 embedded protobuf descriptors, not from guessing.
 
+**Supported wheels.** The address tables cover libtpu **0.0.54** (the original
+reverse-engineering target) and **0.0.50** (Colab's TPU runtime). The 51-byte
+bundle layout, the proto cases and the encodings are identical between the two;
+only addresses and the member/free `Encode` call shape differ. `pfisa_runtime`
+and `pf_bundle` pick the table from `importlib.metadata.version("libtpu")`
+(override with `LIBTPU_VERSION`), and `pfisa_extract.py` stamps
+`pfisa_ops.json` with the wheel it came from.
+
 Regenerate the raw material:
 
 ```bash

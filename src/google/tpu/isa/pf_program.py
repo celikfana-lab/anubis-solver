@@ -26,12 +26,10 @@ import os
 import struct
 import warnings
 
-from pf_bundle import (Bundler, ENC_CTOR, ENCODE_PROGRAM_HBM, DECODE_PROGRAM,
-                       _u64, _w64, _addr)
+from pf_bundle import (Bundler, addr_set, _u64, _w64, _addr)
 from pfisa_runtime import BUNDLE
 
-PROGRAM_CTOR = 0x12945890
-PARSE_PROGRAM = 0x1402E7F0
+# per-wheel addresses live in pf_bundle.ADDRS
 
 BUNDLES_PER_CHUNK = 10
 CHUNK_BYTES = 512
@@ -84,7 +82,7 @@ class Program:
 
         pbuf = (ctypes.c_ubyte * 0x80)()
         ctor = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(
-            self.lib.base + PROGRAM_CTOR)
+            self.lib.base + self.bundler.addr["program_ctor"])
         ctor(pbuf, None)
         _w32(pbuf, 0x10, 1)
 
@@ -103,7 +101,8 @@ class Program:
         out = (ctypes.c_ubyte * size)()
         fn = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
                               ctypes.c_void_p,
-                              ctypes.c_size_t)(self.lib.base + ENCODE_PROGRAM_HBM)
+                              ctypes.c_size_t)(
+            self.lib.base + self.bundler.addr["encode_program_hbm"])
         ret = fn(self.bundler._enc, self._pbuf, out, size)
         if ret != 1:
             raise RuntimeError("pxc HBM encode failed: %s" % _status(ret))
@@ -114,7 +113,7 @@ class Program:
         sret = (ctypes.c_ubyte * 0x200)()
         fn = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p,
                               ctypes.c_void_p, ctypes.c_size_t)(
-            self.lib.base + DECODE_PROGRAM)
+            self.lib.base + self.bundler.addr["decode_program"])
         fn(sret, _addr(buf), len(image))
         status = _u64(sret, 0)
         if status != 1:
@@ -129,11 +128,12 @@ def encode(bundler, bundles, pad=True):
 def parse(lib, program_bytes, cap=0x400):
     """Parse `TensorCoreProgram` wire bytes into a libtpu message buffer."""
     pbuf = (ctypes.c_ubyte * cap)()
+    addrs = addr_set(lib.version)
     ctor = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(
-        lib.base + PROGRAM_CTOR)
+        lib.base + addrs["program_ctor"])
     ctor(pbuf, None)
     fn = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p,
-                          ctypes.c_int)(lib.base + PARSE_PROGRAM)
+                          ctypes.c_int)(lib.base + addrs["parse_program"])
     raw = bytes(program_bytes)
     if not fn(pbuf, raw, len(raw)):
         raise RuntimeError("TensorCoreProgram ParseFromArray failed")
@@ -148,7 +148,8 @@ def encoder(lib):
     key = id(lib)
     if key not in _ENC_CACHE:
         enc = (ctypes.c_ubyte * 0x100)()
-        ctor = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(lib.base + ENC_CTOR)
+        ctor = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(
+            lib.base + addr_set(lib.version)["enc_ctor"])
         ctor(enc)
         _ENC_CACHE[key] = enc
     return _ENC_CACHE[key]
@@ -169,7 +170,7 @@ def encode_proto(lib, program_bytes):
     out = (ctypes.c_ubyte * size)()
     fn = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
                           ctypes.c_void_p, ctypes.c_size_t)(
-        lib.base + ENCODE_PROGRAM_HBM)
+        lib.base + addr_set(lib.version)["encode_program_hbm"])
     ret = fn(encoder(lib), pbuf, out, size)
     if ret != 1:
         raise RuntimeError("pxc HBM encode failed: %s" % _status(ret))

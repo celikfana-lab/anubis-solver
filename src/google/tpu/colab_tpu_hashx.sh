@@ -46,6 +46,9 @@ c = (glob.glob('/usr/local/lib/python3*/dist-packages/libtpu/libtpu.so') +
 print(c[0] if c else '')
 PY
 )
+if [ -n "${LIBTPU:-}" ] && [ -f "$LIBTPU" ]; then
+    LIBTPU_PATH=$LIBTPU
+fi
 if [ -z "$LIBTPU_PATH" ]; then
     LIBTPU_PATH=$($PY -c "import libtpu, os; print(os.path.join(os.path.dirname(libtpu.__file__), 'libtpu.so'))" 2>/dev/null || true)
 fi
@@ -74,9 +77,12 @@ echo "data:   $DATA (window $WINDOW, difficulty $DIFFICULTY)"
 
 ISA_DUMP=${ISA_DUMP:-$TMP/isa_dump}
 mkdir -p "$ISA_DUMP"
-# Ask the pxc compiler to dump its own IsaProgramProto (this is the artifact
-# with the tensor-core bundle list + sequencer/channel programs).
-export XLA_FLAGS="${XLA_FLAGS:-} --xla_jf_dump_isa_program_proto --xla_dump_to=$ISA_DUMP"
+# --xla_jf_dump_isa_program_proto is NOT registered in libtpu 0.0.50 (the flag
+# symbol exists but XLA_FLAGS rejects it, and an unknown flag aborts every
+# later `hashx_pjrt` run). Opt in only on a wheel that accepts it.
+if [ "${XLA_DUMP_ISA:-0}" = "1" ]; then
+    export XLA_FLAGS="${XLA_FLAGS:-} --xla_jf_dump_isa_program_proto --xla_dump_to=$ISA_DUMP"
+fi
 
 echo
 echo "== 1. compile + serialize (the only XLA compile)"

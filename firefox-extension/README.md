@@ -461,7 +461,7 @@ Current output:
 
 ```
   ok   ping
-  ok   info  libanubis_solver 2.60, 4 threads, sha256 batch 8, gpu Intel(R) Iris(R) Xe Graphics (ADL GT2)
+  ok   info  libanubis_solver 2.75, 4 threads, sha256 batch 8, gpu Intel(R) Iris(R) Xe Graphics (ADL GT2)
   ok   unknown command is an error, not a crash
   ok   live solve (sha256 difficulty 12)  nonce 6839 in 2.95 ms
   ok   the engine agrees the nonce is valid

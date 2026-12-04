@@ -25,13 +25,13 @@ can reach it can spend your CPU on proofs of work.
 ### `GET /healthz`
 
 ```json
-{"ok":true,"version":"2.60","codename":"handHold"}
+{"ok":true,"version":"2.75","codename":"CartmanGotBreastsInplantsToGetMoney2.0"}
 ```
 
 ### `GET /v1/version`
 
 ```json
-{"version":"2.60","codename":"handHold",
+{"version":"2.75","codename":"CartmanGotBreastsInplantsToGetMoney2.0",
  "algorithms":["fast","slow","sha256","wasm-sha256","argon2id","hashx","tensor"],
  "impersonate":"chrome116","impersonate_available":true,
  "backends_compiled":["cpu","levelzero","vulkan","opencl","tpu"]}

@@ -76,8 +76,8 @@
 
 /* ----------------------------------------------------------------- config */
 
-#define VERSION "2.60"
-#define CODENAME "handHold"
+#define VERSION "2.75"
+#define CODENAME "CartmanGotBreastsInplantsToGetMoney2.0"
 #define API_PREFIX "/.within.website/x/cmd/anubis/api/"
 #define DEFAULT_COOKIE_PREFIX "techaro.lol-anubis"
 #define MAX_HEADER 32768

@@ -7,16 +7,22 @@
 // most likely to be wrong, and it can be checked exactly against node's crypto
 // on the CPU: apply the same masks to the same words, hash, compare.
 //
+// It also pins the other two WebGPU paths without a GPU: the runtime HashX WGSL
+// generator must reproduce the committed webgpu/hashx.wgsl byte for byte, and
+// the Argon2id host derivation the extension loads as a classic script must
+// agree with the ES module it was copied from.
+//
 //   node firefox-extension/test-webgpu.js
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const { template, message, digestHex } = require(join(here, "webgpu/gpu-solver.js"));
+const sol = require(join(here, "webgpu/gpu-solver.js"));
+const { template, message, digestHex } = sol;
 
 let checks = 0;
 let fails = 0;
@@ -90,6 +96,96 @@ const wgsl = readFileSync(join(here, "webgpu/sha256.wgsl"), "utf8");
 const size = /@workgroup_size\((\d+)\)/.exec(wgsl);
 check("wgsl @workgroup_size is 64", size && size[1] === "64", size?.[1]);
 check("wgsl runs four nonces per invocation (vec4 lanes)", /vec4<u32>/.test(wgsl));
+
+/* ---------------- HashX: runtime WGSL must match the committed shader ------- */
+
+{
+  const { deriveProgram } = await import(pathToFileURL(join(here, "wasm/hashx_jit.mjs")).href);
+  const { buildHashxWgsl } = await import(pathToFileURL(join(here, "webgpu/hashx-wgsl.mjs")).href);
+  const hexToBytes = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
+  const challenge = CH;              // the vector challenge the committed file uses
+  const { registerKey, program } = deriveProgram(hexToBytes(challenge));
+  const generated = buildHashxWgsl(registerKey, program);
+  const committed = readFileSync(join(here, "../webgpu/hashx.wgsl"), "utf8");
+  check("HashX runtime WGSL is byte-identical to webgpu/hashx.wgsl",
+    generated === committed,
+    generated === committed ? "" : `generated ${generated.length} B, committed ${committed.length} B`);
+  check("HashX WGSL has one invocation per nonce",
+    /@workgroup_size\(64\)/.test(generated) && /atomicAdd\(&results\.total/.test(generated));
+
+  // The JIT module and the interpreter must agree; the extension ships the
+  // same hashx_jit.mjs as wasm/, and the digest byte order the GPU reader
+  // (digestWordsLE) uses is the one the C engine writes.
+  const { buildModule } = await import(pathToFileURL(join(here, "wasm/hashx_jit.mjs")).href);
+  const jit = new WebAssembly.Instance(new WebAssembly.Module(buildModule(hexToBytes(challenge))), {}).exports;
+  const pow = new WebAssembly.Instance(
+    new WebAssembly.Module(readFileSync(join(here, "wasm/hashx_pow.wasm"))),
+    { anubis: { anubis_update_nonce: () => {} } }).exports;
+  const powDigest = (nonce) => {
+    const ch = hexToBytes(challenge);
+    new Uint8Array(pow.memory.buffer).set(ch, pow.data_ptr());
+    pow.set_data_length(ch.length);
+    const got = pow.anubis_work(0, nonce, 1) >>> 0;
+    if (got !== nonce) throw new Error(`interpreter returned nonce ${got}`);
+    return new Uint8Array(pow.memory.buffer, pow.result_hash_ptr(), 32).slice();
+  };
+  for (const nonce of [0, 1, 0xdeadbeef]) {
+    jit.hash(BigInt(nonce));
+    const digest = new Uint8Array(jit.memory.buffer, 0, 32).slice();
+    const reference = powDigest(nonce);
+    const dv = new DataView(digest.buffer, digest.byteOffset, 32);
+    const words = [];
+    for (let i = 0; i < 4; i++) {
+      words.push(dv.getUint32(8 * i, true), dv.getUint32(8 * i + 4, true));
+    }
+    check(`HashX JIT digest nonce ${nonce} matches the interpreter`,
+      Buffer.compare(Buffer.from(digest), Buffer.from(reference)) === 0);
+    check(`HashX GPU digest reader nonce ${nonce}`,
+      Buffer.compare(Buffer.from(sol.digestWordsLE(words)), Buffer.from(reference)) === 0);
+    check(`HashX leading-zero count nonce ${nonce}`,
+      sol.leadingZeroBits(reference) === Number(jit.hash(BigInt(nonce))));
+  }
+}
+
+/* ---------------- Argon2id: classic copy vs the original ES module --------- */
+
+{
+  const A = require(join(here, "webgpu/argon2id-blake2b.js"));
+  const O = await import(pathToFileURL(join(here, "../webgpu/argon2id-blake2b.js")).href);
+  const hexToBytes = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
+  const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const CH_LE = CH.slice(0, -2) + "fd";
+  let same = 0, n = 0;
+  for (const chalHex of [CH, CH_LE]) {
+    const challenge = hexToBytes(chalHex);
+    for (const nonce of [0, 1, 12345, 0xffffffff]) {
+      n++;
+      const a = A.initialBlocks(challenge, nonce);
+      const o = O.initialBlocks(challenge, nonce);
+      if (hex(a.b0) === hex(o.b0) && hex(a.b1) === hex(o.b1)
+          && hex(A.anubisSalt(challenge, nonce)) === hex(O.anubisSalt(challenge, nonce))) same++;
+    }
+  }
+  check(`Argon2id host derivation: ${same}/${n} cases match the ES module`, same === n);
+
+  // tagFromFinalBlock on the same bytes; the GPU path depends on this parity.
+  const block = new Uint8Array(1024);
+  for (let i = 0; i < block.length; i++) block[i] = (i * 37 + 11) & 255;
+  check("Argon2id final-block tag matches the ES module",
+    hex(A.tagFromFinalBlock(block, 32)) === hex(O.tagFromFinalBlock(block, 32)));
+}
+
+/* ---------------- the packaged copies are the repository's files ----------- */
+
+{
+  const same = (a, b) => Buffer.compare(readFileSync(a), readFileSync(b)) === 0;
+  check("packaged hashx_jit.mjs is ../wasm/hashx_jit.mjs",
+    same(join(here, "wasm/hashx_jit.mjs"), join(here, "../wasm/hashx_jit.mjs")));
+  check("packaged argon2id_pow.wasm is ../wasm/argon2id_pow.wasm",
+    same(join(here, "wasm/argon2id_pow.wasm"), join(here, "../wasm/argon2id_pow.wasm")));
+  check("packaged argon2id.wgsl is ../webgpu/argon2id.wgsl",
+    same(join(here, "webgpu/argon2id.wgsl"), join(here, "../webgpu/argon2id.wgsl")));
+}
 
 console.log(`\n${checks - fails}/${checks} checks passed`);
 process.exit(fails ? 1 : 0);

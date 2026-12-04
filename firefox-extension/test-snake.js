@@ -107,6 +107,8 @@ console.log("keys");
   check("wasd works too", map.w === "up" && map.a === "left" && map.s === "down" && map.d === "right");
   check("and with caps lock on", map.W === "up" && map.D === "right");
   check("space and r are left to the caller", map[" "] === undefined && map.r === undefined);
+  check("escape is not a direction", map.Escape === undefined);
+  check("escape closes the overlay", S.DISMISS_KEYS.Escape === true);
 }
 
 if (fails) {

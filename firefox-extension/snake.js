@@ -22,6 +22,9 @@
     w: "up", s: "down", a: "left", d: "right",
     W: "up", S: "down", A: "left", D: "right",
   };
+  // Escape dismisses the overlay while the solve keeps running; it is a
+  // content.js action, not a board move, so it is kept out of KEYS.
+  const DISMISS_KEYS = { Escape: true };
 
   /** A fresh board: snake of three facing right, food somewhere legal. */
   function create(rand) {
@@ -96,8 +99,8 @@
     return Math.max(70, 135 - score * 3);
   }
 
-  root.AnubisSnake = { create, turn, step, tickMs, KEYS, COLS, ROWS, DELTA, occupied };
+  root.AnubisSnake = { create, turn, step, tickMs, KEYS, DISMISS_KEYS, COLS, ROWS, DELTA, occupied };
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { create, turn, step, tickMs, KEYS, COLS, ROWS, DELTA, occupied };
+    module.exports = { create, turn, step, tickMs, KEYS, DISMISS_KEYS, COLS, ROWS, DELTA, occupied };
   }
 })(typeof globalThis !== "undefined" ? globalThis : this);

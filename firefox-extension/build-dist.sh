@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # build-dist.sh — a directory (and tarball) that another machine can install.
 #
-# The add-on on its own works in the browser: WebGPU first, then the 4-wide wasm
-# kernel. The native host is the optional fast path, and it is a separate
-# install because Firefox launches it as an external process. This bundles
+# The add-on on its own works in the browser: WebGPU when it passes its check,
+# then the wasm kernels (4-wide sha256, HashX JIT, argon2id). The native host is
+# the optional fast path, and it is a separate install because Firefox launches
+# it as an external process. This bundles
 # everything that install needs for the platform it is built on:
 #
 #   <dist>/anubis-solver-firefox-<ver>.xpi   the add-on
@@ -58,7 +59,8 @@ anubis-solver $VERSION ($OS/$ARCH)
      about:debugging -> This Firefox -> Load Temporary Add-on -> $NAME/anubis-solver-firefox-$VERSION.xpi
    (a permanent install needs a signature: build-xpi.sh --sign, or AMO)
    This already solves challenges: WebGPU when the browser has it, otherwise the
-   bundled wasm kernel. Nothing below is required for that.
+   bundled wasm kernels (sha256, hashx, argon2id). Nothing below is required for
+   that.
 
 2. the native host, for the fast path
      ./install.sh

@@ -22,24 +22,29 @@
 //   native   the Firefox native host: libanubis_solver.so, which picks the best
 //            backend it has (CUDA, Level Zero, Vulkan, OpenCL, SHA-NI/AVX-512)
 //            — the fast path on Windows/macOS/Linux when the host is installed
-//   gpu      WebGPU, after a known-answer self-check against WebCrypto
-//            (webgpu/gpu-solver.js + webgpu/sha256.wgsl) — the fast path when
-//            the host is missing but the browser has a real GPU
-//   wasm     this repository's 4-wide wasm kernel in a Worker, when neither of
-//            the above is there
+//   gpu      WebGPU per algorithm, after a known-answer self-check against the
+//            bundled wasm reference (sha256.wgsl, a shader generated from the
+//            challenge for hashx, argon2id.wgsl) — the fast path when the host
+//            is missing but the browser has a real GPU
+//   wasm     the bundled kernels in a Worker: 4-wide sha256, the per-challenge
+//            HashX JIT (with the interpreter as fallback), argon2id
 //   page     nothing of ours: the tab is unblocked and Anubis's solver resumes
-// A GPU that fails the self-check is not used: wrong answers are not fast.
+// A GPU that fails its self-check is not used, and neither is one that is slower
+// than the wasm engine: wrong answers are not fast, and neither are slow ones.
 (async () => {
   "use strict";
 
 
   // Only where our kernel is actually faster than the page's: the 4-wide
-  // SHA-256 does 5.1 MH/s against Anubis's ~1.9, while our hashx interpreter
-  // does 0.48 MH/s against the page's compiled ~3.2, so hashx stays with the
-  // page's solver rather than being taken over by something slower.
+  // SHA-256 does 5.1 MH/s against Anubis's ~1.9. HashX is compiled for the
+  // challenge (hashx JIT, ~2-6 MH/s against the page's ~3.2) and also has a
+  // WebGPU path; argon2id uses the wasm module, with WebGPU only when the
+  // measured GPU fill beats wasm on this machine. Every path is wired below.
   const WASM_FOR = {
     sha256: "sha256_pow_batch.wasm",
     "wasm-sha256": "sha256_pow_batch.wasm",
+    hashx: "hashx_pow.wasm",
+    argon2id: "argon2id_pow.wasm",
   };
 
   const state = {
@@ -199,6 +204,7 @@
   const SNAKE_AFTER_MS = 3000;
   let snake = null;
   let snakeArmed = false;
+  let snakeDismissed = false;
 
   function drawSnake() {
     if (!snake) return;
@@ -245,6 +251,15 @@
 
   function onSnakeKey(e) {
     if (!snake) return;
+    if (AnubisSnake.DISMISS_KEYS[e.key]) {
+      e.preventDefault();
+      // Close the game, not the page: the solve is still running in the
+      // background. It stays closed for this challenge instead of reappearing
+      // on the next paint.
+      snakeDismissed = true;
+      hideSnake();
+      return;
+    }
     const g = snake.game;
     if (e.key === " ") {
       e.preventDefault();
@@ -308,7 +323,7 @@
 
   function maybeSnake() {
     const solving = state.started && state.phase !== "done" && state.phase !== "error";
-    if (!solving) {
+    if (!solving || snakeDismissed) {
       hideSnake();
       return;
     }
@@ -352,7 +367,13 @@
     if (progress) progress.style.display = "";   // the page hides it on error
     if (inner) inner.style.width = `${pct}%`;
     if (progress && progress.setAttribute) {
-      progress.setAttribute("aria-valuenow", String(Math.round(pct)));
+      // Setting an attribute to the value it already has still queues a
+      // MutationObserver record in some engines, and watch() observes this one:
+      // unconditional writes here are an infinite paint loop.
+      const now = String(Math.round(pct));
+      if (progress.getAttribute("aria-valuenow") !== now) {
+        progress.setAttribute("aria-valuenow", now);
+      }
       progress.setAttribute("aria-valuemin", "0");
       progress.setAttribute("aria-valuemax", "100");
     }
@@ -481,62 +502,250 @@
     }
   });
 
-  // ---- wasm mode -------------------------------------------------------
+  // ---- fallback engines -------------------------------------------------
 
   function baseUrl(path) {
     return browser.runtime.getURL(path);
   }
 
-  /** The host is not there: WebGPU if it passes the self-check, else wasm. */
+  /** Anubis's algorithm names; "wasm-sha256" is the old spelling of sha256. */
+  function canonicalAlgorithm(chal) {
+    const a = String(chal?.algorithm ?? "").toLowerCase();
+    return a === "wasm-sha256" ? "sha256" : a;
+  }
+
+  // One request/response channel per worker. Worker replies echo the request id,
+  // so the digest requests made while the GPU searches cannot be mistaken for
+  // the solve's own progress and result frames.
+  let rpcId = 0;
+  function rpc(worker, message, onProgress, timeoutMs = 0) {
+    return new Promise((resolve, reject) => {
+      const id = ++rpcId;
+      let timer = 0;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        worker.removeEventListener("message", onMessage);
+        worker.removeEventListener("error", onError);
+      };
+      const onMessage = (event) => {
+        const data = event.data ?? {};
+        if (data.id !== id) return;
+        if (data.kind === "progress") {
+          if (onProgress) onProgress(data);
+          return;
+        }
+        cleanup();
+        resolve(data);
+      };
+      const onError = (event) => {
+        cleanup();
+        reject(new Error(event.message || "worker error"));
+      };
+      worker.addEventListener("message", onMessage);
+      worker.addEventListener("error", onError);
+      if (timeoutMs) {
+        timer = setTimeout(() => {
+          cleanup();
+          reject(new Error("the worker did not answer"));
+        }, timeoutMs);
+      }
+      worker.postMessage({ ...message, id });
+    });
+  }
+
+  /**
+   * Everything that can be prepared while the native host is being tried:
+   * the WebGPU self-check, the HashX JIT module, or the Argon2id reference
+   * hashes. Resolves once; startFallback() uses the result or falls back.
+   */
+  let prime = null;
+  function primeFallback(chal) {
+    if (!prime) {
+      prime = (async () => {
+        const algo = canonicalAlgorithm(chal);
+        if (algo === "sha256") {
+          const gpu = (typeof AnubisWebGPU !== "undefined" && AnubisWebGPU.probe)
+            ? await AnubisWebGPU.probe().catch((e) => ({ ok: false, why: String(e) }))
+            : { ok: false, why: "no WebGPU support compiled in" };
+          return { kind: "sha256", gpu };
+        }
+        if (algo === "hashx") return primeHashx(chal);
+        if (algo === "argon2id") return primeArgon2id(chal);
+        return { kind: "none" };
+      })();
+    }
+    return prime;
+  }
+
+  async function primeHashx(chal) {
+    let jit;
+    try {
+      jit = new Worker(baseUrl("wasm/hashx-jit-worker.js"));
+    } catch (e) {
+      return { kind: "hashx", error: String(e) };
+    }
+    try {
+      const prep = await rpc(jit, { kind: "prepare", challengeHex: chal.randomData }, null, 10000);
+      if (!prep.ok) {
+        jit.terminate();
+        return { kind: "hashx", error: prep.error ?? "the HashX JIT would not compile" };
+      }
+      const gpu = (typeof AnubisWebGPU !== "undefined" && AnubisWebGPU.probeHashx)
+        ? await AnubisWebGPU.probeHashx(prep.wgsl, prep.checks)
+          .catch((e) => ({ ok: false, why: String(e) }))
+        : { ok: false, why: "no WebGPU support compiled in" };
+      return { kind: "hashx", jit, prep, gpu };
+    } catch (e) {
+      try { jit.terminate(); } catch { /* already gone */ }
+      return { kind: "hashx", error: String(e) };
+    }
+  }
+
+  async function primeArgon2id(chal) {
+    const wasmUrl = baseUrl("wasm/argon2id_pow.wasm");
+    let worker;
+    try {
+      worker = new Worker(baseUrl("wasm/pow-worker.js"));
+    } catch (e) {
+      return { kind: "argon2id", error: String(e) };
+    }
+    try {
+      // Difficulty 0 is one hash: the honest per-hash cost of the wasm fill.
+      const cal = await rpc(worker, {
+        kind: "calibrate", wasmUrl, algorithm: "argon2id",
+        challengeHex: chal.randomData, difficulty: 0,
+      }, null, 120000);
+      if (!cal.ok || !(cal.ms > 0)) throw new Error(cal.error ?? "the argon2id module would not load");
+      // The calibration hash is one reference tag already; add a second nonce so
+      // the GPU check is not a single known answer. One more hash, not three.
+      const checks = [{ challengeHex: chal.randomData, nonce: cal.nonce ?? 0, digest: cal.digest }];
+      const d = await rpc(worker, {
+        kind: "digest", wasmUrl, algorithm: "argon2id",
+        challengeHex: chal.randomData, nonce: 1,
+      }, null, 120000);
+      if (!d.ok) throw new Error(d.error ?? "the argon2id reference failed");
+      checks.push({ challengeHex: chal.randomData, nonce: 1, digest: d.response });
+      const gpu = (typeof AnubisWebGPU !== "undefined" && AnubisWebGPU.probeArgon2)
+        ? await AnubisWebGPU.probeArgon2(checks).catch((e) => ({ ok: false, why: String(e) }))
+        : { ok: false, why: "no WebGPU support compiled in" };
+      return {
+        kind: "argon2id", worker, wasmUrl, checks, gpu,
+        calibration: { rate: 1000 / Math.max(cal.ms, 1e-6), ms: cal.ms },
+      };
+    } catch (e) {
+      try { worker.terminate(); } catch { /* already gone */ }
+      return { kind: "argon2id", error: String(e) };
+    }
+  }
+
+  /** The host is not there: use the fastest engine that passed its checks. */
   async function startFallback() {
     if (state.mode === "gpu" || state.mode === "wasm" || state.mode === "page") return;
     const chal = state.challenge;
     if (!chal) return;
+    const algo = canonicalAlgorithm(chal);
+    // The native host is not answering; say so while the in-page engine is
+    // prepared (Argon2id's reference hashes take a second or two).
+    state.mode = "wasm";
+    state.kernel = "preparing";
+    state.phase = "running";
+    if (!state.started) state.started = performance.now();
+    paint(true);
+    const p = await primeFallback(chal);
 
-    // The probe ran in parallel with the native attempt, so this is usually
-    // already settled. A GPU holds the whole card; the wasm worker uses one core.
-    if (chal.algorithm === "sha256" || chal.algorithm === "wasm-sha256") {
-      const gpu = await gpuProbe;
-      if (gpu && gpu.ok) {
-        startGPU(gpu);
+    if (algo === "sha256") {
+      if (p.gpu && p.gpu.ok) {
+        startGPU(p.gpu);
         return;
       }
-      state.gpuWhy = gpu ? gpu.why : "no WebGPU";
+      state.gpuWhy = p.gpu ? p.gpu.why : "no WebGPU";
+      if (WASM_FOR[chal.algorithm] || WASM_FOR[algo]) startWasm(chal);
+      else giveUp(state.gpuWhy);
+      return;
     }
-    if (WASM_FOR[chal.algorithm]) startWasm(chal);
-    else giveUp(state.gpuWhy ?? "no kernel of ours for this algorithm");
+    if (algo === "hashx") {
+      if (!p.jit) {
+        startWasm(chal, { kernel: "HashX interpreter", calDifficulty: 14 });
+        return;
+      }
+      // A GPU that passes its check can still be slower than the compiled
+      // module (SwiftShader is the example). Keep the faster one.
+      if (p.gpu && p.gpu.ok && p.gpu.rate > (p.prep.rate ?? 0) * 1.1) {
+        startGpuHashx(chal, p);
+        return;
+      }
+      state.gpuWhy = p.gpu ? p.gpu.why : "no WebGPU";
+      if (typeof AnubisWebGPU !== "undefined") AnubisWebGPU.releaseHashx?.();
+      startJitHashx(chal, p);
+      return;
+    }
+    if (algo === "argon2id") {
+      if (!p.worker) {
+        giveUp(p.error ?? "the argon2id kernel would not load");
+        return;
+      }
+      // Argon2id's WebGPU fill is slower than wasm on some backends (the
+      // repository's own measurement says so). Only take the GPU when its
+      // measured per-hash cost is really lower.
+      if (p.gpu && p.gpu.ok && p.gpu.rate > p.calibration.rate * 1.05) {
+        startGpuArgon2id(chal, p);
+        return;
+      }
+      if (typeof AnubisWebGPU !== "undefined") AnubisWebGPU.releaseArgon2?.();
+      startWasm(chal, {
+        worker: p.worker, calibration: p.calibration,
+        kernel: "argon2id wasm", calDifficulty: 0,
+      });
+      return;
+    }
+    giveUp("no kernel of ours for this algorithm");
   }
 
-  function startWasm(chal) {
-    const wasmName = WASM_FOR[chal.algorithm];
+  // ---- wasm mode -------------------------------------------------------
+
+  function startWasm(chal, opts = {}) {
+    const wasmName = WASM_FOR[chal.algorithm] ?? WASM_FOR[canonicalAlgorithm(chal)];
     if (!wasmName) {
       giveUp("no kernel of ours for this algorithm");
       return;
     }
     state.mode = "wasm";
-    state.kernel = wasmName.includes("batch") ? "wasm 4-wide" : "wasm";
+    state.kernel = opts.kernel ?? (wasmName.includes("batch") ? "wasm 4-wide" : "wasm");
     state.phase = "running";
-    state.started = performance.now();
+    if (!state.started) state.started = performance.now();
     paint(true);
 
     const wasmUrl = baseUrl(`wasm/${wasmName}`);
-    const worker = new Worker(baseUrl("wasm/pow-worker.js"));
+    const worker = opts.worker ?? new Worker(baseUrl("wasm/pow-worker.js"));
     state.worker = worker;
     let calibrated = false;
 
+    const startSolve = (cal) => {
+      calibrated = true;
+      state.rate = cal.rate;
+      state.estimateMs = (2 ** chal.difficulty) / Math.max(cal.rate, 1) * 1000;
+      clearInterval(state.ticker);
+      state.ticker = setInterval(() => {
+        const elapsed = performance.now() - state.started;
+        state.pct = Math.min(99, (elapsed / Math.max(state.estimateMs, 1)) * 100);
+        paint(false);
+      }, 120);
+      worker.postMessage({
+        kind: "solve", wasmUrl, algorithm: chal.algorithm,
+        challengeHex: chal.randomData, difficulty: chal.difficulty, id: ++rpcId,
+      });
+    };
+
     worker.onmessage = (event) => {
       const msg = event.data ?? {};
+      // Late replies to a digest RPC are not a solve result.
+      if (msg.kind === "digest") return;
       if (msg.kind === "calibrated") {
-        calibrated = true;
-        state.rate = msg.rate;
-        state.estimateMs = (2 ** chal.difficulty) / Math.max(msg.rate, 1) * 1000;
-        state.ticker = setInterval(() => {
-          const elapsed = performance.now() - state.started;
-          state.pct = Math.min(99, (elapsed / Math.max(state.estimateMs, 1)) * 100);
-          paint(false);
-        }, 120);
-        worker.postMessage({ kind: "solve", wasmUrl, algorithm: chal.algorithm,
-                             challengeHex: chal.randomData, difficulty: chal.difficulty });
+        if (!msg.ok) {
+          giveUp(msg.error ?? "the wasm module would not load");
+          return;
+        }
+        startSolve(msg);
         return;
       }
       clearInterval(state.ticker);
@@ -548,7 +757,7 @@
         state.phase = "done";
         state.elapsedMs = msg.elapsedMs;
         paint(true);
-        noteSolve(chal, "wasm 4-wide", msg.elapsedMs, 0);
+        noteSolve(chal, state.kernel || wasmName, msg.elapsedMs, 0);
         passThrough(chal, msg);
       } else {
         state.phase = "error";
@@ -556,10 +765,20 @@
         paint(true);
       }
     };
+    worker.onerror = () => {
+      if (!calibrated) giveUp("the wasm worker would not start");
+    };
 
-    const cal = Math.max(8, Math.min(chal.difficulty - 4, 18));
-    worker.postMessage({ kind: "calibrate", wasmUrl, algorithm: chal.algorithm,
-                         challengeHex: chal.randomData, difficulty: cal });
+    if (opts.calibration) {
+      startSolve(opts.calibration);
+    } else {
+      const cal = opts.calDifficulty
+        ?? Math.max(8, Math.min(chal.difficulty - 4, 18));
+      worker.postMessage({
+        kind: "calibrate", wasmUrl, algorithm: chal.algorithm,
+        challengeHex: chal.randomData, difficulty: cal, id: ++rpcId,
+      });
+    }
   }
 
   // ---- gpu mode --------------------------------------------------------
@@ -593,6 +812,123 @@
       state.gpuWhy = String(err);
       if (WASM_FOR[chal.algorithm]) startWasm(chal);
       else giveUp(state.gpuWhy);
+    });
+  }
+
+  function hashxDigest(jit, chal, nonce) {
+    return rpc(jit, { kind: "digest", challengeHex: chal.randomData, nonce }, null, 30000)
+      .then((d) => (d.ok ? d.response : ""))
+      .catch(() => "");
+  }
+
+  function startGpuHashx(chal, p) {
+    state.mode = "gpu";
+    state.kernel = p.gpu.adapter || "webgpu";
+    state.phase = "running";
+    state.started = performance.now();
+    state.rate = p.gpu.rate ?? 0;
+    paint(true);
+
+    AnubisWebGPU.solveHashx(
+      chal.difficulty,
+      (nonce) => hashxDigest(p.jit, chal, nonce),
+      (prog) => {
+        state.pct = prog.pct;
+        state.rate = prog.rate;
+        paint(false);
+      },
+    ).then((res) => {
+      if (res && res.ok) {
+        state.phase = "done";
+        state.elapsedMs = res.elapsedMs;
+        state.rate = res.rate ?? state.rate;
+        paint(true);
+        noteSolve(chal, `webgpu ${p.gpu.adapter || "hashx"}`.trim(), res.elapsedMs, res.rate ?? 0);
+        passThrough(chal, res);
+        return;
+      }
+      state.gpuWhy = res?.error ?? "the GPU HashX scan failed";
+      startJitHashx(chal, p);
+    }).catch((err) => {
+      state.gpuWhy = String(err);
+      startJitHashx(chal, p);
+    });
+  }
+
+  function startJitHashx(chal, p) {
+    state.mode = "wasm";
+    state.kernel = "HashX JIT";
+    state.phase = "running";
+    if (!state.started) state.started = performance.now();
+    paint(true);
+
+    rpc(p.jit, { kind: "solve", challengeHex: chal.randomData, difficulty: chal.difficulty },
+      (prog) => {
+        state.rate = prog.rate;
+        state.elapsedMs = prog.ms;
+        state.pct = Math.min(99, (prog.hashes / Math.max(2 ** chal.difficulty, 1)) * 100);
+        paint(false);
+      },
+    ).then((res) => {
+      if (res && res.ok) {
+        state.phase = "done";
+        state.elapsedMs = res.elapsedMs;
+        state.rate = res.rate ?? state.rate;
+        paint(true);
+        noteSolve(chal, "hashx jit wasm", res.elapsedMs, res.rate ?? 0);
+        passThrough(chal, res);
+        return;
+      }
+      state.gpuWhy = res?.error ?? "the HashX JIT scan failed";
+      try { p.jit.terminate(); } catch { /* already gone */ }
+      startWasm(chal, { kernel: "HashX interpreter", calDifficulty: 14 });
+    }).catch(() => {
+      try { p.jit.terminate(); } catch { /* already gone */ }
+      startWasm(chal, { kernel: "HashX interpreter", calDifficulty: 14 });
+    });
+  }
+
+  function startGpuArgon2id(chal, p) {
+    state.mode = "gpu";
+    state.kernel = p.gpu.adapter || "webgpu";
+    state.phase = "running";
+    state.started = performance.now();
+    state.rate = p.gpu.rate ?? 0;
+    paint(true);
+
+    const verify = (nonce) => rpc(p.worker, {
+      kind: "digest", wasmUrl: p.wasmUrl, algorithm: "argon2id",
+      challengeHex: chal.randomData, nonce,
+    }, null, 120000).then((d) => (d.ok ? d.response : "")).catch(() => "");
+
+    AnubisWebGPU.solveArgon2(
+      chal.randomData, chal.difficulty, verify,
+      (prog) => {
+        state.pct = prog.pct;
+        state.rate = prog.rate;
+        paint(false);
+      },
+    ).then((res) => {
+      if (res && res.ok) {
+        state.phase = "done";
+        state.elapsedMs = res.elapsedMs;
+        state.rate = res.rate ?? state.rate;
+        paint(true);
+        noteSolve(chal, `webgpu ${p.gpu.adapter || "argon2id"}`.trim(), res.elapsedMs, res.rate ?? 0);
+        passThrough(chal, res);
+        return;
+      }
+      state.gpuWhy = res?.error ?? "the GPU Argon2id scan failed";
+      startWasm(chal, {
+        worker: p.worker, calibration: p.calibration,
+        kernel: "argon2id wasm", calDifficulty: 0,
+      });
+    }).catch((err) => {
+      state.gpuWhy = String(err);
+      startWasm(chal, {
+        worker: p.worker, calibration: p.calibration,
+        kernel: "argon2id wasm", calDifficulty: 0,
+      });
     });
   }
 
@@ -683,11 +1019,11 @@
   watch();
   paint(true);
 
-  // Probe the GPU while the native host is being tried, so a missing host does
-  // not cost a round trip before the GPU scan can start.
-  const gpuProbe = (typeof AnubisWebGPU !== "undefined" && AnubisWebGPU.probe)
-    ? AnubisWebGPU.probe().catch((e) => ({ ok: false, why: String(e) }))
-    : Promise.resolve({ ok: false, why: "no WebGPU support compiled in" });
+  // Warm up the fallback while the native host is being tried: the WebGPU
+  // self-check for sha256, or the HashX JIT compile plus its GPU check. Argon2id
+  // is not primed here: two reference hashes cost seconds, and a native host
+  // that answers makes that work pure waste. startFallback() primes it on demand.
+  if (canonicalAlgorithm(chal) !== "argon2id") primeFallback(chal).catch(() => {});
 
   browser.runtime
     .sendMessage({ type: "anubis-native-detected", challenge: chal })

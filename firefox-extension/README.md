@@ -1,17 +1,22 @@
 # Anubis solver — Firefox extension
 
-Solves Anubis proof-of-work challenges faster than the page can, in one of three
-engines, and paints the result into Anubis's own progress bar:
+Solves Anubis proof-of-work challenges faster than the page can, in the fastest
+engine this machine actually has, and paints the result into Anubis's own
+progress bar. Three tiers, with an engine per algorithm inside them:
 
 1. **native host** — `libanubis_solver.so` picks the best backend the machine
    has (CUDA, Level Zero, Vulkan, OpenCL, then SHA-NI/AVX-512 on the CPU). The
    fast path wherever `install.sh` has been run, Windows and macOS included.
-2. **WebGPU** — the extension ships `webgpu/sha256.wgsl` and only uses it after
-   a known-answer self-check against WebCrypto. This is the fast path when the
-   host is missing but the browser has a real GPU (Firefox with
-   `dom.webgpu.enabled`).
-3. **wasm 4-wide** — the repository's `wasm/sha256_pow_batch.wasm` in a Worker,
-   when neither of the above is available.
+2. **WebGPU** — `webgpu/sha256.wgsl` for sha256, a per-challenge shader emitted
+   by `webgpu/hashx-wgsl.mjs` for hashx, and `webgpu/argon2id.wgsl` for
+   argon2id. Nothing is dispatched before a known-answer check against the
+   wasm reference passes: the HashX shader is known to give wrong digests on
+   Intel gen-12lp Vulkan, and that is caught here instead of sent to the
+   server. Argon2id's GPU fill is slow on some backends, so it is used only when
+   its measured per-hash cost beats the wasm module.
+3. **wasm** — `wasm/sha256_pow_batch.wasm` (4 nonces wide), the HashX JIT
+   (`wasm/hashx_jit.mjs` compiled per challenge in `wasm/hashx-jit-worker.js`,
+   with the `hashx_pow.wasm` interpreter as its fallback), and `argon2id_pow.wasm`.
 
 While it works, the page carries the repository's anti-anti-AI mascot in place
 of Anubis's art and the headline **Hijacked Anubis** (one page in a thousand
@@ -40,10 +45,10 @@ If a solve takes longer than three seconds -- a high difficulty on a CPU-only
 machine, a host that is restarting, a GPU that decided to have a nap -- the page
 stops pretending the bar is going to move and turns into a playable snake game
 instead (`snake.js` for the board, `content.js` for the canvas). Arrows or WASD
-steer, space pauses, `r` restarts, it speeds up as it grows, and it disappears the
-moment the answer lands and the page navigates. The solve keeps running the whole
-time: the game is not the work, it is what you get instead of a frozen progress
-bar. `node test-snake.js` checks the board (27 checks: growth, walls, a snake
+steer, space pauses, `r` restarts, `Esc` closes it (the solve keeps going), it
+speeds up as it grows, and it disappears the moment the answer lands and the page
+navigates. The solve keeps running the whole time: the game is not the work, it
+is what you get instead of a frozen progress bar. `node test-snake.js` checks the board (29 checks: growth, walls, a snake
 eating itself, ignored 180s, the speed floor, the key map).
 
 The progress bar no longer invents a denominator. A solve stops at its first
@@ -97,8 +102,11 @@ Measured on the same challenge (`difficulty 18–22`, this machine):
 
 The engines are tried in that order for that reason: whatever CUDA/Level Zero/
 Vulkan gives the native host is the best this machine can do; WebGPU is next;
-the wasm worker is the last resort. The extension does not measure any of them
-itself, it only reports what the engine it picked says.
+the wasm worker is the last resort. The exception is argon2id, where the
+extension measures one hash on both the GPU and the wasm module and takes the
+faster one — on the hardware measured in `webgpu/README.md` that is wasm.
+Rates for the HashX JIT and the Argon2id kernels are in `wasm/README.md` and
+`webgpu/README.md`; this table is the sha256 story.
 
 A live `difficulty 12` challenge — 4,000 hashes on average — is solved in
 **0.5–0.9 ms** end to end, and the answer is accepted by a real Anubis v1.28.3
@@ -113,7 +121,10 @@ page load
         └─ anubis_native.py    (Firefox starts it; 4-byte length + JSON on stdio)
              └─ libanubis_solver.so   the C engine, every backend it finds
    └─ if the host is absent: webgpu/gpu-solver.js  (self-check, then scan)
-   └─ if the GPU fails:      wasm/pow-worker.js    (4-wide wasm)
+        sha256   → webgpu/sha256.wgsl, else wasm 4-wide
+        hashx    → webgpu/hashx-wgsl.mjs shader, else wasm/hashx-jit-worker.js
+        argon2id → wasm/argon2id_pow.wasm, or webgpu/argon2id.wgsl if faster
+   └─ if a GPU check fails:  the wasm path above, never a wrong digest
    └─ pass-challenge?id=…&response=…&nonce=…
 ```
 
@@ -143,9 +154,10 @@ runs, it only sees whether the host answers.
 Two levels, and the first one needs nothing but the add-on:
 
 **1. Browser only.** Install the `.xpi` (temporary via `about:debugging`, or
-signed for a permanent install). The extension solves challenges with WebGPU
-where the browser has it, otherwise with its bundled 4-wide wasm kernel. No
-Python, no native host, no build.
+signed for a permanent install). The extension solves sha256, hashx and
+argon2id with WebGPU where the browser has it and the shader passes its check,
+otherwise with its bundled wasm kernels (4-wide sha256, the per-challenge HashX
+JIT, argon2id). No Python, no native host, no build.
 
 **2. Add the native host** for the fast path (CUDA/Level Zero/Vulkan/SHA-NI).
 Firefox launches a native host as a separate process, so it is a second install
@@ -210,7 +222,7 @@ node test-block.js --url http://127.0.0.1:8080/  # ...and against a live challen
 node test-stats.js                               # the panel's arithmetic (21 checks)
 node test-look.js                                # the mascot/headline odds (13 checks)
 node test-copy.js                                # the page prose/credits swap (21 checks)
-node test-snake.js                               # the 3-second fallback game (27 checks)
+node test-snake.js                               # the 3-second fallback game (29 checks)
 node test-webgpu.js                              # shader nonce placement vs node crypto (25 checks)
 python3 test-native.py --start-gate              # betterAnusbis, sha256, difficulty 20
 python3 test-native.py --start-anubis            # the real Anubis, built from $ANUBIS_SRC
@@ -335,21 +347,29 @@ Modes, chosen by what answers:
 | mode | when | says |
 |---|---|---|
 | `native` | the native host is installed | `Solving natively · <kernel>` |
-| `wasm` | no host (Windows/macOS without install.sh), algorithm is `sha256` | `Solving with better wasm` |
-| `page` | no host and no faster kernel of ours for that algorithm | nothing, Anubis's solver keeps the bar |
+| `gpu` | the WebGPU known-answer check passed and the GPU is faster | `Solving on the GPU · <adapter>` |
+| `wasm` | no usable GPU, or a GPU check failed | `Solving with better wasm · <kernel>` |
+| `page` | no kernel of ours for that algorithm (e.g. `fast`/`slow`) | nothing, Anubis's solver keeps the bar |
 
 The wasm mode packages `wasm/sha256_pow_batch.wasm` (4 nonces wide, 5.1 MH/s here
-against Anubis's ~1.9) plus `wasm/pow-worker.js`, which speaks the same ABI as
-Anubis's own modules (`data_ptr`/`set_data_length`/`result_hash_ptr`/
-`anubis_work`) and posts the nonce and digest back. Proofs from it were checked
+on 32-byte challenges, ~3.2 MH/s on the 64-byte challenges Anubis actually
+issues, against Anubis's ~1.9) plus `wasm/pow-worker.js`, which speaks the same
+ABI as Anubis's own modules (`data_ptr`/`set_data_length`/`result_hash_ptr`/
+`anubis_work`) and posts the nonce and digest back. The prepared-state shape is
+Xe Iaso's from [TecharoHQ/anubis#2145](https://github.com/TecharoHQ/anubis/pull/2145). Proofs from it were checked
 against the C library: nonce 5133809 at difficulty 20 verifies with digest
 `00000dcaf513…`.
 
-`hashx` deliberately stays in `page` mode: our wasm interpreter does 0.48 MH/s
-where Anubis's per-challenge compiled module does ~3.2, so taking it over would
-be slower. A `WebGPU` mode is **not** implemented — the repository has WGSL for
-`meatrider`, not for the `sha256`/`hashx` challenges a website issues, and a label
-that promises WebGPU while running wasm is worse than no label.
+`hashx` is compiled for the challenge by `wasm/hashx_jit.mjs` in a Worker
+(`wasm/hashx-jit-worker.js`, a classic worker that dynamic-imports the ES
+modules), the runtime version of `wasm/hashx_jit.wasm`;
+`wasm/hashx_pow.wasm` is the fallback if the module Worker cannot start. The
+`webgpu` HashX path generates the same straight-line program as WGSL and uses it
+only if it reproduces the JIT's digests. `argon2id` runs `argon2id_pow.wasm`
+directly, and the WebGPU fill is preferred only when it is measurably faster
+than that module on this machine. The GPU variant of the label is not decoration:
+a `gpu` mode means the shader passed its check, and every hit is re-derived
+before it is sent.
 
 ## Auto-detection
 

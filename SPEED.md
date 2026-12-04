@@ -625,10 +625,25 @@ nonces per window:
 | 1x T4, CUDA interpreter | 60.2 MH/s |
 | **1x T4, program-specialized PTX JIT** | **1,512.1 MH/s** |
 
-33,554,432 hashes per measurement; the module compiles in 18-20 s and the
-window is the knob: 32,768 lanes gives 74.1 MH/s, 262,144 gives 198.3, 1,048,576
-gives 252.3 and 8,388,608 gives 284.6 MH/s. That is 29x one CPU thread and 2.5x
-the two-T4 PTX *interpreter*, on a single device and a single chip.
+33,554,432 hashes per measurement; the module compiles in 18-20 s, and the
+window is the knob. A 2026-12-04 sweep on libtpu 0.0.50 (one fresh process per
+row, so each row pays its own compile) measured:
+
+| window | HashX | compile |
+|---|---:|---:|
+| 8,192 | 30.3 MH/s | 15.2 s |
+| 32,768 | 60.3 MH/s | 14.8 s |
+| 131,072 | 149.4 MH/s | 15.9 s |
+| 524,288 | 209.5 MH/s | 16.7 s |
+| 1,048,576 | 224.8 MH/s | 17.1 s |
+| 4,194,304 | 248.8 MH/s | 18.5 s |
+
+The same sweep measured the TPU `sha256` tier at 431.9 MH/s (524,288 window,
+1.6 s compile), which is why the library gates TPU at 2^28 `ANUBIS_TPU_MIN_WORK`:
+1.3-1.6 s of compile is ~0.6 GHash at 432 MH/s, i.e. ~2^29. HashX's 15-18.5 s
+compile needs ~2^32 nonces (~4 GHash at 249 MH/s) before the device covers the
+compile, so it is not wired into the `.so`; the TPU tier there is `sha256`.
+Raw data: [`results/tpu-bench-2026-12-04.json`](results/tpu-bench-2026-12-04.json).
 
 That comparison is against the interpreter. The program-specialized PTX kernel
 ([`src/nvidia/ptx/gen_hashx_ptx_jit.py`](src/nvidia/ptx/gen_hashx_ptx_jit.py)),

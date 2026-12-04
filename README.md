@@ -1267,6 +1267,19 @@ on one Colab TPU device at an 8.4M-lane window, 29x one CPU thread and 2.5x the
 two-T4 PTX interpreter - see
 [SPEED.md](SPEED.md#hashx-on-a-tpu-colab-pjrt).
 
+**The compile can be paid once (compiler-free load).** `hashx_pjrt
+--serialize out.bin` is the single XLA compile; a fresh process then runs
+`hashx_pjrt --load out.bin` and executes with no compile at all (~0.4 ms to
+load), verified against both libtpu 0.0.50 and 0.0.54. The artifact is a
+Riegeli/records container, not a bare protobuf: `src/google/tpu/isa/pf_riegeli.py`
+prints its chunk table, verifies the HighwayHash headers and extracts the
+records (`xla.TpuExecutableProto` and friends). What this does *not* give you is
+a hand-authored pxc program injected into the executable: the blob stores a
+compact code image, not `IsaProgramProto.pufferfish_tensorcore_program`, and
+`tpu::DecodeProgram<TensorCoreProgram>` rejects that image at every offset, so
+the pxc encoding still happens at load. The compiler is out of the hot path,
+not out of the pipeline.
+
 `argon2id` was ported to the same device for the number, and it loses:
 `src/google/tpu/argon2_pjrt.c` runs the 19 MiB fill as a `stablehlo.while` with
 lanes as independent nonces and gets **9.38 H/s** at 32 lanes, 3.8x slower than

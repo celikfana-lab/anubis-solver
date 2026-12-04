@@ -58,15 +58,18 @@ if [ -z "$LIBTPU_PATH" ]; then
     exit 1
 fi
 export LIBTPU="$LIBTPU_PATH"
+if [ -n "${LIBTPU_VERSION:-}" ]; then export LIBTPU_VERSION; fi
 echo "libtpu: $LIBTPU_PATH"
 $PY - <<PY
-import hashlib, importlib.metadata as md
+import hashlib, importlib.metadata as md, os
 try:
-    v = md.version("libtpu")
+    meta = md.version("libtpu")
 except Exception:
-    v = "unknown"
+    meta = "unknown"
+v = os.environ.get("LIBTPU_VERSION") or meta
 h = hashlib.sha256(open("$LIBTPU_PATH", "rb").read()).hexdigest()[:16]
-print("libtpu version: %s  sha256[:16]: %s" % (v, h))
+print("libtpu version: %s (metadata %s)  sha256[:16]: %s" % (v, meta, h))
+print("address table: %s" % v)
 if v not in ("0.0.54", "unknown"):
     print("NOTE: addresses and bit layouts were recovered from 0.0.54;")
     print("      this wheel may differ. If an encoder call crashes, that is why.")

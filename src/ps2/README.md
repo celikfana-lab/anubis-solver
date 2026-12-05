@@ -29,6 +29,7 @@ make                 # -> anubis-solver.elf
 make hosttest        # the scalar SHA-256 KATs on your PC
 make hosttest-mmi    # the MMI wrapper + the generated assembly in a model
 make scalar          # fallback ELF with the MMI path compiled out
+make demo            # auto-solves a fixed vector and prints PASS/FAIL
 make clean
 ```
 
@@ -62,6 +63,26 @@ modules it needs (`SIO2MAN`, `PADMAN`) are loaded from `rom0:` at startup.
   ```
 
   It is a normal EE ELF, so no disc image is involved.
+
+## Demo image
+
+Typing 64 hex digits with a pad is a bad way to smoke-test the console, so
+`make demo` builds `anubis-solver-test.elf`. It boots straight into a solve of
+
+```
+0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+with difficulty 12 and little-endian nonces (the last byte is `ef`). The
+answer is nonce `1206` and response
+
+```
+00062e31d834e96a68e8095f4ffb2dc2aa07aa92ebeef233110f9b176f3a2eee
+```
+
+and the result screen prints `DEMO VECTOR: PASS` when both match, plus which
+engine solved it. No pad input is needed, and it still runs the scalar and MMI
+self-tests first.
 
 ## Controls
 

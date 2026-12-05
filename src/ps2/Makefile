@@ -23,7 +23,13 @@ EE_OPTFLAGS ?= -O3
 EE_CFLAGS += -fno-strict-aliasing
 
 MMI ?= 1
+DEMO ?= 0
+ifeq ($(DEMO),1)
+EE_CFLAGS += -DPS2_DEMO_VECTOR
+EE_BIN ?= anubis-solver-test.elf
+else
 EE_BIN ?= anubis-solver.elf
+endif
 ifeq ($(MMI),0)
 EE_CFLAGS += -DPS2_NO_MMI
 MMI_OBJS =
@@ -66,11 +72,17 @@ scalar:
 	$(MAKE) clean
 	$(MAKE) MMI=0 EE_BIN=anubis-solver-scalar.elf
 
+# Boots straight into a known vector, solves it and prints PASS/FAIL.
+demo:
+	$(MAKE) clean
+	$(MAKE) DEMO=1
+
 clean:
-	rm -f anubis-solver.elf anubis-solver-scalar.elf $(EE_OBJS)
+	rm -f anubis-solver.elf anubis-solver-scalar.elf anubis-solver-test.elf \
+	      $(EE_OBJS)
 	rm -rf build
 
-.PHONY: all run scalar hosttest hosttest-mmi clean
+.PHONY: all run scalar demo hosttest hosttest-mmi clean
 
 ifneq ($(wildcard $(PS2SDK)/samples/Makefile.pref),)
 include $(PS2SDK)/samples/Makefile.pref

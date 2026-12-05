@@ -143,6 +143,17 @@ static const char HEXDIG[] = "0123456789abcdef";
 static const uint16_t CH_DEL = PAD_L1 | PAD_R1;
 static const uint16_t CH_OK  = PAD_L2 | PAD_R2;
 
+#ifdef PS2_DEMO_VECTOR
+/* A 32-byte challenge made of a repeating pattern, so the demo image tests
+ * the whole solve path without anyone typing 64 hex digits with a pad. The
+ * last byte is 0xef, so the nonce is little-endian. */
+static const char DEMO_HEX[] =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+static const char DEMO_RESPONSE[] =
+    "00062e31d834e96a68e8095f4ffb2dc2aa07aa92ebeef233110f9b176f3a2eee";
+#define DEMO_NONCE 1206u
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Time                                                                */
 /* ------------------------------------------------------------------ */
@@ -593,6 +604,15 @@ static void draw_done(uint32_t now) {
 
     put_line(18, "a proof of work, on a 294 MHz console.");
 
+#ifdef PS2_DEMO_VECTOR
+    if (found_nonce == DEMO_NONCE && strcmp(resp, DEMO_RESPONSE) == 0) {
+        put_line(20, "DEMO VECTOR: PASS");
+    } else {
+        put_line(20, "DEMO VECTOR: FAIL");
+    }
+    put_line(21, mmi_ok ? "engine MMI four-lane" : "engine scalar C");
+#endif
+
     draw_pad_status();
     draw_notice(now);
 }
@@ -1025,6 +1045,23 @@ int main(void) {
         set_notice(mmi_why[0] ? mmi_why : "MMI self-test failed; scalar fallback",
                    now_ms());
     }
+
+#ifdef PS2_DEMO_VECTOR
+    {
+        int i;
+
+        for (i = 0; i < HEX_MAX; i++) {
+            hex[i] = DEMO_HEX[i];
+        }
+        hex[HEX_MAX] = '\0';
+        hex_len      = HEX_MAX;
+        cursor       = HEX_MAX;
+        difficulty   = 12;
+        if (prepare_challenge() == 0) {
+            begin_solve(now_ms());
+        }
+    }
+#endif
 
     for (;;) {
         if (state == ST_SOLVE) {

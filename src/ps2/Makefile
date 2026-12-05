@@ -36,8 +36,8 @@ MMI_OBJS =
 else
 MMI_OBJS = sha256_ps2_mmi.o sha256_mmi.o
 endif
-EE_OBJS = main.o console.o pad.o fmt.o sha256_ps2.o $(MMI_OBJS)
-EE_LIBS = -lpad -ldebug -lgraph -lkernel -lc
+EE_OBJS = main.o ui.o pad.o fmt.o sha256_ps2.o $(MMI_OBJS)
+EE_LIBS = -lpad -ldebug -ldraw -lpacket -ldma -lgraph -lkernel -lc
 
 ifeq ($(wildcard $(PS2SDK)/samples/Makefile.pref),)
 all:

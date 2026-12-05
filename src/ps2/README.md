@@ -1,9 +1,10 @@
 # Anubis on a PlayStation 2
 
 A `sha256` solver for the PS2's Emotion Engine: a 294.912 MHz MIPS R5900 with
-32 MB of RAM and no SHA extension. You type the challenge with the pad, it
-scans nonces, and it prints the nonce and the `response` you paste back into
-the Anubis page.
+32 MB of RAM and no SHA extension. The UI is a 640x448 version of the PS1
+port's screen - coloured keypad, seven-segment difficulty digits, live rate
+and a progress bar. You type the challenge with the pad, it scans nonces, and
+it prints the nonce and the `response` you paste back into the Anubis page.
 
 ```
 Anubis page  --(64 hex digits, by hand)-->  PS2  --(nonce + response)-->  Anubis page
@@ -168,13 +169,13 @@ also re-checked with the scalar `ps2_sha_digest_ok()` before it is reported.
 Python model with 128-bit/four-lane registers and compares the digests with
 `hashlib`, which catches schedule or register mistakes without a console.
 
-The screen is the SDK's `libdebug` text console (80x40). Repainting it with
-`scr_putchar` is a DMA transfer per character, so `console.c` keeps a shadow
-copy and only pushes rows that actually changed. It draws the 78x40 used area
-directly at x=46, y=64 pixels, which centres it in the 640x448 frame instead of
-leaving the text in the top 320 lines where `libdebug` normally puts it (the
-PAL set makes that look high). During a solve the screen is refreshed twice a
-second; the hash loop runs in chunks of 32768 nonces and polls the pad between
+The screen is a PS1-style 2D UI on the GS: `libdraw` filled rectangles for the
+header, the 4x4 keypad, the seven-segment difficulty digits and the progress
+bars, and the libdebug 8x8 font drawn as 2x2 rectangles for text. The PS1
+port's 320x240 layout is used unchanged with every coordinate doubled, so it
+has the same look at 640x448. `ui.c` double buffers the framebuffer and only
+redraws when the screen changes; during a solve it refreshes twice a second,
+while the hash loop runs in chunks of 32768 nonces and polls the pad between
 chunks.
 
 `make hosttest` compiles the same SHA-256 core with the host compiler and runs
@@ -191,7 +192,7 @@ difficulty from 1 to 20. If that passes, the console's maths is the same code.
 | `sha256_mmi.S` | generated four-lane compression (MMI, 3x the 16-round block) |
 | `test_host_mmi.c` | host wrapper test with the scalar compression standing in |
 | `main.c` | entry / difficulty / solving / result states, pad-driven UI |
-| `console.c/.h` | 80x40 shadow-buffered text screen |
+| `ui.c/.h` | PS1-style 640x448 libdraw UI: boxes, keypad, big digits, bars |
 | `pad.c/.h` | libpad wrapper: edges, both ports, DualShock sticks |
 | `fmt.c/.h` | small integer formatters (no unreliable 64-bit printf) |
 | `test_host.c` | host-side KATs and scan checks |

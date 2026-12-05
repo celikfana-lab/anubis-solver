@@ -1,7 +1,7 @@
 # Evolution: where this began
 
-Eighteen days of commits (`2026-11-11` → `2026-11-28`, 424 of them at the time
-of writing) plus the two weeks of code before the repository existed. Dates are from `git log`, and each
+Twenty-five days of commits (`2026-11-11` → `2026-12-05`, 490 of them at the
+time of writing) plus the two weeks of code before the repository existed. Dates are from `git log`, and each
 chapter names the commits that carry it, so any claim here can be checked with
 `git show`. Nothing in this file is a feature: it is the story of why the
 features exist.
@@ -313,6 +313,70 @@ chain. The fast version is the scalar core the first handoff recommended — 32
 scalar registers, a hardware `smul.u32`, and real predicated branches instead of
 a two-pass replay.
 
+## 15. The fourth gate, and the chip that runs the other three (`12-05`)
+
+mCaptcha is the first wall here whose work is not a leading-zero test. The
+instance hands the client `{string, difficulty_factor, salt}` from
+`POST /api/v1/pow/config`; the hash is
+`sha256(salt || u64_le(len(string)) || string || decimal(nonce))`, and the first
+16 bytes are a big-endian u128 *score*. The proof is valid when
+`score >= u128_max - u128_max / difficulty_factor`, and the submitted `result`
+is the decimal score itself. The factor is a rate, not a bit count: 5000 means
+about one hash in five thousand.
+
+Two details make it different from every tier before it. The length prefix is
+there because the Rust crate hashes a bincode-serialized `String`, not the bare
+bytes — a reimplementation that concatenates `salt || string || nonce` produces
+proofs the server rejects. And the nonce must be canonical decimal, not
+zero-padded: the server receives the nonce as a JSON integer and hashes
+`nonce.to_string()`, so the padding trick that is legal for Anubis and CrowdSec
+is not legal here. The canonical band (`10^(w-1) .. 10^w-1`) gives hardware a
+fixed width without a leading zero.
+
+The C core and Python library went in together: `anubis_mcaptcha_pow/verify`,
+`MCaptchaChallenge`, `MCaptchaSolution`, and `MCaptchaClient`, which walks
+config → solve → verify and returns the one-use token the host page puts in
+`m-captcha-response`. The golden vectors came from `mcaptcha_pow_sha256` 0.5.0
+and were re-checked through `libmcaptcha` 0.2.4's own `is_valid_proof`, so the
+byte layout is pinned by the two crates the mCaptcha server actually runs, not
+by our reading of the spec. The honest boundary is the same as chapter 13:
+this solves the client-side proof; `/api/v1/pow/siteverify` needs the site's
+secret and is not ours.
+
+Then the hardware half. `hwfarm` had been a SHA-256 farm with one nonce encoding;
+mCaptcha, CrowdSec and go-away turned it into four protocols on identical cores,
+selected by a 2-bit `mode` in the job. The job grew from 896 to 1024 bits to
+carry the mode and mCaptcha's 128-bit target; the result grew by two bits so a
+returned hit says which rule it satisfied. The lane keeps a radix-10 and a
+radix-36 packed-digit counter, a binary counter for go-away's raw little-endian
+nonce, and a hit-test mux between nibbles, bits and the u128 comparison.
+
+The bug that would have shipped: base36 digits are 0..35, so they need **six**
+bits each, not a nibble. The first counter packed them four bits wide and would
+have truncated every digit above 15; the fix is five 6-bit digits (36^5−1 =
+60,466,175, enough for the AppSec gate's 18/20/22-bit levels). Decimal stays
+eight 4-bit digits. Anubis and CrowdSec hash the nonce string as submitted, so
+their padding is legal; mCaptcha's canonical band is the one path that must not
+pad.
+
+Receipts: Icarus 1×1 and 4×2 pass all seven protocol jobs; Verilator 4×2 and
+64×2 pass 67 mixed-mode jobs in 8,512 cycles. The 1024-core × 4-lane figure is
+still a synthesis target — 262,144 pipeline stages is not a simulation problem
+this host builds.
+
+The same server answered the hxfarm question the README had left open: the
+512-core configuration did not build on a 16 GB host because a single
+Verilator-generated translation unit ran `cc1plus` out of memory, not because
+the RTL was wrong. On a 62 GB / 56-thread box, with `VJOBS=8 VSPLIT=8000`, the
+512-core build takes 15m35s and the run passes **512/512 challenges in 323,137
+cycles**, comparing all 32 bytes of every tag against `src/hashx/hashx.c`. The
+Icarus and Verilator 4×9 runs agree to three clocks at 305,861 cycles, so
+neither harness is fudging the clock. 512 cores is still ten to twelve FPGAs or one die; what
+changed is that the largest configuration is now a measured simulation rather
+than a parameter nobody had built.
+
+Commit `5bcc839`.
+
 ## What it is now
 
 - A TPU tensor-core path that authors Pufferfish packets directly: no XLA at
@@ -321,12 +385,16 @@ a two-pass replay.
 - One `.so`, nine Anubis tiers (`fast`, `slow`, `sha256`, `argon2id`, `hashx`,
   `meatrider`, `tensor`, `tensor-v`, `metarefresh`), five backends plus a CPU
   fallback, a gate in one C file, and a browser path that needs no native code.
-- A second vendor's challenge: CrowdSec's AppSec PoW gate, including the
-  per-epoch key recovered from its obfuscated module by an embedded QuickJS.
-- 424 commits in eighteen days at the time of writing, every number in
+- Three other vendors' challenges: CrowdSec's AppSec gate (per-epoch key
+  recovered from its obfuscated module by an embedded QuickJS), go-away's
+  `js-pow-sha256`, and mCaptcha's 128-bit score. The same `.so` solves the PoW;
+  the admission decision stays on their servers.
+- 490 commits in twenty-five days at the time of writing, every number in
   `SPEED.md` reproducible from a command printed next to it, and a
   `HALL_OF_SHAME.md` for the ones that were wrong — including this project's
   own.
+- A hardware half that now covers four protocols per SHA-256 core, with the
+  512-core HashX configuration verified in simulation at 512/512 challenges.
 - Started as a binary in a pirate tool. Ended as a published library that says
   exactly where the money goes.
 

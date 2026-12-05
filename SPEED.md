@@ -981,6 +981,66 @@ The console runs the same self-test at boot and refuses to mine if any vector
 disagrees, which is the only acceptable behaviour for a device whose output is
 somebody's proof of work.
 
+## SHA-256 on a PlayStation 2 (the same slow end, one generation later)
+
+The PS1 port's successor lives in [`src/ps2/`](src/ps2/): a retail PAL console,
+the Emotion Engine (MIPS R5900 at 294.912 MHz) running ps2sdk, a PS1-style
+640x448 UI on libdraw, and the same one-block solver.
+
+| | |
+|---|---:|
+| clock | 294.912 MHz |
+| hashes/second, real console (PAL, 50 Hz) | **136,500** |
+| hashes/second, PCSX2 2.9 + EE recompiler | 60,600 |
+| cycles per digest | ~2,160 |
+| one digest | one 64-byte block: 32-byte challenge + 4-byte nonce |
+| solver size | 1.5 MB ELF, almost all ps2sdk |
+
+```
+ANUBIS PS2                                    SOLVING
+difficulty 26        nonce 0x012b8000
+hashes      19,628,032
+rate        60.6 kH/s
+average     60.6 kH/s
+elapsed     5m 23s
+ETA         ~13m 02s
+expected    67,108,864              done 29%
+```
+
+Difficulty 26 is 2^26 hashes: 8m11s on the average draw at 136.5 kH/s, 18m27s in
+the emulator, which is what the 29% / ETA 13m02s line adds up to.
+
+Three things worth saying about these numbers.
+
+**The emulator is slower than the console here**, the reverse of the PS1 note
+above. There the 3.8 -> 4.6 kH/s difference was frame pacing on a host that had
+cycles to spare; here the loop is 64 rounds of shift/shift/or with a large
+working set and PCSX2's recompiler spends about 2.25x the console's cycles on it.
+So an emulator screenshot is a floor, never a claim about the hardware.
+
+**2,160 cycles per digest is what the padding trick buys.** The challenge half of
+the block never changes, so its schedule is built once and only the four nonce
+bytes are rewritten per attempt; the leading-zero test compares the first word of
+the state output and most nonces never materialise a digest at all. The R5900 has
+no rotate instruction (MIPS III), so every `ror` is `sll`/`srl`/`or` - the PS1
+port's 8,900 cycles become 2,160 because the clock is 8.7x higher, the register
+file is wider, and the same 64 rounds fit without a spill.
+
+**The four-lane MMI kernel is written, not shipping.** It packs four nonces into
+the 128-bit MMI registers (`paddw`, `psllw`/`psrlw`, `por`, `pxor`, `pand`) and is
+checked against the scalar core by a Python model of the generated assembly, but
+its on-console self-test faults, so `make` builds the scalar core by default and
+`MMI=1` is the experimental image. Nothing in the table above uses it.
+
+The console also verifies itself: X+O on the entry screen loads the built-in test
+vector, and the solve screen compares the result against a hardcoded nonce and
+response table for difficulties 1..32, refusing to report a pass it did not earn.
+
+```bash
+cd src/ps2 && make hosttest       # the scalar core's known-answer vectors, on this machine
+cd src/ps2 && make hosttest-mmi   # the MMI wrapper + the generated asm in a 128-bit model
+```
+
 ## `meatrider`: two compressions and a price tag
 
 The Bitcoin-shaped tier ([README](README.md#meatrider-proof-of-work-priced-in-bitcoin))

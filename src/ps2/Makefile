@@ -70,10 +70,16 @@ hosttest-mmi:
 	python3 ../../tools/test_ps2_mmi_asm.py
 
 # A fallback image with the MMI kernel compiled out, in case the console
-# does not like the generated instructions.
+# does not like the generated instructions. This is also the default build.
 scalar:
 	$(MAKE) clean
 	$(MAKE) MMI=0 EE_BIN=anubis-solver-scalar.elf
+
+# The experimental four-lane MMI image. It faults in its self-test on a real
+# console, so it is not what `make` produces.
+mmi:
+	$(MAKE) clean
+	$(MAKE) MMI=1 EE_BIN=anubis-solver-mmi.elf
 
 # Boots straight into a known vector, solves it and prints PASS/FAIL.
 demo:
@@ -81,11 +87,11 @@ demo:
 	$(MAKE) DEMO=1
 
 clean:
-	rm -f anubis-solver.elf anubis-solver-scalar.elf anubis-solver-test.elf \
-	      $(EE_OBJS)
+	rm -f anubis-solver.elf anubis-solver-scalar.elf anubis-solver-mmi.elf \
+	      anubis-solver-test.elf $(EE_OBJS)
 	rm -rf build
 
-.PHONY: all run scalar demo hosttest hosttest-mmi clean
+.PHONY: all run scalar mmi demo hosttest hosttest-mmi clean
 
 ifneq ($(wildcard $(PS2SDK)/samples/Makefile.pref),)
 include $(PS2SDK)/samples/Makefile.pref

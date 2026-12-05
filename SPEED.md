@@ -1049,7 +1049,7 @@ challenge, so their midstate is compressed once and a hash costs **two**
 compressions afterwards: the 16-byte block holding `time`, `nBits` and the nonce,
 then the second SHA-256 over the 32-byte digest.
 
-As of **2.75 "CartmanGotBreastsInplantsToGetMoney2.0"** every kernel below has run on real hardware — a laptop, a
+As of **2.80 "CartmanTurnedSomeMoronsParrentsIntoChiliFlakesAndFedItToTheChild2.0"** every kernel below has run on real hardware — a laptop, a
 Colab T4, two Kaggle T4s, a Colab TPU and an Intel Iris Xe — and been checked
 against an independent Python implementation of the header, not merely against
 itself. That shape is the standard Bitcoin miner loop, so the tier carries one

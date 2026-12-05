@@ -272,10 +272,14 @@ depending on which binary you ask:
 | `src/core/anubis_solver.c` | `anubis_solver_version()` and `anubis_solver_codename()` |
 | `betterAnusbis/betterAnusbis.c` | `VERSION` and `CODENAME` (the Windows/MSI build reads `VERSION` from here) |
 | `src/mcp/anubis_mcp.c` | `SERVER_VERSION` and its codename fallback |
+| `src/fetch/anubis_fetch.c` | `VERSION` and the `UA` user-agent string |
 
 Plus the examples that are meant to show the current build: the README, MIGRATE,
 BEGINNER, `docs/mcp.md`, `docs/api-service.md`, and `version=` in
-`betterAnusbis/test_parity.py`. Then `git tag v<version>` and push the tag.
+`betterAnusbis/test_parity.py`. The two service tests assert the version and
+codename literally (`tests/api_test.sh`, `tests/mcp_test.sh`), so they have to
+move too or `make test-api test-mcp` fails. Then `git tag v<version>` and push
+the tag.
 
 ### Publishing without a token
 
@@ -286,5 +290,5 @@ anywhere. It needs a one-time *pending publisher* on PyPI (project name
 `libanubis-solver`, this repository, workflow `pypi.yml`, environment `pypi`)
 and the same on TestPyPI for `workflow_dispatch` runs.
 
-Push a tag (`git tag v2.75 && git push origin v2.75`) or run the workflow
+Push a tag (`git tag v2.80 && git push origin v2.80`) or run the workflow
 manually with `test: true` first.

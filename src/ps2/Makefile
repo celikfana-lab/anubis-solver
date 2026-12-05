@@ -22,7 +22,10 @@ HOSTCC ?= cc
 EE_OPTFLAGS ?= -O3
 EE_CFLAGS += -fno-strict-aliasing
 
-MMI ?= 1
+# The four-lane MMI kernel is not working on hardware yet (the self-test
+# faults), so the default build is the scalar core. Use MMI=1 to build the
+# experimental image.
+MMI ?= 0
 DEMO ?= 0
 ifeq ($(DEMO),1)
 EE_CFLAGS += -DPS2_DEMO_VECTOR

@@ -24,9 +24,10 @@
 /* libdebug's 8x8 font, one 8-byte row per character. */
 extern const unsigned char msx[];
 
-static int fb[2];
-static int back;
-static packet_t *packet;
+static int fb;
+static qword_t packet_data[PACKET_QWORDS] __attribute__((aligned(64)));
+static packet_t packet_store;
+static packet_t *packet = &packet_store;
 static qword_t *q;
 static framebuffer_t frame;
 static zbuffer_t zbuf;
@@ -43,21 +44,19 @@ static color_t color_of(int r, int g, int b) {
 }
 
 void ui_init(void) {
+    qword_t *setup;
+
     dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
     dma_channel_fast_waits(DMA_CHANNEL_GIF);
 
-    fb[0] = graph_vram_allocate(SCREEN_W, SCREEN_H, GS_PSM_32,
-                                GRAPH_ALIGN_PAGE);
-    fb[1] = graph_vram_allocate(SCREEN_W, SCREEN_H, GS_PSM_32,
-                                GRAPH_ALIGN_PAGE);
-
-    graph_initialize(fb[0], SCREEN_W, SCREEN_H, GS_PSM_32, 0, 0);
+    fb = graph_vram_allocate(SCREEN_W, SCREEN_H, GS_PSM_32, GRAPH_ALIGN_PAGE);
+    graph_initialize(fb, SCREEN_W, SCREEN_H, GS_PSM_32, 0, 0);
 
     frame.width  = SCREEN_W;
     frame.height = SCREEN_H;
     frame.psm    = GS_PSM_32;
     frame.mask   = 0;
-    frame.address = fb[0];
+    frame.address = fb;
 
     zbuf.enable  = 0;
     zbuf.method  = ZTEST_METHOD_GREATER;
@@ -65,14 +64,21 @@ void ui_init(void) {
     zbuf.mask    = 1;
     zbuf.zsm     = 0;
 
-    packet = packet_init(PACKET_QWORDS, PACKET_NORMAL);
-    back   = 0;
+    packet->qwords = PACKET_QWORDS;
+    packet->qwc    = 0;
+    packet->type   = PACKET_NORMAL;
+    packet->data   = packet_data;
+
+    setup = packet->data;
+    setup = draw_setup_environment(setup, 0, &frame, &zbuf);
+    setup = draw_finish(setup);
+    dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
+                            (int)(setup - packet->data), 0, 0);
+    dma_wait_fast();
 }
 
 void ui_begin(void) {
-    frame.address = fb[back];
     q = packet->data;
-    q = draw_setup_environment(q, 0, &frame, &zbuf);
     q = draw_clear(q, 0, 0.0f, 0.0f, (float)SCREEN_W, (float)SCREEN_H,
                    8, 6, 18);
 }
@@ -81,7 +87,8 @@ void ui_box(int x, int y, int w, int h, int r, int g, int b, int z) {
     rect_t rect;
 
     (void)z;
-    if (w <= 0 || h <= 0) {
+    if (w <= 0 || h <= 0 ||
+        q > packet_data + PACKET_QWORDS - 8) {
         return;
     }
     rect.v0.x = (float)(x * 2);
@@ -130,6 +137,9 @@ void ui_text(int x, int y, int z, const char *s) {
                 start = col;
                 while (col < 8 && (bits & (0x80u >> col))) {
                     col++;
+                }
+                if (q > packet_data + PACKET_QWORDS - 8) {
+                    return;
                 }
                 rect.v0.x = (float)((px + start) * 2);
                 rect.v0.y = (float)((y + row) * 2);
@@ -196,13 +206,9 @@ void ui_big_digit(int x, int y, int digit, int scale, int r, int g, int b) {
 
 void ui_end(void) {
     q = draw_finish(q);
-    dma_wait_fast();
     dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
                             (int)(q - packet->data), 0, 0);
+    dma_wait_fast();
     draw_wait_finish();
-
-    /* Flip at the vertical blank, never in the middle of a scanout. */
     graph_wait_vsync();
-    graph_set_framebuffer_filtered(fb[back], SCREEN_W, GS_PSM_32, 0, 0);
-    back ^= 1;
 }

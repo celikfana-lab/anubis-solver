@@ -108,7 +108,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/vulkan/vulkan.c` | Vulkan backends; kernels in `src/vulkan/*.comp` |
 | `src/opencl/` | portable OpenCL host, wired for SHA-256; its own `sha256_pow.cl` |
 | `src/ps1/` | the solver on a PlayStation 1: PSn00bSDK, pad UI with the analog sticks via an SPI driver (`spi_pad.c` is MPL-2.0, from the SDK example), one-block SHA-256, `make hosttest` runs the KATs on the host |
-| `src/ps2/` | the solver on a PlayStation 2: ps2sdk, libpad input, an 80x40 libdebug text console centred at x=46/y=64 with dirty-row rendering, scalar SHA-256 plus a generated four-lane MMI kernel (self-tested against the scalar core at boot), builds `anubis-solver.elf`; `make hosttest` / `hosttest-mmi` run the checks on the host |
+| `src/ps2/` | the solver on a PlayStation 2: ps2sdk, libpad input, an 80x40 libdebug text console centred at x=46/y=64 with dirty-row rendering, scalar SHA-256 plus a generated four-lane MMI kernel (self-tested against the scalar core at boot), an X+O built-in test vector with a hardcoded known-answer table for difficulties 1..32, builds `anubis-solver.elf`; `make hosttest` / `hosttest-mmi` run the checks on the host |
 | `src/md/` | the solver on a Sega Mega Drive / Genesis: SGDK, a 4x4 pad keypad, four drawn BG_B screens, a ten-digit big-number font, Z80 XGM2 music (MIDI -> VGM -> XGC), one-block SHA-256, `make hosttest` runs the KATs on the host |
 | `include/anubis-solver.h` | public C/C++ header — keep in sync with exports |
 | `anubis_solver.py` | Python library, requests client, CLI |

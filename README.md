@@ -619,7 +619,9 @@ src/ps1/                   the solver on a PlayStation 1: PSn00bSDK, pad and
                            on screen; see src/ps1/README.md
 src/ps2/                   the solver on a PlayStation 2: ps2sdk, four-lane
                            MMI SHA-256, pad UI on a centred libdebug text
-                           console, `anubis-solver.elf`; see src/ps2/README.md
+                           console, X+O test vector with a hardcoded
+                           known-answer check for every difficulty;
+                           `anubis-solver.elf`; see src/ps2/README.md
 src/md/                    the solver on a Sega Mega Drive / Genesis: SGDK,
                            4x4 pad keypad, drawn BG_B screens, Z80 XGM2 music,
                            one-block SHA-256; see src/md/README.md

@@ -64,6 +64,33 @@ modules it needs (`SIO2MAN`, `PADMAN`) are loaded from `rom0:` at startup.
 
   It is a normal EE ELF, so no disc image is involved.
 
+## Built-in test vector
+
+On the challenge screen, **Cross+Circle** fills in
+
+```
+0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+and jumps to the difficulty screen. The result screen then checks the solve
+against a hardcoded table of the first nonce and digest for **every difficulty
+1..32**, printing `KNOWN ANSWER: PASS` or `FAIL` (plus the engine that ran it).
+Tiers can share an answer: a nonce with more leading zeros also satisfies the
+tiers below it, and the table records the first nonce for each tier.
+
+Some answers:
+
+| difficulty | nonce | response |
+|---|---|---|
+| 1 | 1 | `45468928bc0d62a4ad4edf1e001b792f263359455a18d8ccdea88ed390bb759f` |
+| 8 | 802 | `0075a2713d1f712b20912ecc86e0aee3e7b4701fc95b4d2acb9df733c649816c` |
+| 12 | 1206 | `00062e31d834e96a68e8095f4ffb2dc2aa07aa92ebeef233110f9b176f3a2eee` |
+| 16 | 88446 | `000081e2b0b9706220737407c47baa30470ac4f670ae1b8a9c5a464e4e01bb68` |
+| 20 | 91880 | `0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738` |
+| 24 | 26992369 | `0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0` |
+| 28 | 103494139 | `000000059bc92597c96568cf4b2119e413cb36bb69c2921addfd84bc780a2835` |
+| 32 | 966232523 | `0000000002fff3c25e1f08d7e56d965f9aad32353d96004d7adaf0326d86cde2` |
+
 ## Demo image
 
 Typing 64 hex digits with a pad is a bad way to smoke-test the console, so
@@ -104,6 +131,7 @@ two-button chords reliable even when the second shoulder arrives a frame late.
 
 | action | input |
 |---|---|
+| load the built-in test vector | X+O (Cross+Circle) on the challenge screen |
 | delete | L1+R1 (hold to repeat), or one full turn of the right stick |
 | move the caret | left stick |
 | accept the challenge / start solving | L2+R2 (or Cross on the difficulty screen) |

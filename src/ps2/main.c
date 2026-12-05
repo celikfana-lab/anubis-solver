@@ -97,6 +97,7 @@ static uint16_t pending;
 static uint16_t consumed;
 static int      last_digit;
 static uint32_t last_digit_ms;
+static int      default_vector;   /* challenge is the built-in test vector */
 
 static char     notice[96];
 static uint32_t notice_until;
@@ -142,17 +143,56 @@ static const char HEXDIG[] = "0123456789abcdef";
 
 static const uint16_t CH_DEL = PAD_L1 | PAD_R1;
 static const uint16_t CH_OK  = PAD_L2 | PAD_R2;
+/* Cross + Circle on the entry screen loads the fixed test vector. */
+static const uint16_t CH_TEST = PAD_CROSS | PAD_CIRCLE;
 
-#ifdef PS2_DEMO_VECTOR
-/* A 32-byte challenge made of a repeating pattern, so the demo image tests
- * the whole solve path without anyone typing 64 hex digits with a pad. The
- * last byte is 0xef, so the nonce is little-endian. */
-static const char DEMO_HEX[] =
+/* A 32-byte challenge made of a repeating pattern. The last byte is 0xef, so
+ * the nonce is little-endian. Cross+Circle loads it, and the result screen
+ * compares the solve against the table below instead of asking a human to
+ * check 64 hex digits on a television. */
+static const char TEST_VECTOR_HEX[] =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-static const char DEMO_RESPONSE[] =
-    "00062e31d834e96a68e8095f4ffb2dc2aa07aa92ebeef233110f9b176f3a2eee";
-#define DEMO_NONCE 1206u
-#endif
+
+typedef struct {
+    uint32_t nonce;
+    const char *response;
+} test_answer_t;
+
+/* Filled from the host solver; entries are indexed by difficulty. */
+static const test_answer_t TEST_ANSWERS[DIFF_MAX + 1] = {
+    [1] = { 1u, "45468928bc0d62a4ad4edf1e001b792f263359455a18d8ccdea88ed390bb759f" },
+    [2] = { 3u, "1f880b1657ce907deae6da65f87adb412d191ef0c204433f93383d55b484d6af" },
+    [3] = { 3u, "1f880b1657ce907deae6da65f87adb412d191ef0c204433f93383d55b484d6af" },
+    [4] = { 8u, "0c824ebe7ee33821d14f18ccc20ec90c84877f86f5b4254b74ff733665e180b8" },
+    [5] = { 40u, "06d0999f12f22a98f2beab39a2bb5439b15939829211ee3b9a7064b9480d754f" },
+    [6] = { 122u, "0199f20f74552aed89bde8e6eb4c2df0d23ab89f8c9c2cdfcce1ab6688cfccf4" },
+    [7] = { 122u, "0199f20f74552aed89bde8e6eb4c2df0d23ab89f8c9c2cdfcce1ab6688cfccf4" },
+    [8] = { 802u, "0075a2713d1f712b20912ecc86e0aee3e7b4701fc95b4d2acb9df733c649816c" },
+    [9] = { 802u, "0075a2713d1f712b20912ecc86e0aee3e7b4701fc95b4d2acb9df733c649816c" },
+    [10] = { 877u, "0039a58027fe3ac22c61695aca5b55d9b4d21d8221bdc5a03140e82d5a13006e" },
+    [11] = { 972u, "001ae9378e53277b0ad06596f58765ee2d223818bfea075f45bf84aa215de189" },
+    [12] = { 1206u, "00062e31d834e96a68e8095f4ffb2dc2aa07aa92ebeef233110f9b176f3a2eee" },
+    [13] = { 1206u, "00062e31d834e96a68e8095f4ffb2dc2aa07aa92ebeef233110f9b176f3a2eee" },
+    [14] = { 33547u, "0001c3a17a85fd96d2dbd2002a22e99309a2a44d97b9aaaa76ef45cfe2e641b8" },
+    [15] = { 33547u, "0001c3a17a85fd96d2dbd2002a22e99309a2a44d97b9aaaa76ef45cfe2e641b8" },
+    [16] = { 88446u, "000081e2b0b9706220737407c47baa30470ac4f670ae1b8a9c5a464e4e01bb68" },
+    [17] = { 91880u, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738" },
+    [18] = { 91880u, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738" },
+    [19] = { 91880u, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738" },
+    [20] = { 91880u, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738" },
+    [21] = { 91880u, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738" },
+    [22] = { 91880u, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738" },
+    [23] = { 21259689u, "0000016094edcbc4bc8bbd2a0e4fa8daef4844afce12a434a4bda45d515026b0" },
+    [24] = { 26992369u, "0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0" },
+    [25] = { 26992369u, "0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0" },
+    [26] = { 26992369u, "0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0" },
+    [27] = { 26992369u, "0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0" },
+    [28] = { 103494139u, "000000059bc92597c96568cf4b2119e413cb36bb69c2921addfd84bc780a2835" },
+    [29] = { 103494139u, "000000059bc92597c96568cf4b2119e413cb36bb69c2921addfd84bc780a2835" },
+    [30] = { 966232523u, "0000000002fff3c25e1f08d7e56d965f9aad32353d96004d7adaf0326d86cde2" },
+    [31] = { 966232523u, "0000000002fff3c25e1f08d7e56d965f9aad32353d96004d7adaf0326d86cde2" },
+    [32] = { 966232523u, "0000000002fff3c25e1f08d7e56d965f9aad32353d96004d7adaf0326d86cde2" },
+};
 
 /* ------------------------------------------------------------------ */
 /* Time                                                                */
@@ -604,14 +644,18 @@ static void draw_done(uint32_t now) {
 
     put_line(18, "a proof of work, on a 294 MHz console.");
 
-#ifdef PS2_DEMO_VECTOR
-    if (found_nonce == DEMO_NONCE && strcmp(resp, DEMO_RESPONSE) == 0) {
-        put_line(20, "DEMO VECTOR: PASS");
-    } else {
-        put_line(20, "DEMO VECTOR: FAIL");
+    if (default_vector) {
+        const test_answer_t *k = &TEST_ANSWERS[difficulty];
+
+        if (k->response == NULL) {
+            put_line(20, "KNOWN ANSWER: no table entry");
+        } else if (found_nonce == k->nonce && strcmp(resp, k->response) == 0) {
+            put_line(20, "KNOWN ANSWER: PASS");
+        } else {
+            put_line(20, "KNOWN ANSWER: FAIL");
+        }
+        put_line(21, mmi_ok ? "engine MMI four-lane" : "engine scalar C");
     }
-    put_line(21, mmi_ok ? "engine MMI four-lane" : "engine scalar C");
-#endif
 
     draw_pad_status();
     draw_notice(now);
@@ -669,6 +713,7 @@ static void append_digit(int d, uint32_t now) {
         hex[i] = hex[i - 1];
     }
     hex[cursor] = HEXDIG[d];
+    default_vector = 0;
     hex_len++;
     cursor++;
     hex[hex_len]     = '\0';
@@ -743,6 +788,7 @@ static void delete_digit(uint32_t now) {
         hex[hex_len] = '\0';
     }
     pending = 0;
+    default_vector = 0;
     last_digit_ms = now;
 }
 
@@ -805,6 +851,23 @@ static void begin_solve(uint32_t now) {
     con_flush();
 }
 
+static void load_test_vector(void) {
+    int i;
+
+    for (i = 0; i < HEX_MAX; i++) {
+        hex[i] = TEST_VECTOR_HEX[i];
+    }
+    hex[HEX_MAX] = '\0';
+    hex_len        = HEX_MAX;
+    cursor         = HEX_MAX;
+    last_digit     = -1;
+    pending        = 0;
+    default_vector = 1;
+    if (prepare_challenge() == 0) {
+        state = ST_DIFF;
+    }
+}
+
 static void entry_handle(uint32_t now) {
     uint16_t downs;
     uint16_t ups;
@@ -813,6 +876,14 @@ static void entry_handle(uint32_t now) {
     consumed = 0;
 
     cursor_stick(now);
+
+    if (((pad.held & CH_TEST) == CH_TEST) && (pad.pressed & CH_TEST)) {
+        consumed |= CH_TEST;
+        pending  &= (uint16_t)~CH_TEST;
+        load_test_vector();
+        set_notice("test vector loaded; pick a difficulty", now);
+        return;
+    }
 
     if (stick_spin(now)) {
         pending = 0;
@@ -958,6 +1029,7 @@ static void done_handle(void) {
         hex[0]  = '\0';
         last_digit = -1;
         pending = 0;
+        default_vector = 0;
         state = ST_ENTRY;
         return;
     }
@@ -1051,12 +1123,13 @@ int main(void) {
         int i;
 
         for (i = 0; i < HEX_MAX; i++) {
-            hex[i] = DEMO_HEX[i];
+            hex[i] = TEST_VECTOR_HEX[i];
         }
         hex[HEX_MAX] = '\0';
         hex_len      = HEX_MAX;
         cursor       = HEX_MAX;
         difficulty   = 12;
+        default_vector = 1;
         if (prepare_challenge() == 0) {
             begin_solve(now_ms());
         }

@@ -389,12 +389,11 @@ static void draw_entry(uint32_t now) {
     draw_keypad(now);
 
     if (pad.analog) {
-        ui_text(8, 184, 0, "spin R stick  delete last digit");
-        ui_text(8, 194, 0, "L1+R1 delete (hold)   L2+R2 next");
+        ui_text(8, 184, 0, "spin R delete   X+O test vector");
     } else {
         ui_text(8, 184, 0, "X+O  load the built-in test vector");
-        ui_text(8, 194, 0, "L1+R1 delete (hold)   L2+R2 next");
     }
+    ui_text(8, 194, 0, "L1+R1 delete (hold)   L2+R2 next");
 
     draw_pad_status();
     draw_footer("X+O test vector");

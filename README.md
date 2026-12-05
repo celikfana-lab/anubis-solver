@@ -617,6 +617,9 @@ src/opencl/                portable OpenCL host + its sha256 kernel
 src/ps1/                   the solver on a PlayStation 1: PSn00bSDK, pad and
                            stick UI (SPI driver), one-block SHA-256, response
                            on screen; see src/ps1/README.md
+src/ps2/                   the solver on a PlayStation 2: ps2sdk, pad UI on
+                           the libdebug text console, one-block SHA-256,
+                           `anubis-solver.elf`; see src/ps2/README.md
 src/md/                    the solver on a Sega Mega Drive / Genesis: SGDK,
                            4x4 pad keypad, drawn BG_B screens, Z80 XGM2 music,
                            one-block SHA-256; see src/md/README.md
@@ -1301,7 +1304,7 @@ libanubis_solver 2.75
 |---|---|---|---|
 | `cpu` | every algorithm, AVX-512 / AVX2 / SHA-NI / NEON chosen at run time | nothing | nothing |
 | `cuda` | NVIDIA; SHA-256, Argon2id, HashX, tensor | `nvcc` | an NVIDIA driver |
-| `ptx` | NVIDIA; SHA-256 and the program-specialized HashX JIT, kernels embedded in the `.so` and driver-JITed | nothing (no `ptxas`) | an NVIDIA driver |
+| `ptx` | NVIDIA; SHA-256 and the program-specialized HashX JIT; kernels embedded in the `.so` as sm_75 **cubins** (no JIT) with the PTX as fallback | nothing (no `ptxas`) | an NVIDIA driver |
 | `levelzero` | Intel Xe (Arc, Iris Xe); same four | vendored `ze_api.h` | `libze_loader.so.1` |
 | `vulkan` | any Vulkan GPU (AMD, Intel, NVIDIA, lavapipe) | `vulkan.h` | `libvulkan.so.1` |
 | `opencl` | any OpenCL ICD (Intel NEO, AMD, NVIDIA, Mesa) | `CL/cl.h` | `libOpenCL.so.1` |

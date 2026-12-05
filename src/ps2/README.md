@@ -1,0 +1,128 @@
+# Anubis on a PlayStation 2
+
+A `sha256` solver for the PS2's Emotion Engine: a 294.912 MHz MIPS R5900 with
+32 MB of RAM and no SHA extension. You type the challenge with the pad, it
+scans nonces, and it prints the nonce and the `response` you paste back into
+the Anubis page.
+
+```
+Anubis page  --(64 hex digits, by hand)-->  PS2  --(nonce + response)-->  Anubis page
+```
+
+The pad is the input device, so the interface is the point: sixteen buttons,
+sixteen hex digits, one press each, nothing to memorise. The Build output is a
+plain PS2 ELF named `anubis-solver.elf`, which ps2link, OPL, wLaunchELF or
+PCSX2 can launch directly.
+
+## Build
+
+The only dependency is [ps2sdk](https://github.com/ps2dev/ps2sdk) and the EE
+toolchain (`mips64r5900el-ps2-elf-gcc`). On a machine with the standard
+`/usr/local/ps2dev` install:
+
+```bash
+export PS2DEV=/usr/local/ps2dev
+export PS2SDK=$PS2DEV/ps2sdk
+export PATH=$PS2DEV/bin:$PS2DEV/ee/bin:$PS2DEV/iop/bin:$PS2DEV/dvp/bin:$PATH
+
+make                 # -> anubis-solver.elf
+make hosttest        # the SHA-256 KATs on your PC, no SDK or console needed
+make clean
+```
+
+Or point the build at an install without exporting anything:
+
+```bash
+make PS2DEV=/usr/local/ps2dev
+```
+
+`make` links against the SDK's `Makefile.pref`/`Makefile.eeglobal`, so the
+usual ps2sdk sample layout applies. The ELF is self-contained; the IOP
+modules it needs (`SIO2MAN`, `PADMAN`) are loaded from `rom0:` at startup.
+
+## Launching it
+
+* **ps2link** - boot the console with ps2link, then from the host:
+
+  ```bash
+  ps2client execee host:anubis-solver.elf
+  # or
+  make run
+  ```
+
+* **wLaunchELF / OPL** - copy `anubis-solver.elf` to a USB drive or the
+  memory card and run it from the file browser / Apps menu.
+
+* **PCSX2** - `System -> Boot ELF...`, or from a shell:
+
+  ```bash
+  pcsx2 -batch -elf anubis-solver.elf
+  ```
+
+  It is a normal EE ELF, so no disc image is involved.
+
+## Controls
+
+Fifteen seconds of muscle memory, then you stop reading this table:
+
+| digit | button | digit | button |
+|---|---|---|---|
+| 0 | Cross (X) | 8 | D-pad up |
+| 1 | Circle (O) | 9 | D-pad right |
+| 2 | Triangle | A | D-pad down |
+| 3 | Square | B | D-pad left |
+| 4 | L2 | C | Select |
+| 5 | L1 | D | Start |
+| 6 | R1 | E | L3 |
+| 7 | R2 | F | R3 |
+
+Digits are committed when you **release** the button; that is what makes the
+two-button chords reliable even when the second shoulder arrives a frame late.
+
+| action | input |
+|---|---|
+| delete | L1+R1 (hold to repeat), or one full turn of the right stick |
+| move the caret | left stick |
+| accept the challenge / start solving | L2+R2 (or Cross on the difficulty screen) |
+| change difficulty | D-pad up / down (hold to repeat) |
+| stop solving | Cross |
+| new challenge from the result screen | Start |
+| back to difficulty | Select |
+
+The challenge is 64 hex digits (32 bytes) in the normal Anubis case. The
+solver also accepts any even number of hex digits up to 64, and picks the
+nonce byte order from the last challenge byte, exactly like Anubis does
+(`>= 0x80` means little-endian).
+
+## How it works
+
+An Anubis `sha256` message is `raw_challenge || uint32_nonce`. With a 32-byte
+challenge that is 36 bytes, so the whole hash is one 64-byte SHA-256 block:
+the padding and the bit length never change during a search. `sha256_ps2.c`
+builds that block once and the hot loop only patches the nonce word before
+running the 64 rounds - no second compression, no 64-bit length arithmetic.
+
+The screen is the SDK's `libdebug` text console (80x40). Repainting it with
+`scr_putchar` is a DMA transfer per character, so `console.c` keeps a shadow
+copy and only pushes rows that actually changed. During a solve the screen is
+refreshed twice a second; the hash loop runs in chunks of 32768 nonces and
+polls the pad between chunks.
+
+`make hosttest` compiles the same SHA-256 core with the host compiler and runs
+the known-answer vectors, the response formatter, and a scan at every
+difficulty from 1 to 20. If that passes, the console's maths is the same code.
+
+## Files
+
+| file | contents |
+|---|---|
+| `sha256_ps2.c/.h` | one-block SHA-256, its scan loop and the self-test |
+| `sha256_ps2_rounds.h`, `sha256_ps2_vectors.h` | generated round macros and known answers |
+| `main.c` | entry / difficulty / solving / result states, pad-driven UI |
+| `console.c/.h` | 80x40 shadow-buffered text screen |
+| `pad.c/.h` | libpad wrapper: edges, both ports, DualShock sticks |
+| `fmt.c/.h` | small integer formatters (no unreliable 64-bit printf) |
+| `test_host.c` | host-side KATs and scan checks |
+| `Makefile` | ps2sdk ELF build, `hosttest`, `run` |
+
+Part of anubis-solver; MIT, see `../../LICENSE`.

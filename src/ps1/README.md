@@ -44,6 +44,36 @@ reading):
 DuckStation -batch build/ps1-anubis.exe
 ```
 
+## Getting a BIOS
+
+The solver itself does not use the BIOS - the disc boots straight into our own
+code - but DuckStation and other emulators ask for a BIOS image before they will
+start. If you want to obtain one without downloading a dump, use
+[gage-marshall/psx-bios-decomp](https://github.com/gage-marshall/psx-bios-decomp)
+by [@gage-marshall](https://github.com/gage-marshall): a matching decompilation
+of the PS1 BIOS, one source tree that builds all 25 known images byte for byte
+with Sony's own MIPS 2.11 compiler. No ROM is needed to build; each image is
+verified against its SHA1.
+
+```bash
+git clone --recursive https://github.com/gage-marshall/psx-bios-decomp
+cd psx-bios-decomp
+python3 -m venv .venv && .venv/bin/pip install pyyaml rabbitizer
+./configure.py            # default: scph5501 (v3.0 USA)
+ninja                     # -> build/scph5501.bin: OK
+```
+
+`./configure.py --bios <target>` picks another image, and `tools/buildall.sh`
+builds every one. Take the `.bin` that DuckStation wants and leave this repo's
+build alone.
+
+A caveat worth stating plainly: the result is still Sony's copyrighted BIOS,
+reconstructed from source, and whether you may build and use it varies by
+jurisdiction. The decompilation is a way to get an image you can inspect and
+rebuild, not a licence from Sony, so make your own call and do not read this
+section as legal advice. It is also unnecessary for this build - `make` produces
+a self-contained disc, and `DuckStation -batch` runs the bare PS-EXE.
+
 ## When a pad does not come up
 
 A PlayStation pad answers as **DIGITAL** until it is asked for analog mode, and a

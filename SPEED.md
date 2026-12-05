@@ -2622,6 +2622,119 @@ make -C hwfarm area                                  # Yosys: flops and cells
 python3 hwfarm/tools/mkjob.py --challenge <hex> --digits 8 --difficulty 5
 ```
 
+## hxfarm: HashX has no dumb core
+
+`hwfarm/` above works because SHA-256 is a fixed function — 64 identical rounds,
+so the farm is one datapath replicated. HashX is the opposite. The challenge
+*generates a program* of up to 512 instructions over eight 64-bit registers
+(`hashx_export` in `src/hashx/hashx.c`), and it differs for every challenge.
+There is no `sha256_round` to copy 512 times; a HashX core is an interpreter with
+its own program store.
+
+[`hxfarm/`](hxfarm/) is that machine: **512 cores, one challenge each, one
+router**. Each core is an 8 KiB program store plus `anubis_hashx_solve` from
+`beyond/rtl/hashx/` (SipHash-2-4 PRF, the VM, the finalisation, the leading-zero
+count). The router pops a job descriptor, picks the lowest free core, streams the
+program in eight instructions per cycle, pulses start, and pushes
+`{job_id, nonce, tag, tries, lz, status}` when the core finishes.
+
+Same caveat as every hardware section here: **cycle-accurate simulation, not
+silicon**. The cycles and the cells are measured; the clocks are design targets.
+
+### Test setup
+
+| | |
+|---|---|
+| RTL | `hxfarm/rtl/` (core wrapper, program store, router) plus `beyond/rtl/hashx/` |
+| Simulators | Icarus Verilog 12.0 (function), Verilator 5.055 (the big runs) |
+| Machine | desktop Linux, 32 cores, Ubuntu 24.04 |
+| Run | `make -C hxfarm sim`, `make -C hxfarm vsim SIM_CORES=128 VSIM_JOBS=128`, 2026-12-05 |
+
+### Throughput
+
+One hash is ~571 cycles of serial interpreter: 10 for the PRF, 512 for the
+program, the rest for finalisation and the search loop. Nothing pipelines across
+nonces, so the rate is just cores / 571 per cycle:
+
+| cores | clock | hashes/s | note |
+|---:|---:|---:|---|
+| 512 | 200 MHz | 179 M | a modest FPGA clock |
+| 512 | 250 MHz | 224 M | same rate as 128 `beyond/` lanes at 1 GHz |
+| 512 | 1 GHz | 897 M | ASIC territory |
+
+Against the 2× Tesla T4 pair measured earlier (108.5 M HashX/s): 512 cores at
+250 MHz is ~2×, at 1 GHz ~8×. HashX is ALU-and-register work with a
+data-dependent branch, so there is no memory wall to win here — and no 40× like
+Argon2id either, because a GPU is a perfectly good interpreter.
+
+### What the simulation measured
+
+| build | challenges | cycles |
+|---|---:|---:|
+| 2 cores, 3 challenges incl. an exhausted range (Icarus) | 3 | — |
+| 4 cores, 9 challenges incl. a 64-bit nonce base (Icarus) | 9 | — |
+| 4 cores | 9 | 305,861 |
+| 64 cores | 64 | 323,137 |
+| 128 cores | 128 | 323,137 |
+
+Each result is checked against a digest computed by `src/hashx/hashx.c`: the
+status, the nonce, the leading-zero count and all 32 bytes of the tag. A range
+with no solution must report `status=0`, and does. The 64- and 128-core runs take
+the same number of cycles because both are a single dispatch wave, so the cycle
+count is set by the hardest challenge in the batch, not by the core count.
+
+### Cost in silicon
+
+Yosys (`make -C hxfarm area`, `synth -flatten`, generic library), one core:
+
+```
+anubis_hashx_solve   61,047 cells   interpreter, PRF, finalisation (~3,960 flops)
+hx_prog_ram         131,555 cells   8 KiB store from flops + muxes
+                                    (65,536 flops, 65,408 muxes)
+```
+
+At ~2.5 generic cells per LUT6 that is **~24k LUTs per core**, plus 65,536 bits
+of storage — two BRAM36s in a real flow. So:
+
+| | per core | 512 cores |
+|---|---|---|
+| FPGA (~24k LUTs, 2 BRAM36) | ~24k LUTs | **~10–12 large devices** |
+| ASIC | ~61k cells, 8 KiB | **~31M cells, 4 MiB SRAM** |
+
+The honest reading: 512 HashX cores is not one chip's worth of FPGA, but it is
+also not the 100-device figure that 1024 pipelined SHA-256 cores reach. The
+program store is only 4 MiB; the logic is what costs.
+
+### Power
+
+Analytical, anchored on the measured cells and ~0.15 mW/LUT for a fully utilised
+fabric.
+
+| build | one core | 512 cores | per hash |
+|---|---:|---:|---:|
+| FPGA, 250 MHz (~10–12 devices) | ~2.5 W | **~1.2 kW** | ~5 µJ |
+| ASIC, 1 GHz | ~25–40 mW | **~15–20 W** | ~20 nJ |
+
+The per-hash numbers are the interesting ones: a 2× T4 pair does HashX at
+~1.3 µJ per hash, so the FPGA farm is **~4× worse per joule** and the same logic
+as a die is ~60× better. This is the opposite of the Argon2id result earlier in
+this file, and it is the right way round: an interpreter is what CPUs and GPUs
+are for, so a custom HashX farm only pays off as a die, and only by a factor of
+tens — not by the 40× that Argon2id's memory wall hands to HBM.
+
+Reproduce:
+
+```bash
+make -C hxfarm vectors                            # 512 cases from the C reference
+make -C hxfarm sim                                # Icarus: 2 cores x 3 challenges
+make -C hxfarm vsim SIM_CORES=64 VSIM_JOBS=64 VJOBS=4
+make -C hxfarm vsim SIM_CORES=128 VSIM_JOBS=128 VJOBS=2   # largest this host builds
+make -C hxfarm area
+```
+
+256 and 512 cores are parameterised but do not build here: Verilator's per-file
+`cc1plus` is killed on a 16 GB host. The RTL does not change with `N_CORES`.
+
 ## Notes
 
 - **Thread scaling.** On this 20 W laptop, four pinned P-core threads are

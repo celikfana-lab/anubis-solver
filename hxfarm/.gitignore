@@ -1,0 +1,4 @@
+build/
+tb/vec_hxfarm.hex
+tools/__pycache__/
+*.vcd

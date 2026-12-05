@@ -109,6 +109,14 @@ rather than invent a hit. Where `beyond/` asks how fast one challenge can go,
 1,024-core figure is that it is ~100 large FPGAs or one die, not a single
 device. [`SPEED.md`](SPEED.md) has the throughput, area and watt tables.
 
+**hxfarm** is the HashX counterpart, in [`hxfarm/`](hxfarm/): 512 cores, one
+challenge each, behind one router. HashX has no fixed datapath to replicate — a
+challenge *generates* a program of up to 512 instructions — so each core is an
+interpreter with its own 8 KiB program store (4 MiB for the farm), and the
+router does the dispatch, the program load and the result collection. That makes
+it ~31M logic cells and 1,024 block RAMs: about 10-12 large FPGAs, or one die,
+which is the honest answer to "512 HashX cores" rather than a single-chip claim.
+
 A C proof-of-work engine with a Python face, for solving
 [TecharoHQ/anubis](https://github.com/TecharoHQ/anubis) challenges. It does the
 same flow a browser does — fetch the challenge page, compute the proof-of-work,
@@ -626,6 +634,8 @@ beyond/                  the hardware half: synthesizable RTL, 365-engine card,
                          memory model, testbenches
 hwfarm/                  the throughput half: 1024 solver cores, 1 challenge
                          each, pipelined SHA-256, one candidate/clock/lane
+hxfarm/                  the HashX half: 512 interpreter cores, 1 challenge
+                         each, 8 KiB program store per core, one router
 card/                    the same design as a PCIe card: QEMU device + Linux driver
 wasm/                   HashX compiled to WAT and the sha256 kernels, benchmarked
 betterAnusbis/          an Anubis-compatible PoW gate in one C file

@@ -2498,6 +2498,130 @@ silicon genuinely wins, because the core has no memory to wait on.
   of an hour on the 16-core laptop. `make -C beyond remote-mpipe` and friends
   rsync the tree and run there.
 
+## hwfarm: 1,024 challenges in flight (throughput, not latency)
+
+Everything above asks how fast **one** challenge can be solved. [`hwfarm/`](hwfarm/)
+asks the other question: given 1,024 different Anubis challenges queued up, how
+many can be in flight at once, and what does that cost in silicon and in watts?
+Each core owns one challenge and searches its own nonce range with a fully
+pipelined SHA-256 datapath that takes **one candidate per clock, per lane** —
+there is no search loop and no compare on the critical path, just a block in and
+a digest out 64 cycles later.
+
+Same caveat as the hardware section: **cycle-accurate simulation, not silicon**.
+The cycles and the area are measured; the clocks are design targets, and no
+static timing analysis has been run.
+
+### Test setup
+
+| | |
+|---|---|
+| RTL | `hwfarm/rtl/` — `sha256_pipe` (64 unrolled stages), `pow_lane`, `solver_core`, `anubis_farm` |
+| Simulators | Icarus Verilog 12.0 (function and small farms), Verilator 5.055 (throughput runs) |
+| Machine | desktop Linux, 32 cores, Ubuntu 24.04 |
+| Run | `make -C hwfarm sim`; `make -C hwfarm vsim SIM_CORES=32 SIM_LANES=2 VJOBS=4`, 2026-12-05 |
+
+One protocol detail decides whether this is possible at all. Anubis hashes the
+nonce **string** (`h.Write([]byte(nonceStr))`) and only runs `strconv.Atoi` as a
+format check, so a zero-padded fixed-width nonce is accepted. The decimal text
+then sits at a fixed offset in a fixed 64-byte block, the counter behind it is
+packed BCD, and the variable part of the message costs no logic at all.
+
+### Throughput
+
+One lane is one hash per clock; a core is `LANES` lanes; the farm is `N_CORES`
+cores, so the rate is just `LANES x clock x cores`.
+
+| lanes/core | clock | per core | 1,024 cores |
+|---|---:|---:|---:|
+| 4 | 375 MHz | 1.50 GH/s | 1.54 TH/s |
+| 5 | 300 MHz | 1.50 GH/s | 1.54 TH/s |
+| 6 | 250 MHz | 1.50 GH/s | 1.54 TH/s |
+| 8 | 200 MHz | 1.60 GH/s | 1.64 TH/s |
+
+`LANES` is a parameter: the first row is the smallest area at the toughest
+clock, the last is the reverse. That is the same trade `beyond/` makes with its
+`HOLD_MID` midstate option.
+
+### What the simulation measured
+
+| build | challenges | cycles | note |
+|---|---:|---:|---|
+| 1 core x 1 lane (Icarus) | 4 | — | 3 concurrent solves plus an exhausted range |
+| 4 cores x 2 lanes (Verilator) | 64 | 31,248 | 16 dispatch waves |
+| 32 cores x 2 lanes (Verilator) | 64 | 8,512 | 2 dispatch waves |
+
+Both Verilator runs decode the same 64-challenge vector set and assert every
+nonce and digests, so the difference between them is only how many cores the
+work is spread over. The bench checks the full digest against an independent
+Python SHA-256 and the exact first valid nonce, so a pass means the hardware
+solved the challenge rather than produced a plausible-looking nonce; a range
+that contains no solution must report `status=0`, and does.
+
+### Cost in silicon
+
+Yosys (`make -C hwfarm area`, `synth` + ABC, generic library), one lane:
+
+```
+$_DFFE_PP_   49152     datapath flops, 768 per stage x 64 stages
+$_SDFF_PN0_     64     valid pipeline
+total cells 193820     ~144k combinational cells for the 64 rounds
+```
+
+49,152 flops per lane is 768 per stage: 256 bits of working state plus a 512-bit
+message-schedule window. `HOLD_MID=1` saves another 16k by reusing the live
+midstate instead of carrying it down all 64 stages.
+
+| | flops | generic cells |
+|---|---:|---:|
+| one lane | 49,152 | ~194 k |
+| one 4-lane core | ~197 k | ~775 k |
+| 1,024 cores | ~202 M | ~794 M |
+
+That is the real constraint on the 1,024-core figure, and it is the same one
+`beyond/` documents for 365 Argon2id engines: a large FPGA holds a few cores, not
+1,024. At ~40k LUTs per 4-lane core the full farm is roughly 100+ large devices.
+The RTL is parameterised so one board can carry 1–16 cores today and scale out;
+an ASIC changes the operating point (one lane per core at ~1.5 GHz already meets
+1.5 GH/s, a quarter of the flops), and that is where the full configuration
+belongs.
+
+### Power
+
+There is no silicon and no vendor power tool in this tree, so this is analytical,
+anchored on published efficiency; the inputs that *are* measured are the flop and
+cell counts above.
+
+| build | one core | 1,024 cores | per hash |
+|---|---:|---:|---:|
+| FPGA, 4 lanes @ 375 MHz (~150 devices) | ~40–50 W | ~45–55 kW | ~30 nJ |
+| ASIC, 1 lane @ 1.5 GHz | ~45–90 mW | ~50–100 W | ~40 pJ |
+
+The FPGA row assumes ~10–12 W per lane, which is what a fully utilised
+UltraScale+ fabric costs at ~0.15–0.2 mW per LUT. The ASIC row allows 3–6x the
+~10 pJ per compression a purpose-built Bitcoin SHA-256 round achieves, because
+this round is 49k flops rather than 10–20k gates. The ratio between the rows is
+the point: the same RTL is roughly a thousand times more energy-efficient as a
+die than as a farm.
+
+### Is 1.54 TH/s useful here?
+
+No, and it is worth being blunt about it. A difficulty-4 Anubis challenge needs
+~65k hashes on average, so one 1.5 GH/s core solves it in about 44 µs and would
+drain the whole 1,024-challenge queue in under 50 ms. The design is a throughput
+exercise: at default difficulty a single core is already more than a deployment
+needs, and 1,024 of them exist to answer "what would it take", not "what is
+required".
+
+Reproduce any row above:
+
+```bash
+make -C hwfarm sim                                   # Icarus: the three testbenches
+make -C hwfarm vsim SIM_CORES=32 SIM_LANES=2 VJOBS=4  # Verilator: 64 challenges
+make -C hwfarm area                                  # Yosys: flops and cells
+python3 hwfarm/tools/mkjob.py --challenge <hex> --digits 8 --difficulty 5
+```
+
 ## Notes
 
 - **Thread scaling.** On this 20 W laptop, four pinned P-core threads are

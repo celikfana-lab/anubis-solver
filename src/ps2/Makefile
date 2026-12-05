@@ -1,12 +1,13 @@
 # Anubis sha256 solver for the PlayStation 2 (ps2sdk).
 #
 #   make            # build anubis-solver.elf - ps2link, OPL or PCSX2 can run it
-#   make hosttest   # build the SHA-256 core on this machine and run its tests
+#   make hosttest   # build the scalar SHA-256 core on this machine and test it
+#   make hosttest-mmi  # MMI wrapper on the host + the generated asm in a model
 #   make run        # hand the ELF to a PS2 running ps2link (ps2client)
 #   make clean
 #
-# ps2sdk is the only dependency. Either source the usual ps2dev environment
-# (PS2DEV + PS2SDK + PATH) or point the build at an install:
+# ps2sdk is the only dependency for the ELF. Either source the usual ps2dev
+# environment (PS2DEV + PS2SDK + PATH) or point the build at an install:
 #
 #   make PS2DEV=/usr/local/ps2dev
 #
@@ -22,13 +23,21 @@ EE_OPTFLAGS ?= -O3
 EE_CFLAGS += -fno-strict-aliasing
 
 EE_BIN  = anubis-solver.elf
-EE_OBJS = main.o console.o pad.o fmt.o sha256_ps2.o
+EE_OBJS = main.o console.o pad.o fmt.o sha256_ps2.o \
+          sha256_ps2_mmi.o sha256_mmi.o
 EE_LIBS = -lpad -ldebug -lgraph -lkernel -lc
 
+ifeq ($(wildcard $(PS2SDK)/samples/Makefile.pref),)
+all:
+	@echo "ps2sdk not found at $(PS2SDK)"
+	@echo "source the ps2dev environment, or: make PS2DEV=/usr/local/ps2dev"
+	@exit 1
+else
 all: $(EE_BIN)
 
 run: $(EE_BIN)
 	ps2client execee host:$(EE_BIN)
+endif
 
 hosttest:
 	@mkdir -p build
@@ -36,11 +45,22 @@ hosttest:
 	    -o build/test_host
 	./build/test_host
 
+# The MMI wrapper on the host (scalar compression stands in for the EE
+# instructions), then the generated assembly executed by a 128-bit model.
+hosttest-mmi:
+	@mkdir -p build
+	$(HOSTCC) -O2 -Wall -Wextra -I. sha256_ps2.c sha256_ps2_mmi.c \
+	    test_host_mmi.c -o build/test_host_mmi
+	./build/test_host_mmi
+	python3 ../../tools/test_ps2_mmi_asm.py
+
 clean:
 	rm -f $(EE_BIN) $(EE_OBJS)
 	rm -rf build
 
-.PHONY: all run hosttest clean
+.PHONY: all run hosttest hosttest-mmi clean
 
+ifneq ($(wildcard $(PS2SDK)/samples/Makefile.pref),)
 include $(PS2SDK)/samples/Makefile.pref
 include $(PS2SDK)/samples/Makefile.eeglobal
+endif

@@ -186,6 +186,12 @@ void ps2_sha_hash(ps2_sha_ctx *c, uint32_t nonce, uint8_t out[32]) {
     }
 }
 
+/* Host-test hook: compress one prepared block and return the eight digest
+ * words. The MMI test shim uses this to stand in for the EE assembly. */
+void ps2_sha_block_ref_words(const uint32_t in[16], uint32_t out[8]) {
+    sha256_block(in, out);
+}
+
 void ps2_sha_format(const uint8_t d[32], char out[65]) {
     static const char HEX[] = "0123456789abcdef";
     int i;

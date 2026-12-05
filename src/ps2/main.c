@@ -34,6 +34,7 @@
 #include "fmt.h"
 #include "pad.h"
 #include "sha256_ps2.h"
+#include "sha256_ps2_mmi.h"
 
 #define HEX_MAX 64
 #define DIFF_MIN 1
@@ -100,6 +101,8 @@ static uint32_t notice_until;
 
 static int      selftest_rc;
 static char     selftest_why[160];
+static int      mmi_ok;
+static char     mmi_why[96];
 
 static uint32_t up_next, down_next, del_next;
 
@@ -408,6 +411,8 @@ static void draw_diff(uint32_t now) {
     bar_line(4, 26, 50, (uint32_t)(((uint64_t)(difficulty - 1) * 100u) /
                                    (DIFF_MAX - 1)));
     put_line(28, "UP / DOWN change difficulty (hold to repeat)");
+    put_line(31, mmi_ok ? "engine  MMI four-lane (4 nonces/pass)"
+                        : "engine  scalar C");
 
     p = buf;
     p = fmt_str(p, "challenge ");
@@ -465,6 +470,9 @@ static void draw_solve(uint32_t now) {
     p = fmt_hex8(p, nonce);
     *p = '\0';
     put_line(2, buf);
+
+    put_line(3, mmi_ok ? "engine   MMI four-lane (4 nonces/pass)"
+                       : "engine   scalar C (MMI unavailable)");
 
     p = buf;
     p = fmt_str(p, "hashes   ");
@@ -871,8 +879,13 @@ static void solve_chunk(void) {
     uint32_t now;
     int hit;
 
-    hit = ps2_sha_scan(&sha, difficulty, nonce, CHUNK, &next, &tries,
-                       found_digest);
+    if (mmi_ok) {
+        hit = ps2_sha_scan_mmi(&sha, difficulty, nonce, CHUNK, &next, &tries,
+                               found_digest);
+    } else {
+        hit = ps2_sha_scan(&sha, difficulty, nonce, CHUNK, &next, &tries,
+                           found_digest);
+    }
     nonce     = next;
     attempts += tries;
 
@@ -976,6 +989,8 @@ int main(void) {
 
     pad_init_rc = ps2_pad_init();
 
+    con_puts(2, 7, "scalar SHA-256 self-test...");
+    con_flush();
     selftest_rc = ps2_sha_selftest(selftest_why, (int)sizeof selftest_why);
     if (selftest_rc != 0) {
         for (;;) {
@@ -984,6 +999,10 @@ int main(void) {
         }
     }
 
+    con_puts(2, 9, "MMI four-lane self-test...");
+    con_flush();
+    mmi_ok = (ps2_mmi_selftest(mmi_why, (int)sizeof mmi_why) == 0);
+
     hex[0]     = '\0';
     cursor     = 0;
     last_digit = -1;
@@ -991,6 +1010,11 @@ int main(void) {
     use_le     = 0;
     hex_len    = 0;
     pending    = 0;
+
+    if (!mmi_ok) {
+        set_notice(mmi_why[0] ? mmi_why : "MMI self-test failed; scalar fallback",
+                   now_ms());
+    }
 
     for (;;) {
         if (state == ST_SOLVE) {

@@ -9,8 +9,8 @@ module anubis_farm #(
     parameter integer LANES         = 4,
     parameter integer JOBFIFO_DEPTH = 64,
     parameter integer RESFIFO_DEPTH = 64,
-    parameter integer JOBW          = 896,
-    parameter integer RESW          = 360
+    parameter integer JOBW          = 1024,
+    parameter integer RESW          = 368
 )(
     input  wire            clk,
     input  wire            rst_n,

@@ -161,7 +161,8 @@ make vectors                     # tb/vec_hxfarm.hex from the C reference (512 c
 make sim                         # Icarus: 2 cores x 3 challenges
 make sim SIM_CORES=4 SIM_JOBS=9  # more of both, still Icarus
 make vsim SIM_CORES=64 VSIM_JOBS=64 VJOBS=4   # Verilator, ~3 min build, seconds per run
-make vsim SIM_CORES=128 VSIM_JOBS=128 VJOBS=2 # the largest run this host builds
+make vsim SIM_CORES=128 VSIM_JOBS=128 VJOBS=2 # the largest run a 16 GB host builds
+make vsim SIM_CORES=512 VSIM_JOBS=512 VJOBS=8 VSPLIT=8000  # 62 GB host
 make area                        # Yosys cells for one core
 ```
 
@@ -174,9 +175,10 @@ hardware walks, and records the first digest with `difficulty` leading zero bits
 
 Verilator's build cost grows with `N_CORES`: 64 cores is ~3 minutes, 128 is ~4,
 and **256 and 512 do not build on a 16 GB host** — a single translation unit's
-`cc1plus` is killed partway through, which is why the largest verified run below
-is 128. The RTL and the parameter are identical at any `N_CORES`; only the C++
-build gets expensive.
+`cc1plus` is killed partway through. On a 62 GB / 56-thread host, 512 cores
+builds with `VJOBS=8 VSPLIT=8000` in **15m35s** (87 CPU-minutes), and the
+512/512 run takes seconds once built. The RTL and the parameter are identical at
+any `N_CORES`; only the C++ build gets expensive.
 
 ## Verification status
 
@@ -188,7 +190,8 @@ build gets expensive.
 | 4 cores, 9 challenges (Verilator, 305,861 cycles) | pass |
 | 64 cores, 64 challenges (Verilator, 323,137 cycles) | pass |
 | 128 cores, 128 challenges (Verilator, 323,137 cycles) | pass |
-| 256 / 512 cores | parameterised; the C++ build exceeds this host's memory |
+| **512 cores, 512 challenges (Verilator, 323,137 cycles)** | **pass** |
+| 256 cores | parameterised; same RTL, build not rerun |
 
 Every check compares the full 32-byte tag against `src/hashx/hashx.c`, not just
 the nonce, and asserts that a range with no solution comes back `status=0`

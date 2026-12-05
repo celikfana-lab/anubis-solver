@@ -17,53 +17,68 @@
 #include "verilated.h"
 
 struct Job {
-    uint32_t    id, diff, off, dig, iters, nonce, status;
-    std::string mid, tail, digest;
+    uint32_t    id, diff, off, dig, base, iters, mode, nonce, status;
+    std::string mid, tail, target, digest;
 };
 
 struct Res {
-    uint32_t    id, nonce, iters, lane, status;
+    uint32_t    id, nonce, iters, lane, status, mode;
     long        cyc;
     std::string digest;
 };
 
-static const int JOBW_WORDS = 28;   // 896 bits
-static const int RESW_WORDS = 12;   // 360 bits
+static const int JOBW_WORDS = 32;   // 1024 bits
+static const int RESW_WORDS = 12;   // 368 bits used of 384
+static const int JOB_BYTES  = 128;
 
 static uint8_t hexpair(const std::string& s, size_t i) {
     return (uint8_t)std::stoul(s.substr(2 * i, 2), nullptr, 16);
 }
 
-// Pack the 896-bit descriptor: id | mid | tail | diff | off | dig | base | iters
+// Set `len` little-endian bits of `v` at big-endian bit offset `bit`
+// (bit 0 is the least significant bit of the whole descriptor).
+static void set_bits_be(uint8_t* buf, int total_bytes, int bit, int len,
+                        uint64_t v) {
+    for (int i = 0; i < len; i++) {
+        if ((v >> i) & 1ull) {
+            int b = bit + i;
+            int idx = total_bytes - 1 - (b / 8);
+            buf[idx] |= (uint8_t)(1u << (b % 8));
+        }
+    }
+}
+
+// Pack the 1024-bit descriptor:
+//   [31:0] id | [287:32] mid | [799:288] tail | [806:800] diff
+//   [812:807] off | [816:813] dig | [848:817] base | [880:849] iters
+//   [882:881] mode | [1010:883] target
 static void build_desc(const Job& j, uint32_t* w) {
-    uint8_t d[112];
+    uint8_t d[JOB_BYTES];
     std::memset(d, 0, sizeof(d));
 
-    // 112-byte big-endian image: bit 0 lives in the LAST byte, so the
-    // least significant field goes at the end.
-    //   d[108..111] id      (bits   0..31)
-    //   d[ 76..107] mid     (bits  32..287)
-    //   d[ 12.. 75] tail    (bits 288..799)
-    //   d[  0.. 11] hi      (bits 800..895)
-    d[108] = (uint8_t)(j.id >> 24);
-    d[109] = (uint8_t)(j.id >> 16);
-    d[110] = (uint8_t)(j.id >> 8);
-    d[111] = (uint8_t)(j.id);
+    d[JOB_BYTES - 4] = (uint8_t)(j.id >> 24);
+    d[JOB_BYTES - 3] = (uint8_t)(j.id >> 16);
+    d[JOB_BYTES - 2] = (uint8_t)(j.id >> 8);
+    d[JOB_BYTES - 1] = (uint8_t)(j.id);
 
-    for (int i = 0; i < 32; i++) d[76 + i] = hexpair(j.mid,  i);
-    for (int i = 0; i < 64; i++) d[12 + i] = hexpair(j.tail, i);
+    for (int i = 0; i < 32; i++) d[JOB_BYTES - 36 + i] = hexpair(j.mid, i);
+    for (int i = 0; i < 64; i++) d[JOB_BYTES - 100 + i] = hexpair(j.tail, i);
 
-    unsigned __int128 hi = 0;
-    hi |= (unsigned __int128)j.diff;
-    hi |= (unsigned __int128)j.off   << 7;
-    hi |= (unsigned __int128)j.dig   << 13;
-    // start every search at nonce 0; j.nonce is the expected *answer*
-    hi |= (unsigned __int128)0 << 17;
-    hi |= (unsigned __int128)j.iters << 49;
-    for (int i = 0; i < 12; i++) d[i] = (uint8_t)(hi >> (8 * (11 - i)));
+    set_bits_be(d, JOB_BYTES, 800, 7, j.diff);
+    set_bits_be(d, JOB_BYTES, 807, 6, j.off);
+    set_bits_be(d, JOB_BYTES, 813, 4, j.dig);
+    set_bits_be(d, JOB_BYTES, 817, 32, j.base);
+    set_bits_be(d, JOB_BYTES, 849, 32, j.iters);
+    set_bits_be(d, JOB_BYTES, 881, 2, j.mode);
+
+    uint64_t th = std::stoull(j.target.substr(0, 16), nullptr, 16);
+    uint64_t tl = std::stoull(j.target.substr(16, 16), nullptr, 16);
+    // Flat bit 883 is target[0] (LSB); the 128-bit value is low-half first.
+    set_bits_be(d, JOB_BYTES, 883, 64, tl);
+    set_bits_be(d, JOB_BYTES, 947, 64, th);
 
     for (int i = 0; i < JOBW_WORDS; i++) {
-        int b = 112 - 4 * (i + 1);
+        int b = JOB_BYTES - 4 * (i + 1);
         w[i] = ((uint32_t)d[b] << 24) | ((uint32_t)d[b + 1] << 16) |
                ((uint32_t)d[b + 2] << 8) | (uint32_t)d[b + 3];
     }
@@ -78,7 +93,9 @@ static bool read_jobs(const char* path, std::vector<Job>& jobs) {
         std::istringstream ss(line);
         Job j;
         ss >> j.id >> j.mid >> j.tail >> j.diff >> j.off >> j.dig
-           >> j.iters >> std::hex >> j.nonce >> j.digest >> std::dec >> j.status;
+           >> std::hex >> j.base >> std::dec >> j.iters
+           >> j.mode >> j.target >> std::hex >> j.nonce
+           >> j.digest >> std::dec >> j.status;
         if (!ss) { std::fprintf(stderr, "bad vector line: %s\n", line.c_str()); return false; }
         jobs.push_back(j);
     }
@@ -133,6 +150,7 @@ int main(int argc, char** argv) {
             r.iters   = top->res_dout[10];
             r.lane    = (uint32_t)top->res_dout[11] & 0x3fu;
             r.status  = ((uint32_t)top->res_dout[11] >> 6) & 1u;
+            r.mode    = ((uint32_t)top->res_dout[11] >> 8) & 3u;
             r.cyc = cyc;
             out.push_back(r);
             top->res_rd = 1;
@@ -158,6 +176,11 @@ int main(int argc, char** argv) {
             errors++;
             continue;
         }
+        if (r->mode != j.mode) {
+            std::printf("FAIL job %u: mode %u, wanted %u\n", j.id, r->mode, j.mode);
+            errors++;
+            continue;
+        }
         if (j.status == 1 && (r->nonce != j.nonce || r->digest != j.digest)) {
             std::printf("FAIL job %u: nonce %08x digest %s (wanted %08x %s)\n",
                         j.id, r->nonce, r->digest.c_str(), j.nonce, j.digest.c_str());
@@ -165,10 +188,11 @@ int main(int argc, char** argv) {
             continue;
         }
         if (j.status == 1)
-            std::printf("ok   job %u  lane %u  nonce %08x  at cycle %ld  digest %s\n",
-                        j.id, r->lane, r->nonce, r->cyc, r->digest.c_str());
+            std::printf("ok   job %u  mode %u  lane %u  nonce %08x  at cycle %ld  digest %s\n",
+                        j.id, r->mode, r->lane, r->nonce, r->cyc, r->digest.c_str());
         else
-            std::printf("ok   job %u  exhausted after %u attempts\n", j.id, r->iters);
+            std::printf("ok   job %u  mode %u  exhausted after %u attempts\n",
+                        j.id, r->mode, r->iters);
     }
 
     std::printf("%s  %zu jobs, %ld cycles\n",

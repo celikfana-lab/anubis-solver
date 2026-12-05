@@ -433,6 +433,27 @@ ANUBIS_API int anubis_goaway_verify(const char *challenge_hex,
                                     const char *token_hex, int difficulty);
 
 /* ------------------------------------------------------------------ *
+ * mCaptcha
+ *
+ * POST /api/v1/pow/config {"key": <sitekey>} returns
+ * {string, difficulty_factor, salt}; POST /api/v1/pow/verify with
+ * {string, result, nonce, key} returns a one-use token. The work is
+ * sha256(salt || u64_le(len(string)) || string || decimal(nonce)); the
+ * first 16 bytes of the digest are a big-endian u128 score that must be
+ * >= u128_max - u128_max / difficulty_factor, and `result` is the
+ * decimal score. mcaptcha_pow() finds the nonce and writes that decimal
+ * string (needs 40 bytes); mcaptcha_verify() re-checks a pair.
+ * ------------------------------------------------------------------ */
+ANUBIS_API int anubis_mcaptcha_pow(const char *salt, const char *string,
+                                   uint32_t difficulty_factor, int threads,
+                                   double budget_ms, uint64_t *out_nonce,
+                                   char *out_result, size_t result_cap,
+                                   double *out_ms);
+ANUBIS_API int anubis_mcaptcha_verify(const char *salt, const char *string,
+                                      uint64_t nonce, const char *result,
+                                      uint32_t difficulty_factor);
+
+/* ------------------------------------------------------------------ *
  * Anubis PCIe card
  *
  * The kernel driver is card/linux/beyond-anubis-solver.ko and exposes

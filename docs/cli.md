@@ -19,6 +19,7 @@ page. Exit code is `0` on success and `1` on a failed request.
 | `--allow-remote-cve` | allow that fast path for non-loopback targets |
 | `--affinity SPEC` | `pcores` (default), `off`, or a mask like `0,2,4,6` |
 | `--no-verify-gpu` | skip the CPU re-check of GPU hits (benchmarking only) |
+| `--mcaptcha SITEKEY` | treat `URL` as an mCaptcha origin, solve one config, print the token |
 
 ## Examples
 
@@ -31,6 +32,10 @@ python3 anubis_solver.py https://example.com --impersonate chrome --threads 4
 
 # pin to the P-cores and use a debug build
 python3 anubis_solver.py https://example.com --lib ./libanubis_solver.so
+
+# solve one mCaptcha configuration and print the form field
+python3 anubis_solver.py https://mcaptcha.example \
+    --mcaptcha pHy0AktWyOKuxZDzFfoaewncWecCHo23
 ```
 
 GPU acceleration is controlled by environment variables, not flags:

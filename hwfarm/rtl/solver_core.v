@@ -6,8 +6,8 @@
 `timescale 1ns/1ps
 module solver_core #(
     parameter integer LANES = 4,
-    parameter integer JOBW  = 896,
-    parameter integer RESW  = 360
+    parameter integer JOBW  = 1024,
+    parameter integer RESW  = 368
 )(
     input  wire          clk,
     input  wire          rst_n,
@@ -29,6 +29,8 @@ module solver_core #(
     wire [3:0]   digits   = job[816:813];
     wire [31:0]  bcd_base = job[848:817];
     wire [31:0]  max_it   = job[880:849];
+    wire [1:0]   mode     = job[882:881];
+    wire [127:0] target   = job[1010:883];
 
     // Latched copy so the lanes keep their context for the whole search.
     reg [255:0] l_mid;
@@ -37,6 +39,8 @@ module solver_core #(
     reg [5:0]   l_off;
     reg [3:0]   l_dig;
     reg [31:0]  l_base, l_max;
+    reg [1:0]   l_mode;
+    reg [127:0] l_target;
 
     // During the start cycle the lanes must see the incoming job, not the
     // (still stale) latched copy.
@@ -47,6 +51,8 @@ module solver_core #(
     wire [3:0]   cur_dig  = start ? digits   : l_dig;
     wire [31:0]  cur_base = start ? bcd_base : l_base;
     wire [31:0]  cur_max  = start ? max_it   : l_max;
+    wire [1:0]   cur_mode = start ? mode     : l_mode;
+    wire [127:0] cur_targ = start ? target   : l_target;
 
     // ---- lanes -----------------------------------------------------------
     wire [LANES-1:0]  hit_v, done_v;
@@ -54,14 +60,12 @@ module solver_core #(
     wire [255:0]      lane_digest [0:LANES-1];
     wire [31:0]       lane_iters  [0:LANES-1];
 
-    localparam [31:0] STRIDE_BCD = to_bcd(LANES);
-
     genvar gi;
     generate
         for (gi = 0; gi < LANES; gi = gi + 1) begin : g_lane
             pow_lane #(
-                .STRIDE_BCD (STRIDE_BCD),
-                .LANE_BCD   (to_bcd(gi))
+                .LANE_ID    (gi),
+                .LANE_COUNT (LANES)
             ) u_lane (
                 .clk          (clk),
                 .rst_n        (rst_n),
@@ -73,6 +77,8 @@ module solver_core #(
                 .nonce_digits (cur_dig),
                 .bcd_base     (cur_base),
                 .max_iters    (cur_max),
+                .mode         (cur_mode),
+                .target       (cur_targ),
                 .hit          (hit_v[gi]),
                 .hit_nonce    (lane_nonce[gi]),
                 .hit_digest   (lane_digest[gi]),
@@ -112,8 +118,11 @@ module solver_core #(
     reg [255:0] r_digest;
     reg [5:0]  r_lane;
     reg        r_status;
+    reg [1:0]  r_mode;
 
-    assign res = {1'b0, r_status, r_lane, r_iters, r_digest, r_nonce, r_job};
+    // [367:362] spare, [361:360] mode, [359] spare, [358] status
+    assign res = {6'd0, r_mode, 1'b0, r_status, r_lane, r_iters,
+                  r_digest, r_nonce, r_job};
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -127,6 +136,7 @@ module solver_core #(
             r_digest  <= 256'd0;
             r_lane    <= 6'd0;
             r_status  <= 1'b0;
+            r_mode    <= 2'd0;
         end else begin
             case (state)
                 IDLE: begin
@@ -139,6 +149,8 @@ module solver_core #(
                         l_dig  <= digits;
                         l_base <= bcd_base;
                         l_max  <= max_it;
+                        l_mode <= mode;
+                        l_target <= target;
                         r_job  <= job_id;
                         busy   <= 1'b1;
                         state  <= RUN;
@@ -152,6 +164,7 @@ module solver_core #(
                         r_iters  <= sel_iters;
                         r_lane   <= sel_lane;
                         r_status <= 1'b1;
+                        r_mode   <= cur_mode;
                         state    <= REP;
                     end else if (&done_v) begin
                         dcount <= 6'd0;
@@ -168,6 +181,7 @@ module solver_core #(
                         r_iters  <= sel_iters;
                         r_lane   <= sel_lane;
                         r_status <= 1'b1;
+                        r_mode   <= cur_mode;
                         state    <= REP;
                     end else if (dcount == 6'd63) begin
                         r_nonce  <= 32'd0;
@@ -175,6 +189,7 @@ module solver_core #(
                         r_iters  <= l_max;
                         r_lane   <= 6'd0;
                         r_status <= 1'b0;
+                        r_mode   <= l_mode;
                         state    <= REP;
                     end else begin
                         dcount <= dcount + 6'd1;

@@ -51,23 +51,29 @@ $(VEC): $(B)/gen_vectors
 vectors: $(VEC)
 
 # ---- Icarus: the whole farm, small ------------------------------------
-$(B)/tb_hxfarm: tb/tb_hxfarm.v $(RTL) $(VEC) | $(B)
+# geometry in the name so changing SIM_CORES/SIM_JOBS rebuilds
+SIMTAG = $(SIM_CORES)x$(SIM_JOBS)
+$(B)/tb_hxfarm_$(SIMTAG): tb/tb_hxfarm.v $(RTL) $(VEC) | $(B)
 	$(IVERILOG) $(IVFLAGS) -Ptb_hxfarm.N_CORES=$(SIM_CORES) \
 	  -Ptb_hxfarm.NJOBS=$(SIM_JOBS) -o $@ tb/tb_hxfarm.v $(RTL)
 
-sim: $(B)/tb_hxfarm
-	$(VVP) $(B)/tb_hxfarm
+sim: $(B)/tb_hxfarm_$(SIMTAG)
+	$(VVP) $(B)/tb_hxfarm_$(SIMTAG)
 
 # ---- Verilator: the same farm, fast -----------------------------------
-VFLAGS = --cc --exe --build -j $(VJOBS) -O3 -Wno-fatal -Irtl -CFLAGS -O2 \
+VFLAGS = --cc --exe --build -j $(VJOBS) -O3 -Wno-fatal -I$(CURDIR)/rtl -CFLAGS -O2 \
          --output-split $(VSPLIT) --output-split-cfuncs $(VSPLIT) \
          --top-module hxfarm -GN_CORES=$(SIM_CORES) \
          -GJOBFIFO_DEPTH=64 -GPROGFIFO_DEPTH=64 -GRESFIFO_DEPTH=64
 
 VDIR = $(B)/obj_hxfarm_$(SIM_CORES)
 
+# Absolute paths: Verilator's generated make runs inside --Mdir, so relative
+# source/include paths break on older/system Verilator builds.
+VSIM_SRCS = $(CURDIR)/tb/sim_hxfarm.cpp $(abspath $(RTL))
+
 $(VDIR)/Vhxfarm: $(RTL) tb/sim_hxfarm.cpp $(VEC) | $(B)
-	$(VERILATOR) $(VFLAGS) --Mdir $(VDIR) -o Vhxfarm tb/sim_hxfarm.cpp $(RTL)
+	$(VERILATOR) $(VFLAGS) --Mdir $(abspath $(VDIR)) -o Vhxfarm $(VSIM_SRCS)
 
 vsim: $(VDIR)/Vhxfarm
 	./$(VDIR)/Vhxfarm $(VEC) $(VSIM_JOBS)

@@ -163,6 +163,35 @@ print(sol.epoch, sol.nonce, sol.payload["sig"])
 `crowdsec_submit`; `solver.crowdsec_js` is False in a `QUICKJS=0` build. The key
 rotates per epoch (5 minutes by default) — extract it once and reuse it.
 
+## mCaptcha
+
+```python
+from anubis_solver import MCaptchaClient, MCAPTCHA_TOKEN_FIELD
+
+with MCaptchaClient("https://mcaptcha.example") as client:
+    solution = client.solve(sitekey="pHy0AktWyOKuxZDzFfoaewncWecCHo23")
+    print(solution.token)                    # the one-use token
+    print(f"{MCAPTCHA_TOKEN_FIELD}={solution.token}")
+```
+
+One configuration at a time:
+
+```python
+from anubis_solver import AnubisSolver, MCaptchaChallenge
+
+challenge = MCaptchaChallenge(salt, string, difficulty_factor, sitekey=key)
+solution = challenge.solve(AnubisSolver(threads=8))
+print(solution.nonce, solution.result, solution.elapsed_ms)
+
+# post solution.payload(key) to /api/v1/pow/verify, then:
+print(solution.token)
+```
+
+`AnubisSolver.mcaptcha_pow(salt, string, difficulty_factor)` returns
+`(nonce, decimal_result, ms)`, and `mcaptcha_verify(...)` mirrors the server's
+checks. The factor is a rate (`5000` is about 5000 hashes), not a bit count; see
+[mcaptcha.md](mcaptcha.md).
+
 ## Examples
 
 - [`examples/basic.py`](../examples/basic.py) — fetch a page.

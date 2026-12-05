@@ -1,4 +1,4 @@
-# hwfarm — 1024 Anubis challenges, 1024 independent solver cores
+# hwfarm — 1024 independent solver cores, four protocols
 
 `hwfarm/` is the high-throughput counterpart to `beyond/`. Where `beyond/` is
 one challenge solved one hash at a time, this is a farm: a queue of challenges
@@ -32,6 +32,32 @@ does not care.
 
 `difficulty` is in nibbles, so 4 means a 16-bit proof (~65k hashes expected),
 not a 4-bit proof.
+
+### The four protocols
+
+Every core can run any of these; the job's 2-bit `mode` selects one. The
+pipeline is unchanged — only the nonce encoding and the hit test differ.
+
+| mode | message | nonce | hit |
+|---|---|---|---|
+| `anubis` | `challenge_ascii \|\| decimal` | zero-padded decimal, 4-bit digits | `difficulty` leading zero **nibbles** |
+| `crowdsec` | `salt_ascii \|\| base36` | zero-padded base36, 5 × 6-bit digits | `difficulty` leading zero **bits** |
+| `goaway` | `challenge_bytes \|\| nonce` | raw 8-byte little-endian | `difficulty` leading zero **bits** |
+| `mcaptcha` | `salt \|\| u64_le(len) \|\| string \|\| decimal` | canonical decimal band, 4-bit digits | digest[0..16] as big-endian u128 >= `target` |
+
+Notes:
+
+- **Base36 digits need 6 bits** (0..35), not a nibble. The base36 counter is
+  five 6-bit digits, 36^5-1 = 60,466,175, which covers the AppSec gate's
+  18/20/22-bit levels with room to spare. Decimal stays 8 × 4-bit digits.
+- Anubis and CrowdSec hash the nonce **string as submitted**, so zero padding
+  is legal. mCaptcha hashes the canonical decimal (`nonce.to_string()`), so the
+  host uses a band starting at 10^(w-1); every value in the band has exactly
+  `w` digits and no leading zero.
+- go-away's nonce is the raw 8 bytes, not text. The lane byte-reverses the
+  counter into the tail.
+- Each core runs one job at a time, and a core can switch modes from job to
+  job. Nothing is wired per protocol.
 
 ## Architecture
 
@@ -179,34 +205,39 @@ sustained multi-tenant load.
 
 ## Host contract
 
-A job (896-bit descriptor, `rtl/farm_defs.vh`) carries:
+A job (1024-bit descriptor, `rtl/farm_defs.vh`) carries:
 
 | field | meaning |
 |---|---|
 | `job_id` | echoed back in the result |
 | `midstate` | chaining value after all complete 64-byte blocks |
 | `tail` | the final 64-byte block, nonce bytes **zeroed** |
-| `difficulty` | leading zero nibbles, 0..64 |
-| `nonce_off` | byte offset of the nonce text in `tail` |
-| `nonce_digits` | fixed decimal width, 1..8 |
-| `bcd_base` | starting nonce, packed BCD |
+| `difficulty` | Anubis nibbles, or CrowdSec/go-away bits, 0..64 |
+| `nonce_off` | byte offset of the nonce field in `tail` |
+| `nonce_digits` | fixed field width, 1..8 |
+| `bcd_base` | starting nonce, packed in the mode's radix (base36 is 6-bit digits) |
 | `max_iters` | attempts per lane before giving up |
+| `mode` | 0 Anubis, 1 CrowdSec, 2 go-away, 3 mCaptcha |
+| `target` | mCaptcha u128 threshold, big-endian |
 
 Requirements the host must satisfy:
 
-1. **Fixed-width nonce.** The whole job uses one decimal width, zero-padded.
-2. **One tail block.** `len(challenge) + nonce_digits` must leave the final block
+1. **Fixed-width nonce field.** Anubis/CrowdSec may zero-pad. mCaptcha uses a
+   canonical band (`10^(w-1)..10^w-1`) so the fixed width has no leading zero.
+2. **One tail block.** `len(prefix) + nonce_len` must leave the final block
    with at most 55 data bytes so the padding fits. Move every complete 64-byte
-   block into the midstate; typical 32- or 64-byte Anubis challenges plus an
-   8-digit nonce satisfy this.
-3. `nonce_off + nonce_digits <= 64`.
-4. `difficulty <= 64`, and the searched range must actually contain a solution.
+   block into the midstate.
+3. `nonce_off + nonce_len <= 64`.
+4. `difficulty <= 64` for modes 0–2; mode 3 uses `target` instead.
+5. The searched range must actually contain a solution.
 
-`tools/mkjob.py` builds the descriptor and checks rules 1–3 for you.
+`tools/mkjob.py` builds the descriptor for all four modes and checks 1–3.
 
-A result is `{job_id, nonce (BCD), digest, iters, lane, status}`; `status=1`
-means found, `0` means the range was exhausted. Submit the nonce as the
-zero-padded decimal string (BCD digits rendered back to ASCII).
+A result is `{job_id, nonce, digest, iters, lane, status, mode}`; `status=1`
+means found, `0` means the range was exhausted. The host renders the nonce:
+zero-padded decimal/base36 for the text modes, or the integer/LE-token for
+go-away. `nonce` is the packed digit image for text modes; base36 digits are
+6 bits each.
 
 ## Running it
 
@@ -216,7 +247,11 @@ make sim            # Icarus: all three testbenches, 1 core x 1 lane
 make vsim           # Verilator: the same farm, ~100x faster
 make vsim SIM_CORES=32 SIM_LANES=2 VJOBS=4   # 64 lanes, 64 challenges
 make area           # Yosys flop/gate count for one lane
-python3 tools/mkjob.py --challenge <hex> --digits 8 --difficulty 5
+
+python3 tools/mkjob.py --mode anubis   --challenge <text> --digits 8 --difficulty 5
+python3 tools/mkjob.py --mode crowdsec --salt <32-hex>   --digits 5 --difficulty 12
+python3 tools/mkjob.py --mode goaway   --challenge-hex <64-hex> --difficulty 12
+python3 tools/mkjob.py --mode mcaptcha --salt <salt> --string <s> --factor 200
 ```
 
 Icarus is fine for the small unit benches, but it crawls on the farm: one
@@ -232,7 +267,8 @@ main automatically and would also work with the plain Verilog testbench.
 
 1024 cores x 4 lanes is 262,144 pipeline stages; that is a different order of
 simulation problem and is not attempted here. The parameterisation is the
-point, and the logic is the same at 64 cores as at 1024.
+point, and the logic is the same at 64 cores as at 1024. The largest run in
+this tree is 64 cores x 2 lanes (128 lanes) on a 62 GB / 56-thread host.
 
 ## Verification status
 
@@ -240,11 +276,14 @@ point, and the logic is the same at 64 cores as at 1024.
 |---|---|
 | `tb_sha256_pipe` — `""`, `"abc"`, 3 back-to-back blocks at 1/clock | pass |
 | `tb_bcd` — decimal carries, wraparound, lane stride | pass |
-| `tb_anubis_farm` — 3 real challenges on independent cores, plus an exhausted range | pass |
+| `tb_anubis_farm` — all four protocols on independent cores, plus an exhausted range | pass |
 | nonce field at offset 0 and 32, 6- and 8-digit fields | pass |
-| 4 cores x 2 lanes, 3 challenges in flight concurrently (Icarus) | pass |
-| 4 cores x 2 lanes, 64 challenges (16 dispatch waves, Verilator) | pass |
-| 32 cores x 2 lanes, 64 challenges (2 waves, 8512 cycles, Verilator) | pass |
+| Anubis (decimal), CrowdSec (base36), go-away (LE64), mCaptcha (u128 target) | pass |
+| 1 core x 1 lane, all seven protocol jobs (Icarus) | pass |
+| 4 cores x 2 lanes, all four modes in flight concurrently (Icarus) | pass |
+| 4 cores x 2 lanes, 67 jobs (Verilator) | pass |
+| 32 cores x 2 lanes, 67 jobs, 8512 cycles (Verilator) | pass |
+| 64 cores x 2 lanes, 67 jobs, 8512 cycles (Verilator, 56-thread server) | pass |
 
 The farm bench asserts the full digest byte-for-byte against an independent
 Python SHA-256, asserts the exact first valid nonce, and asserts that a range

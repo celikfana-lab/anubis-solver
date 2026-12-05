@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Generate deterministic Anubis PoW vectors for the hwfarm testbenches.
+"""Generate deterministic PoW vectors for the hwfarm testbenches.
 
-Protocol (from the real implementation, lib/challenge/proofofwork/proofofwork.go):
-    message  = bytes(randomData_ascii) || bytes(nonce_string)
-    response = lowercase hex sha256(message)
-    hit      = response starts with `difficulty` '0' characters   (nibbles)
+Four modes, all one SHA-256 block on the hardware:
 
-The nonce is zero-padded to a fixed width. The server hashes the raw
-nonce string and only calls strconv.Atoi() to check it is an integer,
-so "00001234" is accepted and is exactly as valid as "1234".
+  anubis     sha256(challenge_ascii || zero-padded decimal nonce)
+             hit: `difficulty` leading zero hex nibbles
+  crowdsec   sha256(salt_ascii || zero-padded base36 nonce)
+             hit: `difficulty` leading zero bits
+  goaway     sha256(challenge_bytes || nonce_le64)
+             hit: `difficulty` leading zero bits
+  mcaptcha   sha256(salt || u64_le(len) || string || decimal nonce)
+             hit: digest[0:16] as big-endian u128 >= target
+
+The Anubis and CrowdSec servers hash the raw nonce string, so zero padding is
+legal. mCaptcha hashes the canonical decimal text, so its job uses a band that
+starts at 10^(width-1): every value in the band has exactly `width` digits.
 
 Emits:
     tb/vec_jobs.vh    Verilog localparams (Icarus benches)
@@ -16,6 +22,7 @@ Emits:
 """
 import hashlib
 import os
+import struct
 
 K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -27,6 +34,13 @@ K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a
      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]
 IV = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]
 M = 0xffffffff
+
+MODE_ANUBIS = 0
+MODE_CROWDSEC = 1
+MODE_GOAWAY = 2
+MODE_MCAPTCHA = 3
+
+DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
 def rotr(x, n):
@@ -67,61 +81,119 @@ def leading_zero_nibbles(digest: bytes) -> int:
     return n
 
 
-def descriptor(challenge: str, digits: int):
-    """Return (midstate, zeroed tail block, nonce byte offset)."""
-    ch = challenge.encode()
-    total = len(ch) + digits
-    assert total % 64 <= 55, "tail must fit one block; pick another digit width"
+def leading_zero_bits(digest: bytes) -> int:
+    n = 0
+    for byte in digest:
+        if byte == 0:
+            n += 8
+            continue
+        n += 8 - byte.bit_length()
+        break
+    return n
+
+
+def render(value: int, width: int, radix: int) -> str:
+    """Zero-padded digits, most significant first."""
+    digits = []
+    for _ in range(width):
+        digits.append(value % radix)
+        value //= radix
+    return ''.join(DIGITS[d] for d in reversed(digits))
+
+
+def packed_digits(value: int, width: int, radix: int,
+                  digit_bits: int = 4) -> int:
+    """The hardware counter image, LSB digit first.
+
+    Decimal digits are 4 bits; base36 digits need 6 bits (0..35).
+    """
+    out = 0
+    for i in range(width):
+        out |= (value % radix) << (digit_bits * i)
+        value //= radix
+    return out
+
+
+def mcaptcha_target(factor: int) -> int:
+    top = (1 << 128) - 1
+    return top - top // factor
+
+
+def descriptor(prefix: bytes, nonce_len: int):
+    """Return (midstate, zeroed tail block, nonce byte offset).
+
+    The nonce field is zeroed; the lane ORs the rendered text or LE bytes in.
+    """
+    total = len(prefix) + nonce_len
+    assert total % 64 <= 55, f"message {total} bytes does not fit one block"
     pad = b'\x80' + b'\x00' * ((55 - total) % 64) + (total * 8).to_bytes(8, 'big')
-    full = ch + b'0' * digits + pad
+    full = prefix + b'\x00' * nonce_len + pad
     nblocks = len(full) // 64
     h = IV
     for i in range(nblocks - 1):
         h = compress(h, full[64*i:64*i+64])
     tail = full[64*(nblocks-1):]
     mid = int.from_bytes(b''.join(int(x).to_bytes(4, 'big') for x in h), 'big')
-    off = len(ch) - 64 * (nblocks - 1)
-    t = int.from_bytes(tail, 'big')
-    mask = 0
-    for i in range(digits):
-        mask |= 0xFF << (8 * (63 - (off + i)))
-    t &= ~mask & ((1 << 512) - 1)
-    return mid, t, off
+    off = len(prefix) - 64 * (nblocks - 1)
+    assert 0 <= off and off + nonce_len <= 64, "nonce crosses the block boundary"
+    return mid, int.from_bytes(tail, 'big'), off
 
 
-def first_hit(challenge: str, digits: int, difficulty: int, lanes: int, max_iters: int):
-    ch = challenge.encode()
+def first_hit(prefix: bytes, nonce_len: int, render_nonce, hit,
+              start: int, lanes: int, max_iters: int):
+    """Hardware order: iteration it, lane k -> nonce start + it*lanes + k."""
     for it in range(max_iters):
         for k in range(lanes):
-            n = it * lanes + k
-            d = hashlib.sha256(ch + f"{n:0{digits}d}".encode()).digest()
-            if leading_zero_nibbles(d) >= difficulty:
-                return n, d, it, k
+            n = start + it * lanes + k
+            payload = render_nonce(n)
+            digest = hashlib.sha256(prefix + payload).digest()
+            if hit(digest):
+                return n, digest, it, k
     return None
 
 
-def emit(jobs, name, challenge, digits, difficulty, lanes, max_iters, out):
-    mid, tail, off = descriptor(challenge, digits)
-    hit = first_hit(challenge, digits, difficulty, lanes, max_iters)
-    assert hit, f"{name}: no solution inside {max_iters} iterations"
-    nonce, d, it, k = hit
-    bcd = int(f"{nonce:08d}", 16)
+def emit(out, jobs, name, prefix, nonce_len, render_nonce, hit, mode,
+         difficulty, start, lanes, max_iters, target=0):
+    mid, tail, off = descriptor(prefix, nonce_len)
+    found = first_hit(prefix, nonce_len, render_nonce, hit, start,
+                      lanes, max_iters)
+    assert found, f"{name}: no solution inside {max_iters} iterations"
+    nonce, digest, it, k = found
+    if mode == MODE_GOAWAY:
+        packed = nonce
+        base = start
+    else:
+        bits = 6 if mode == MODE_CROWDSEC else 4
+        packed = packed_digits(nonce, nonce_len, 36 if bits == 6 else 10, bits)
+        base = packed_digits(start, nonce_len, 36 if bits == 6 else 10, bits)
 
-    out.write(f"// {name}: {challenge} digits={digits} diff={difficulty} lanes={lanes}\n")
+    out.write(f"// {name}: mode={mode} width={nonce_len} diff={difficulty} "
+              f"start={start} lanes={lanes}\n")
     out.write(f"localparam [255:0] {name}_MID    = 256'h{hx(mid,256)};\n")
     out.write(f"localparam [511:0] {name}_TAIL   = 512'h{hx(tail,512)};\n")
     out.write(f"localparam integer {name}_OFF    = {off};\n")
-    out.write(f"localparam integer {name}_DIG    = {digits};\n")
+    out.write(f"localparam integer {name}_DIG    = {nonce_len};\n")
     out.write(f"localparam integer {name}_DIFF   = {difficulty};\n")
+    out.write(f"localparam integer {name}_MODE   = {mode};\n")
+    out.write(f"localparam [127:0] {name}_TARGET = 128'h{hx(target,128)};\n")
+    out.write(f"localparam [31:0]  {name}_BASE   = 32'h{base:08x};\n")
     out.write(f"localparam [31:0]  {name}_ITERS  = 32'd{max_iters};\n")
-    out.write(f"localparam [31:0]  {name}_NONCE  = 32'h{bcd:08x};  // decimal {nonce:08d}\n")
-    out.write(f"localparam [255:0] {name}_DIGEST = 256'h{d.hex()};\n")
+    out.write(f"localparam [31:0]  {name}_NONCE  = 32'h{packed:08x};\n")
+    out.write(f"localparam [255:0] {name}_DIGEST = 256'h{digest.hex()};\n")
     out.write(f"// found at iteration {it}, lane {k}\n\n")
 
-    jobs.append(dict(id=len(jobs), mid=mid, tail=tail, diff=difficulty, off=off,
-                     dig=digits, iters=max_iters, nonce=bcd,
-                     digest=d.hex(), status=1))
-    return nonce, d.hex(), it, k
+    jobs.append(dict(id=len(jobs), mid=mid, tail=tail, diff=difficulty,
+                     off=off, dig=nonce_len, base=base, iters=max_iters,
+                     mode=mode, target=target, nonce=packed,
+                     digest=digest.hex(), status=1))
+    return nonce, digest.hex(), it, k
+
+
+def anubis(challenge: str, digits: int, difficulty: int, lanes: int,
+           max_iters: int):
+    prefix = challenge.encode()
+    return (prefix, digits, lambda n: render(n, digits, 10).encode(),
+            lambda d: leading_zero_nibbles(d) >= difficulty, difficulty)
 
 
 def main():
@@ -129,46 +201,87 @@ def main():
     vh = os.path.join(here, "..", "tb", "vec_jobs.vh")
     txt = os.path.join(here, "..", "tb", "vec_jobs.txt")
     jobs = []
+    reports = []
 
     with open(vh, "w") as f:
         f.write("// AUTO-GENERATED by tools/gen_vectors.py -- do not edit\n\n")
-        r0 = emit(jobs, "JOB0", "9f2c1e7ab34d5068c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f708192",
-                  8, 3, 2, 6000, f)
-        r1 = emit(jobs, "JOB1", "0123456789abcdef0123456789abcdef",
-                  8, 2, 2, 4000, f)
-        r2 = emit(jobs, "JOB2", "deadbeefcafebabe0011223344556677",
-                  6, 3, 2, 8000, f)
+        for name, ch, digits, diff, iters in (
+            ("JOB0", "9f2c1e7ab34d5068c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f708192", 8, 3, 6000),
+            ("JOB1", "0123456789abcdef0123456789abcdef", 8, 2, 4000),
+            # 6111 needs more than 6000 one-lane iterations; the two-lane hit
+            # arrives at 3055, so keep the budget large enough for one lane.
+            ("JOB2", "deadbeefcafebabe0011223344556677", 6, 3, 8000),
+        ):
+            p, w, r, h, d = anubis(ch, digits, diff, 2, iters)
+            reports.append(emit(f, jobs, name, p, w, r, h, MODE_ANUBIS, d,
+                                0, 2, iters))
 
-    # a job with no solution in range: difficulty 8 (32 bits) in 32 attempts
-    base = jobs[0]
-    jobs.append(dict(id=3, mid=base['mid'], tail=base['tail'], diff=8,
-                     off=base['off'], dig=base['dig'], iters=32,
-                     nonce=0, digest="0"*64, status=0))
+        # exhaustion: difficulty 8 nibbles in 32 attempts
+        base = jobs[0]
+        jobs.append(dict(id=3, mid=base['mid'], tail=base['tail'], diff=8,
+                         off=base['off'], dig=base['dig'], base=0,
+                         iters=32, mode=MODE_ANUBIS, target=0, nonce=0,
+                         digest="0" * 64, status=0))
+        f.write("// JOB3 is pushed by the testbench as an exhaustion case\n\n")
 
-    # bulk jobs for the Verilator harness: enough challenges to fill a farm of
-    # many cores at once. Deterministic, so the vectors are reproducible.
+        # CrowdSec: 32-char ASCII salt, zero-padded base36 nonce, bit rule
+        cs_salt = "0123456789abcdef0123456789abcdef"
+        cs_width = 5
+        cs_diff = 12
+        emit(f, jobs, "JOB4", cs_salt.encode(), cs_width,
+             lambda n: render(n, cs_width, 36).encode(),
+             lambda d: leading_zero_bits(d) >= cs_diff,
+             MODE_CROWDSEC, cs_diff, 0, 2, 40000)
+
+        # go-away: 32-byte challenge, raw LE64 nonce, bit rule
+        ga_ch = bytes.fromhex(
+            "9f2c1e7ab34d5068c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f708192")
+        ga_diff = 12
+        emit(f, jobs, "JOB5", ga_ch, 8,
+             lambda n: n.to_bytes(8, "little"),
+             lambda d: leading_zero_bits(d) >= ga_diff,
+             MODE_GOAWAY, ga_diff, 0, 2, 40000)
+
+        # mCaptcha: canonical decimal band 1000..9999, u128 score target
+        mc_salt = "hwfarm-mcaptcha-salt"
+        mc_string = "challenge-string"
+        mc_prefix = (mc_salt.encode() + struct.pack("<Q", len(mc_string))
+                     + mc_string.encode())
+        mc_width = 4
+        mc_factor = 200
+        mc_target = mcaptcha_target(mc_factor)
+        emit(f, jobs, "JOB6", mc_prefix, mc_width,
+             lambda n: render(n, mc_width, 10).encode(),
+             lambda d: int.from_bytes(d[:16], "big") >= mc_target,
+             MODE_MCAPTCHA, 0, 10 ** (mc_width - 1), 2, 4000, target=mc_target)
+
+    # bulk Anubis jobs for the Verilator harness
     for i in range(60):
         ch = hashlib.sha256(f"hwfarm-job-{i}".encode()).hexdigest()
-        mid, tail, off = descriptor(ch, 8)
-        hit = first_hit(ch, 8, 3, 4, 100000)
-        assert hit, f"bulk job {i} unsolved"
-        nonce, d, _it, _k = hit
-        # a lane count of 1 is the worst case: it needs `nonce` attempts
-        jobs.append(dict(id=4 + i, mid=mid, tail=tail, diff=3, off=off,
-                         dig=8, iters=nonce + 64, nonce=int(f"{nonce:08d}", 16),
-                         digest=d.hex(), status=1))
+        prefix, width, render_nonce, hit, _d = anubis(ch, 8, 3, 4, 100000)
+        mid, tail, off = descriptor(prefix, width)
+        found = first_hit(prefix, width, render_nonce, hit, 0, 4, 100000)
+        assert found, f"bulk job {i} unsolved"
+        nonce, digest, _it, _k = found
+        jobs.append(dict(id=4 + i + 3, mid=mid, tail=tail, diff=3, off=off,
+                         dig=width, base=0, iters=nonce + 64,
+                         mode=MODE_ANUBIS, target=0,
+                         nonce=packed_digits(nonce, width, 10, 4),
+                         digest=digest.hex(), status=1))
 
     with open(txt, "w") as f:
-        f.write("# id mid_hex tail_hex diff off dig iters nonce_bcd_hex digest_hex status\n")
+        f.write("# id mid_hex tail_hex diff off dig base_hex iters mode "
+                "target_hex nonce_hex digest_hex status\n")
         for j in jobs:
             f.write(f"{j['id']} {j['mid']:064x} {j['tail']:0128x} {j['diff']} "
-                    f"{j['off']} {j['dig']} {j['iters']} {j['nonce']:08x} "
+                    f"{j['off']} {j['dig']} {j['base']:08x} {j['iters']} "
+                    f"{j['mode']} {j['target']:032x} {j['nonce']:08x} "
                     f"{j['digest']} {j['status']}\n")
 
     print("wrote", vh)
     print("wrote", txt)
-    for i, r in enumerate((r0, r1, r2)):
-        print(f"  JOB{i}: first nonce={r[0]} digest={r[1]} iter={r[2]} lane={r[3]}")
+    for i, r in enumerate(reports):
+        print(f"  JOB{i}: nonce={r[0]} digest={r[1]} iter={r[2]} lane={r[3]}")
     print("  JOB3: exhaustion case")
 
 

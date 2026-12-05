@@ -1416,7 +1416,8 @@ static int batch_meatrider(const batch_ctx *c, uint64_t nonce, uint32_t stride,
 
 enum solve_mode {
     MODE_NIBBLES = 0,
-    MODE_BITS = 1
+    MODE_BITS = 1,
+    MODE_TARGET = 2       /* digest[0..16] as u128 >= job->target */
 };
 
 typedef struct {
@@ -1425,6 +1426,8 @@ typedef struct {
     int mode;
     int difficulty;
     int threads;
+    uint64_t nonce_start;   /* first candidate per worker (mCaptcha uses 1) */
+    uint8_t target[16];     /* MODE_TARGET: big-endian u128 floor, inclusive */
     unsigned check_mask;    /* deadline check cadence: 0 = every iteration */
     int batch_kind;         /* BATCH_* fast path, 0 = scalar only */
     int batch_lanes;        /* 8 (AVX2) or 16 (AVX-512) */
@@ -1444,12 +1447,22 @@ typedef struct {
     int tid;
 } worker_arg;
 
+/* A hit test for one digest. MODE_BITS counts leading zero bits; MODE_TARGET
+ * compares the first 16 bytes, read as a big-endian u128, against the target.
+ * The comparison is inclusive: mCaptcha accepts score >= target. */
+static inline int digest_ok(const solve_job *job, const uint8_t digest[32]) {
+    if (job->mode == MODE_TARGET) {
+        return memcmp(digest, job->target, 16) >= 0;
+    }
+    return bits_ok(digest, job->difficulty);
+}
+
 static void worker_loop(solve_job *job, int tid) {
     uint8_t digest[32];
     uint64_t iters = 0;
 
     if (job->mode == MODE_NIBBLES) {
-        uint64_t nonce = (uint64_t)tid;
+        uint64_t nonce = (uint64_t)tid + job->nonce_start;
 
         for (;;) {
             if (job->stop) {
@@ -1510,7 +1523,7 @@ static void worker_loop(solve_job *job, int tid) {
             }
         }
     } else {
-        uint64_t nonce = (uint64_t)tid;
+        uint64_t nonce = (uint64_t)tid + job->nonce_start;
 
         for (;;) {
             if (job->stop) {
@@ -1582,7 +1595,7 @@ static void worker_loop(solve_job *job, int tid) {
                 job->stop = 1;
                 return;
             }
-            if (bits_ok(digest, job->difficulty)) {
+            if (digest_ok(job, digest)) {
                 pthread_mutex_lock(&job->mu);
                 if (!job->found) {
                     job->found = 1; job->stop = 1;
@@ -4819,6 +4832,191 @@ int anubis_goaway_verify(const char *challenge_hex, const char *token_hex,
     sha256_update(&c, token, token_len);
     sha256_final(&c, digest);
     return bits_ok(digest, difficulty) ? ANUBIS_OK : ANUBIS_ERR_UNSOLVED;
+}
+
+/* ------------------------------------------------------------------ */
+/* mCaptcha SHA-256 proof of work                                     */
+/*                                                                    */
+/* mCaptcha's protocol is one endpoint pair: POST /api/v1/pow/config   */
+/* {"key": <sitekey>} returns {string, difficulty_factor, salt}, and   */
+/* POST /api/v1/pow/verify with {string, result, nonce, key} returns   */
+/* a one-use token. The work is mcaptcha_pow_sha256 (bincode 1.x /     */
+/* libmcaptcha):                                                       */
+/*                                                                    */
+/*   input = salt || u64_le(len(string)) || string || decimal(nonce)   */
+/*   score = sha256(input)[0..16], big-endian, as a u128               */
+/*   target = u128_max - u128_max / difficulty_factor                  */
+/*   valid  = score >= target and result == decimal(score)             */
+/*                                                                    */
+/* This is not a leading-zero-bits test like Anubis/CrowdSec: the      */
+/* factor is a fraction of the 128-bit space (factor 5000 means about  */
+/* one hash in 5000), so the search compares against a target value.   */
+/* ------------------------------------------------------------------ */
+
+/* target = u128_max - floor(u128_max / factor), big-endian. factor >= 1. */
+static void mcaptcha_target(uint32_t factor, uint8_t target[16]) {
+    uint8_t maxv[16], quot[16];
+    uint64_t rem = 0;
+    int borrow = 0;
+    int i;
+
+    memset(maxv, 0xff, sizeof(maxv));
+    for (i = 0; i < 16; i++) {
+        uint64_t cur = (rem << 8) | maxv[i];
+        quot[i] = (uint8_t)(cur / factor);
+        rem = cur % factor;
+    }
+    for (i = 15; i >= 0; i--) {
+        int v = (int)maxv[i] - (int)quot[i] - borrow;
+        if (v < 0) {
+            v += 256;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
+        target[i] = (uint8_t)v;
+    }
+}
+
+/* Decimal of a 16-byte big-endian u128. out[40] is enough for 39 digits. */
+static int u128_to_dec_be(const uint8_t value[16], char out[40]) {
+    uint8_t x[16];
+    char digits[40];
+    int n = 0;
+    int i;
+
+    memcpy(x, value, sizeof(x));
+    for (;;) {
+        uint32_t rem = 0;
+        int nonzero = 0;
+
+        for (i = 0; i < 16; i++) {
+            uint32_t cur = (rem << 8) | x[i];
+            x[i] = (uint8_t)(cur / 10);
+            rem = cur % 10;
+            if (x[i] != 0) {
+                nonzero = 1;
+            }
+        }
+        digits[n++] = (char)('0' + rem);
+        if (!nonzero) {
+            break;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        out[i] = digits[n - 1 - i];
+    }
+    out[n] = '\0';
+    return n;
+}
+
+typedef struct {
+    sha256_ctx base;        /* salt || u64_le(len(string)) || string */
+} mcaptcha_ctx;
+
+static int mcaptcha_hash(void *vctx, uint64_t nonce, uint8_t out[32]) {
+    mcaptcha_ctx *c = (mcaptcha_ctx *)vctx;
+    sha256_ctx s = c->base;
+    char num[24];
+    int n = u64_to_dec(nonce, num);
+
+    sha256_update(&s, num, (size_t)n);
+    sha256_final(&s, out);
+    return 0;
+}
+
+static void mcaptcha_base(mcaptcha_ctx *ctx, const char *salt,
+                          const char *string) {
+    uint64_t len = (uint64_t)strlen(string);
+    uint8_t len_le[8];
+    int i;
+
+    sha256_init(&ctx->base);
+    sha256_update(&ctx->base, salt, strlen(salt));
+    for (i = 0; i < 8; i++) {
+        len_le[i] = (uint8_t)((len >> (8 * i)) & 0xff);
+    }
+    sha256_update(&ctx->base, len_le, sizeof(len_le));
+    sha256_update(&ctx->base, string, (size_t)len);
+}
+
+/* Find a nonce whose 128-bit score clears the target. out_result receives the
+ * decimal score the server expects; result_cap must be at least 40. */
+ANUBIS_EXPORT
+int anubis_mcaptcha_pow(const char *salt, const char *string,
+                        uint32_t difficulty_factor, int threads,
+                        double budget_ms, uint64_t *out_nonce,
+                        char *out_result, size_t result_cap, double *out_ms) {
+    solve_job job;
+    mcaptcha_ctx ctx;
+    uint8_t target[16];
+    uint64_t nonce64 = 0;
+    char digest_hex[65];
+    int rc;
+
+    if (!salt || !string || !out_nonce || !out_result) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (difficulty_factor == 0 || result_cap < 40) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (threads < 1) {
+        threads = 1;
+    }
+    if (threads > 256) {
+        threads = 256;
+    }
+
+    memset(&job, 0, sizeof(job));
+    job.mode = MODE_TARGET;
+    job.hash = mcaptcha_hash;
+    job.hash_ctx = &ctx;
+    job.check_mask = 0x3ff;
+    job.threads = threads;
+    job.nonce_start = 1;    /* the Rust crate's loop starts at nonce 1 */
+    mcaptcha_target(difficulty_factor, target);
+    memcpy(job.target, target, sizeof(target));
+    if (budget_ms > 0.0) {
+        job.deadline = now_seconds() + budget_ms / 1000.0;
+    }
+
+    mcaptcha_base(&ctx, salt, string);
+
+    rc = run_search(&job, &nonce64, digest_hex, out_ms);
+    if (rc != ANUBIS_OK) {
+        return rc;
+    }
+    if (memcmp(job.digest, target, sizeof(target)) < 0) {
+        return ANUBIS_ERR_INTERNAL;     /* run_search accepted a bad digest */
+    }
+    u128_to_dec_be(job.digest, out_result);
+    *out_nonce = nonce64;
+    return ANUBIS_OK;
+}
+
+/* Re-check one (nonce, result) pair. The server compares the decimal result
+ * with its own calculated score, so a non-canonical string is rejected too. */
+ANUBIS_EXPORT
+int anubis_mcaptcha_verify(const char *salt, const char *string,
+                           uint64_t nonce, const char *result,
+                           uint32_t difficulty_factor) {
+    mcaptcha_ctx ctx;
+    uint8_t digest[32];
+    uint8_t target[16];
+    char score[40];
+
+    if (!salt || !string || !result || difficulty_factor == 0) {
+        return ANUBIS_ERR_ARG;
+    }
+
+    mcaptcha_base(&ctx, salt, string);
+    mcaptcha_hash(&ctx, nonce, digest);
+    mcaptcha_target(difficulty_factor, target);
+    if (memcmp(digest, target, sizeof(target)) < 0) {
+        return ANUBIS_ERR_UNSOLVED;
+    }
+    u128_to_dec_be(digest, score);
+    return strcmp(score, result) == 0 ? ANUBIS_OK : ANUBIS_ERR_UNSOLVED;
 }
 
 /* ------------------------------------------------------------------ */

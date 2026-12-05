@@ -223,6 +223,7 @@ Before choosing a protocol, ask the body which gate it is:
 #define ANUBIS_PROVIDER_UNKNOWN   0
 #define ANUBIS_PROVIDER_ANUBIS    0x01
 #define ANUBIS_PROVIDER_CROWDSEC  0x02
+#define ANUBIS_PROVIDER_GOAWAY    0x04
 
 int mask = anubis_detect_provider(body, body_len);
 if (mask & ANUBIS_PROVIDER_ANUBIS)   { /* parse the anubis_challenge JSON */ }
@@ -248,6 +249,26 @@ The token is `<challenge hex>||<8-byte nonce as hex>`; it is accepted when
 `sha256(token_bytes)` has `difficulty` leading zero bits. The nonce itself is
 free-form. `anubis_goaway_pow` writes the full token (needs
 `2 * (challenge_len + 8) + 1` bytes). See [goaway.md](goaway.md).
+
+## mCaptcha
+
+```c
+int anubis_mcaptcha_pow(const char *salt, const char *string,
+                        uint32_t difficulty_factor, int threads,
+                        double budget_ms, uint64_t *out_nonce,
+                        char *out_result, size_t result_cap, double *out_ms);
+int anubis_mcaptcha_verify(const char *salt, const char *string,
+                           uint64_t nonce, const char *result,
+                           uint32_t difficulty_factor);
+```
+
+The work is `sha256(salt || u64_le(len(string)) || string || decimal(nonce))`;
+the first 16 digest bytes, read big-endian, must be at least
+`u128_max - u128_max / difficulty_factor`, and `result` is the decimal score.
+`anubis_mcaptcha_pow` writes that string and needs 40 bytes for it.
+`anubis_mcaptcha_verify` checks both the threshold and the exact string, the way
+the instance does. `difficulty_factor` must be non-zero. See
+[mcaptcha.md](mcaptcha.md).
 
 ## Anubis PCIe card
 

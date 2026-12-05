@@ -94,6 +94,12 @@ __all__ = [
     "GoAwayChallenge",
     "GoAwaySolution",
     "GoAwayClient",
+    "MCaptchaChallenge",
+    "MCaptchaSolution",
+    "MCaptchaClient",
+    "MCAPTCHA_CONFIG_PATH",
+    "MCAPTCHA_VERIFY_PATH",
+    "MCAPTCHA_TOKEN_FIELD",
 ]
 
 # ---------------------------------------------------------------------------
@@ -471,6 +477,22 @@ class _Native:
                 ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int,
             ]
 
+        # mCaptcha SHA-256 PoW. Optional: an older .so lacks it.
+        self._has_mcaptcha = hasattr(lib, "anubis_mcaptcha_pow")
+        if self._has_mcaptcha:
+            lib.anubis_mcaptcha_pow.restype = ctypes.c_int
+            lib.anubis_mcaptcha_pow.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                ctypes.c_int, ctypes.c_double,
+                ctypes.POINTER(ctypes.c_uint64), ctypes.c_char_p,
+                ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.anubis_mcaptcha_verify.restype = ctypes.c_int
+            lib.anubis_mcaptcha_verify.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64,
+                ctypes.c_char_p, ctypes.c_uint32,
+            ]
+
     # -- provider detection ----------------------------------------------
     def detect_provider_mask(self, body: str | bytes) -> int:
         if not self._has_detect:
@@ -507,6 +529,37 @@ class _Native:
         )
         if rc not in (ANUBIS_OK, ANUBIS_ERR_UNSOLVED):
             raise SolverError(f"go-away verify failed: {_RC_TEXT.get(rc, rc)}")
+        return rc == ANUBIS_OK
+
+    # -- mCaptcha SHA-256 PoW --------------------------------------------
+    def mcaptcha_pow(self, salt: str, string: str, difficulty_factor: int,
+                     threads: int = 0,
+                     budget_ms: float = 0.0) -> tuple[int, str, float]:
+        """sha256(salt||u64_le(len)||string||decimal(nonce)) >= target."""
+        if not self._has_mcaptcha:
+            raise SolverError("this libanubis_solver.so has no mCaptcha support")
+        nonce = ctypes.c_uint64(0)
+        result = ctypes.create_string_buffer(40)
+        elapsed = ctypes.c_double(0.0)
+        rc = self.lib.anubis_mcaptcha_pow(
+            salt.encode(), string.encode(), int(difficulty_factor),
+            int(threads), float(budget_ms), ctypes.byref(nonce),
+            result, len(result), ctypes.byref(elapsed),
+        )
+        if rc != ANUBIS_OK:
+            raise SolverError(f"mCaptcha pow failed: {_RC_TEXT.get(rc, rc)}")
+        return int(nonce.value), result.value.decode(), float(elapsed.value)
+
+    def mcaptcha_verify(self, salt: str, string: str, nonce: int, result: str,
+                        difficulty_factor: int) -> bool:
+        if not self._has_mcaptcha:
+            raise SolverError("this libanubis_solver.so has no mCaptcha support")
+        rc = self.lib.anubis_mcaptcha_verify(
+            salt.encode(), string.encode(), int(nonce), str(result).encode(),
+            int(difficulty_factor),
+        )
+        if rc not in (ANUBIS_OK, ANUBIS_ERR_UNSOLVED):
+            raise SolverError(f"mCaptcha verify failed: {_RC_TEXT.get(rc, rc)}")
         return rc == ANUBIS_OK
 
     # -- CrowdSec AppSec challenge ---------------------------------------
@@ -1257,6 +1310,29 @@ class AnubisSolver:
 
     def goaway_verify(self, challenge_hex: str, token_hex: str, difficulty: int) -> bool:
         return self._native.goaway_verify(challenge_hex, token_hex, difficulty)
+
+    # -- mCaptcha SHA-256 PoW --------------------------------------------
+    def mcaptcha_pow(self, salt: str, string: str, difficulty_factor: int,
+                     threads: int | None = None,
+                     budget_ms: float | None = None) -> tuple[int, str, float]:
+        """Mine one mCaptcha config; returns (nonce, decimal score, ms).
+
+        ``difficulty_factor`` is a rate, not a bit count: factor 5000 means
+        roughly one pass in 5000. The server's config is single use.
+        """
+        return self._native.mcaptcha_pow(
+            salt,
+            string,
+            int(difficulty_factor),
+            self.threads if threads is None else int(threads),
+            self.budget_ms if budget_ms is None else float(budget_ms),
+        )
+
+    def mcaptcha_verify(self, salt: str, string: str, nonce: int, result: str,
+                        difficulty_factor: int) -> bool:
+        return self._native.mcaptcha_verify(
+            salt, string, int(nonce), result, int(difficulty_factor)
+        )
 
     # -- CrowdSec AppSec challenge ---------------------------------------
     @property
@@ -2104,6 +2180,211 @@ class GoAwayClient:
 
 
 # ---------------------------------------------------------------------------
+# mCaptcha
+# ---------------------------------------------------------------------------
+
+MCAPTCHA_CONFIG_PATH = "/api/v1/pow/config"
+MCAPTCHA_VERIFY_PATH = "/api/v1/pow/verify"
+# The hidden field the mCaptcha widget hands to the host page's form. The
+# host's own backend validates it out of band with /api/v1/pow/siteverify.
+MCAPTCHA_TOKEN_FIELD = "m-captcha-response"
+
+
+@dataclass
+class MCaptchaChallenge:
+    """One mCaptcha proof-of-work configuration.
+
+    The server issues it fresh per widget load, it expires in about 30 s and
+    it is single use, so a challenge is solved immediately, not cached.
+    ``difficulty_factor`` is a rate (factor 5000 is ~5000 hashes), not a count
+    of zero bits like the Anubis tiers.
+    """
+
+    salt: str
+    string: str
+    difficulty_factor: int
+    sitekey: str = ""
+
+    @classmethod
+    def from_config(cls, payload: dict, sitekey: str = "") -> "MCaptchaChallenge":
+        try:
+            return cls(
+                salt=str(payload["salt"]),
+                string=str(payload["string"]),
+                difficulty_factor=int(payload["difficulty_factor"]),
+                sitekey=sitekey,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ChallengeError(
+                f"mCaptcha config is missing fields: {payload!r}"
+            ) from exc
+
+    def solve(
+        self,
+        solver: AnubisSolver,
+        *,
+        threads: int | None = None,
+        budget_ms: float | None = None,
+    ) -> "MCaptchaSolution":
+        nonce, result, elapsed_ms = solver.mcaptcha_pow(
+            self.salt,
+            self.string,
+            self.difficulty_factor,
+            threads=threads,
+            budget_ms=budget_ms,
+        )
+        return MCaptchaSolution(
+            challenge=self,
+            nonce=nonce,
+            result=result,
+            elapsed_ms=elapsed_ms,
+        )
+
+
+@dataclass
+class MCaptchaSolution:
+    """A solved mCaptcha configuration, plus the token once verify accepted it."""
+
+    challenge: MCaptchaChallenge
+    nonce: int
+    result: str
+    elapsed_ms: float
+    token: str | None = None
+
+    def payload(self, key: str | None = None) -> dict[str, Any]:
+        """The JSON body for POST /api/v1/pow/verify."""
+        return {
+            "string": self.challenge.string,
+            "result": self.result,
+            "nonce": int(self.nonce),
+            "key": key if key is not None else self.challenge.sitekey,
+        }
+
+
+class MCaptchaClient:
+    """Solve mCaptcha challenges against a running mCaptcha instance.
+
+    The browser's flow is two JSON calls from the widget, then one call from
+    the protected site's backend:
+
+    1. ``POST /api/v1/pow/config`` with ``{"key": <sitekey>}``;
+    2. ``POST /api/v1/pow/verify`` with the proof, returning ``{"token": ...}``;
+    3. the site's backend posts that token to ``/api/v1/pow/siteverify``.
+
+    This class performs 1 and 2 and returns the token; step 3 needs the
+    site's secret key, which is not part of the client-side protocol.
+    """
+
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:7000",
+        *,
+        solver: AnubisSolver | None = None,
+        session: requests.Session | None = None,
+        user_agent: str = "anubis-mcaptcha-client/1.0 (+python-ctypes)",
+        timeout: float = 30.0,
+        lib_path: str | os.PathLike | None = None,
+        threads: int | None = None,
+        verify_gpu: bool = True,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.session = session if session is not None else requests.Session()
+        self.session.headers.setdefault("User-Agent", user_agent)
+        self.timeout = timeout
+        self.threads = threads
+        self.solver = solver or AnubisSolver(
+            lib_path=lib_path, threads=threads, verify_gpu=verify_gpu
+        )
+        self.solutions: list[MCaptchaSolution] = []
+
+    def close(self) -> None:
+        close = getattr(self.session, "close", None)
+        if callable(close):
+            close()
+
+    def __enter__(self) -> "MCaptchaClient":
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        self.close()
+        return False
+
+    def _abs(self, url: str) -> str:
+        if url.startswith(("http://", "https://")):
+            return url
+        return self.base_url + ("" if url.startswith("/") else "/") + url
+
+    def challenge(self, sitekey: str) -> MCaptchaChallenge:
+        """Ask the instance for a fresh PoW configuration."""
+        resp = self.session.post(
+            self._abs(MCAPTCHA_CONFIG_PATH),
+            json={"key": sitekey},
+            timeout=self.timeout,
+        )
+        if resp.status_code != 200:
+            raise ChallengeError(
+                f"mCaptcha config rejected ({resp.status_code}): "
+                f"{resp.text[:200]}"
+            )
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            raise ChallengeError(
+                f"mCaptcha config is not JSON: {resp.text[:200]}"
+            ) from exc
+        return MCaptchaChallenge.from_config(payload, sitekey)
+
+    def solve(
+        self,
+        sitekey: str,
+        *,
+        threads: int | None = None,
+        budget_ms: float | None = None,
+    ) -> MCaptchaSolution:
+        """Fetch a config, mine it, submit the proof, return the token."""
+        challenge = self.challenge(sitekey)
+        solution = challenge.solve(
+            self.solver,
+            threads=self.threads if threads is None else threads,
+            budget_ms=budget_ms,
+        )
+        if not self.solver.mcaptcha_verify(
+            challenge.salt,
+            challenge.string,
+            solution.nonce,
+            solution.result,
+            challenge.difficulty_factor,
+        ):
+            raise ChallengeError("the native mCaptcha proof did not re-verify")
+
+        posted = self.session.post(
+            self._abs(MCAPTCHA_VERIFY_PATH),
+            json=solution.payload(sitekey),
+            timeout=self.timeout,
+        )
+        if posted.status_code != 200:
+            raise ChallengeError(
+                f"mCaptcha submission rejected ({posted.status_code}): "
+                f"{posted.text[:200]}"
+            )
+        try:
+            solution.token = str(posted.json()["token"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ChallengeError(
+                f"mCaptcha submission returned no token: {posted.text[:200]}"
+            ) from exc
+        self.solutions.append(solution)
+        return solution
+
+    def token(self, sitekey: str, **kwargs: Any) -> str:
+        """The one-use token for one solve, ready for the host's form field."""
+        solution = self.solve(sitekey, **kwargs)
+        if solution.token is None:
+            raise ChallengeError("mCaptcha submission returned no token")
+        return solution.token
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -2112,9 +2393,12 @@ def _main(argv: list[str]) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Solve an anubis proof-of-work challenge and fetch a page"
+        description=(
+            "Solve an anubis proof-of-work challenge and fetch a page, "
+            "or solve an mCaptcha config with --mcaptcha"
+        )
     )
-    parser.add_argument("url", nargs="?", help="URL protected by anubis")
+    parser.add_argument("url", nargs="?", help="URL protected by anubis (or the mCaptcha origin)")
     parser.add_argument("--backends", action="store_true", help="print the backend inventory and exit")
     parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--lib", default=None, help="path to libanubis_solver.so")
@@ -2149,6 +2433,12 @@ def _main(argv: list[str]) -> int:
         default=None,
         help='CPU affinity: "pcores" (default), "off", or a mask like "0,2,4,6"',
     )
+    parser.add_argument(
+        "--mcaptcha",
+        metavar="SITEKEY",
+        default=None,
+        help="solve an mCaptcha config for SITEKEY at the given origin and print the token",
+    )
     args = parser.parse_args(argv)
 
     if args.affinity is not None:
@@ -2159,6 +2449,23 @@ def _main(argv: list[str]) -> int:
         return 0
     if args.url is None:
         parser.error("the url argument is required unless --backends is used")
+
+    if args.mcaptcha is not None:
+        client = MCaptchaClient(
+            args.url,
+            lib_path=args.lib,
+            threads=args.threads,
+            timeout=args.timeout,
+            verify_gpu=not args.no_verify_gpu,
+        )
+        solution = client.solve(args.mcaptcha)
+        challenge = solution.challenge
+        print(
+            f"solved mCaptcha difficulty_factor={challenge.difficulty_factor} "
+            f"nonce={solution.nonce} in {solution.elapsed_ms:.1f} ms"
+        )
+        print(f"{MCAPTCHA_TOKEN_FIELD}={solution.token}")
+        return 0
 
     client = AnubisClient(
         args.url,

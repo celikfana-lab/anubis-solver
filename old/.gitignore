@@ -1,0 +1,5 @@
+bench_old
+bench_new
+*.o
+3rdparty/argon2/*.o
+3rdparty/argon2/blake2/*.o

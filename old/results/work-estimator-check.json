@@ -1,0 +1,46 @@
+{
+  "rows": [
+    {
+      "algorithm": "fast",
+      "difficulty": 5,
+      "threads": 1,
+      "reps": 15,
+      "nonce_plus_one": 2852414,
+      "candidates_min": 2852414,
+      "candidates_median": 2852414,
+      "candidates_max": 2852414,
+      "error_pct_min": 0.0,
+      "error_pct_max": 0.0,
+      "error_pct_median": 0.0,
+      "note": "error is (exact candidates - (nonce+1)) / (nonce+1)"
+    },
+    {
+      "algorithm": "fast",
+      "difficulty": 5,
+      "threads": 4,
+      "reps": 15,
+      "nonce_plus_one": 2852414,
+      "candidates_min": 2511421,
+      "candidates_median": 2844228,
+      "candidates_max": 2864296,
+      "error_pct_min": -11.954540960744128,
+      "error_pct_max": 0.41655944754162616,
+      "error_pct_median": -0.286984988855054,
+      "note": "error is (exact candidates - (nonce+1)) / (nonce+1)"
+    },
+    {
+      "algorithm": "fast",
+      "difficulty": 5,
+      "threads": 8,
+      "reps": 15,
+      "nonce_plus_one": 2852414,
+      "candidates_min": 2606901,
+      "candidates_median": 2859790,
+      "candidates_max": 2871019,
+      "error_pct_min": -8.60720077800768,
+      "error_pct_max": 0.652254546499912,
+      "error_pct_median": 0.25858798898056173,
+      "note": "error is (exact candidates - (nonce+1)) / (nonce+1)"
+    }
+  ]
+}

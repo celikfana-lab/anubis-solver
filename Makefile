@@ -124,8 +124,9 @@ LDFLAGS  += -ldl
 CORE_SRC += src/nvidia/ptx/ptx_loader.c src/nvidia/ptx/ptx_backend.c \
             src/nvidia/ptx/ptx_hashx_jit.c
 
-# The header is generated from the .ptx files; regenerate it when they change.
-src/nvidia/ptx/ptx_embedded.h: tools/embed_ptx.py $(wildcard src/nvidia/ptx/*.ptx)
+# The header is generated from the .ptx files and the precompiled sm_75
+# cubins; regenerate it when either changes.
+src/nvidia/ptx/ptx_embedded.h: tools/embed_ptx.py $(wildcard src/nvidia/ptx/*.ptx) $(wildcard src/nvidia/ptx/cubin/*.cubin)
 	$(PY) tools/embed_ptx.py
 
 # Optional Vulkan backend (SHA-256 challenges). Auto-detects the headers;

@@ -18,6 +18,10 @@ extern "C" {
 
 int anubis_ptx_hashx_jit_available(void);
 int anubis_ptx_hashx_jit_enabled(void);
+/* The same question with the difficulty in hand: below the JIT's own
+ * compile cost (~0.25 s, crossing over near difficulty 24 on a T4) the
+ * interpreter is the faster end-to-end answer. */
+int anubis_ptx_hashx_jit_enabled_for(int difficulty);
 const char *anubis_ptx_hashx_backend_info(void);
 double anubis_ptx_hashx_jit_last_gen_ms(void);
 int anubis_ptx_hashx_jit_failed(void);

@@ -2727,7 +2727,8 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
         note_kernel("ptx");
         grc = anubis_ptx_hashx_solve_state(state, state_size, difficulty, cap,
                                            budget_ms,
-                                           anubis_ptx_hashx_jit_enabled(),
+                                           anubis_ptx_hashx_jit_enabled_for(
+                                               difficulty),
                                            &gnonce, ghex, &gms);
         if (grc != 0 && anubis_ptx_hashx_available()) {
             grc = anubis_ptx_hashx_solve_state(state, state_size, difficulty,

@@ -77,6 +77,10 @@ static CUresult (*p_cuMemcpyDtoH_v2)(void *, CUdeviceptr, size_t);
 static CUresult (*p_cuMemcpyHtoD_v2)(CUdeviceptr, const void *, size_t);
 static CUresult (*p_cuMemsetD8_v2)(CUdeviceptr, unsigned char, size_t);
 static CUresult (*p_cuModuleLoadData)(CUmodule *, const void *);
+/* Optional: missing on ancient drivers, so it is resolved separately. */
+static CUresult (*p_cuModuleLoadDataEx)(CUmodule *, const void *,
+                                        unsigned int, CUjit_option *,
+                                        void **);
 static CUresult (*p_cuModuleGetFunction)(CUfunction *, CUmodule, const char *);
 static CUresult (*p_cuModuleUnload)(CUmodule);
 static CUresult (*p_cuLaunchKernel)(CUfunction, unsigned int, unsigned int,
@@ -101,6 +105,7 @@ static CUresult (*p_cuEventDestroy_v2)(CUevent);
 #define cuMemcpyHtoD cuMemcpyHtoD_v2
 #define cuMemsetD8_v2 p_cuMemsetD8_v2
 #define cuModuleLoadData p_cuModuleLoadData
+#define cuModuleLoadDataEx p_cuModuleLoadDataEx
 #define cuModuleGetFunction p_cuModuleGetFunction
 #define cuModuleUnload p_cuModuleUnload
 #define cuLaunchKernel p_cuLaunchKernel
@@ -161,6 +166,11 @@ static int load_libcuda(void)
             }
         }
         if (ok) {
+            /* Not in syms[]: an old driver without it must still load. */
+            p_cuModuleLoadDataEx =
+                (CUresult (*)(CUmodule *, const void *, unsigned int,
+                              CUjit_option *, void **))
+                    dlsym(h, "cuModuleLoadDataEx");
             return 0;
         }
         dlclose(h);
@@ -291,26 +301,52 @@ static int load_one(const char *name, CUmodule *mod, const char *entry,
     snprintf(path, sizeof(path), "%s/%s", g_ptx.dir, name);
     if (read_file(path, &data, &size) != 0) {
 #if defined(ANUBIS_PTX_EMBEDDED)
-        const char *embedded = anubis_ptx_embedded(name);
+        size_t clen = 0;
+        const void *cubin = anubis_cubin_embedded(name, &clen);
 
-        if (embedded == NULL) {
-            fprintf(stderr, "ptx_loader: cannot read %s\n", path);
-            return -1;
+        /*
+         * The embedded cubin is SASS for sm_75. cuModuleLoadData() takes it
+         * as-is, so no JIT runs; that is the whole point of embedding it.
+         * It only loads on the arch it was built for and on a driver new
+         * enough for the toolkit that produced it, so a rejection is not
+         * fatal: fall through to the embedded PTX and let the driver JIT.
+         */
+        if (cubin != NULL && clen > 0) {
+            err = cuModuleLoadData(mod, cubin);
+            if (err == CUDA_SUCCESS) {
+                if (cuModuleGetFunction(fn, *mod, entry) == CUDA_SUCCESS) {
+                    return 0;
+                }
+                cuModuleUnload(*mod);
+                *mod = NULL;
+            }
+            if (getenv("ANUBIS_PTX_VERBOSE") != NULL) {
+                fprintf(stderr, "ptx_loader: embedded cubin %s rejected (%d), "
+                        "falling back to PTX\n", name, (int)err);
+            }
         }
-        /* PTX text, not a cubin: the driver compiles it here. */
-        err = cuModuleLoadData(mod, embedded);
-        if (err != CUDA_SUCCESS) {
-            fprintf(stderr, "ptx_loader: cuModuleLoadData(embedded %s) failed: %d\n",
-                    name, (int)err);
-            return -1;
+        {
+            const char *embedded = anubis_ptx_embedded(name);
+
+            if (embedded == NULL) {
+                fprintf(stderr, "ptx_loader: cannot read %s\n", path);
+                return -1;
+            }
+            /* PTX text, not a cubin: the driver compiles it here. */
+            err = cuModuleLoadData(mod, embedded);
+            if (err != CUDA_SUCCESS) {
+                fprintf(stderr, "ptx_loader: cuModuleLoadData(embedded %s) failed: %d\n",
+                        name, (int)err);
+                return -1;
+            }
+            if (cuModuleGetFunction(fn, *mod, entry) != CUDA_SUCCESS) {
+                fprintf(stderr, "ptx_loader: %s has no %s\n", name, entry);
+                cuModuleUnload(*mod);
+                *mod = NULL;
+                return -1;
+            }
+            return 0;
         }
-        if (cuModuleGetFunction(fn, *mod, entry) != CUDA_SUCCESS) {
-            fprintf(stderr, "ptx_loader: %s has no %s\n", name, entry);
-            cuModuleUnload(*mod);
-            *mod = NULL;
-            return -1;
-        }
-        return 0;
 #else
         fprintf(stderr, "ptx_loader: cannot read %s\n", path);
         return -1;
@@ -769,6 +805,42 @@ int anubis_ptx_hashx_set_program(const uint64_t keys[4], const uint32_t *prog,
 }
 
 /*
+ * Load generated PTX. The per-challenge HashX kernel is the only module this
+ * library compiles at run time, and on a Tesla T4 the driver JIT of a 36 KB
+ * module is ~0.26 s -- several times the scan it feeds at low difficulty.
+ *
+ * ANUBIS_PTX_JIT_FAST=1 asks the driver to trade code quality for compile
+ * time (CU_JIT_FAST_COMPILE, CU_JIT_OPTIMIZATION_LEVEL). It is off by
+ * default: the throughput it gives up has not been measured on a T4 yet, and
+ * a faster JIT that produces a slower kernel is not a win. Set it, then
+ * compare bench_ptx rows with and without it.
+ */
+static CUresult module_load_jit(CUmodule *mod, const char *ptx) {
+#if defined(ANUBIS_DLOPEN_CUDA)
+    const char *fast = getenv("ANUBIS_PTX_JIT_FAST");
+
+    if (fast != NULL && *fast != '\0' && *fast != '0' &&
+        p_cuModuleLoadDataEx != NULL) {
+        const char *lvl = getenv("ANUBIS_PTX_JIT_OPT");
+        CUjit_option opts[2];
+        void *vals[2];
+        unsigned int n = 0;
+
+        opts[n] = CU_JIT_FAST_COMPILE;
+        vals[n] = (void *)(uintptr_t)1u;
+        n++;
+        if (lvl != NULL && *lvl != '\0') {
+            opts[n] = CU_JIT_OPTIMIZATION_LEVEL;
+            vals[n] = (void *)(uintptr_t)strtoul(lvl, NULL, 10);
+            n++;
+        }
+        return cuModuleLoadDataEx(mod, ptx, n, opts, vals);
+    }
+#endif
+    return cuModuleLoadData(mod, ptx);
+}
+
+/*
  * Replace the HashX interpreter with a program-specialized kernel. `ptx` is
  * the text produced by gen_hashx_ptx_jit.py; the driver JITs it on load, so
  * no ptxas is needed at run time. The entry point and ABI are the same as
@@ -789,7 +861,7 @@ int anubis_ptx_hashx_load_ptx(const char *ptx) {
         CUmodule mod = NULL;
         CUfunction fn = NULL;
         if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS ||
-            cuModuleLoadData(&mod, ptx) != CUDA_SUCCESS ||
+            module_load_jit(&mod, ptx) != CUDA_SUCCESS ||
             cuModuleGetFunction(&fn, mod, "hashx_kernel") != CUDA_SUCCESS) {
             snprintf(g_ptx.reason, sizeof(g_ptx.reason),
                      "device %d: driver rejected the HashX JIT PTX", d);

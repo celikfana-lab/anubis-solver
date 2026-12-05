@@ -51,6 +51,19 @@ CUresult cuEventSynchronize(CUevent hEvent);
 CUresult cuEventElapsedTime(float *pMilliseconds, CUevent hStart, CUevent hEnd);
 CUresult cuEventDestroy_v2(CUevent hEvent);
 
+/*
+ * The JIT-option entry point. `cuModuleLoadData` is the same call with no
+ * options; `cuModuleLoadDataEx` is how the driver JIT is told to compile fast
+ * instead of well. The option ids are cuda.h's CUjit_option values.
+ */
+typedef int CUjit_option;
+#define CU_JIT_OPTIMIZATION_LEVEL 7
+#define CU_JIT_FAST_COMPILE 16
+
+CUresult cuModuleLoadDataEx(CUmodule *module, const void *image,
+                            unsigned int numOptions, CUjit_option *options,
+                            void **optionValues);
+
 /* same aliases cuda.h provides */
 #define cuMemAlloc cuMemAlloc_v2
 #define cuMemcpyDtoH cuMemcpyDtoH_v2

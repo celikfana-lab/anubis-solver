@@ -60,6 +60,37 @@ python3 "$SRC_DIR/gen_hashx_ptx.py" > "$OUT_DIR/hashx_interp.ptx"
 "$PTXAS" "${PTXAS_OPTS[@]}" -o "$OUT_DIR/hashx_interp.cubin" "$OUT_DIR/hashx_interp.ptx"
 rm -f "$OUT_DIR/hashx_interp.ptx"
 
+# Record which .ptx each cubin came from. tools/embed_ptx.py prefers the
+# cubin at run time, so a cubin left behind by an older kernel would silently
+# run yesterday's code; the manifest lets it notice and fall back to the PTX.
+python3 - "$OUT_DIR" "$SRC_DIR" <<'PYEOF'
+import hashlib, json, os, sys
+out_dir, src_dir = sys.argv[1], sys.argv[2]
+pairs = [
+    # Only the cubins whose source .ptx is checked in: the ILP=1/4 variants are
+    # built from generated, deleted temp files and cannot be re-verified later.
+    ("sha256_pow.cubin", "sha256_pow.ptx"),
+    ("sha256_opt_ilp2.cubin", "sha256_opt.ptx"),
+    ("sha256_opt_loop_ilp2.cubin", "sha256_opt_loop.ptx"),
+    ("hashx_interp.cubin", "hashx_interp.ptx"),
+]
+man = {}
+for cubin, ptx in pairs:
+    c = os.path.join(out_dir, cubin)
+    p = os.path.join(src_dir, ptx)
+    if not (os.path.exists(c) and os.path.exists(p)):
+        continue
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    man[cubin] = h.hexdigest()
+with open(os.path.join(out_dir, "SOURCES.json"), "w") as f:
+    json.dump(man, f, indent=2, sort_keys=True)
+    f.write("\n")
+print("wrote %s/SOURCES.json (%d cubins)" % (out_dir, len(man)))
+PYEOF
+
 echo "Done. Cubins in $OUT_DIR:"
 ls -la "$OUT_DIR/"
 

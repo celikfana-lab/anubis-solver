@@ -11,7 +11,23 @@ the difficulty check and result reporting. They are not stubs.
 They are also **inside `libanubis_solver.so`** now. `tools/embed_ptx.py`
 turns the checked-in `.ptx` files into `ptx_embedded.h`; `ptx_loader.c` JITs
 that text through the CUDA driver, so the library needs no cubin directory,
-no `ptxas` and no `nvcc` at run time. `ptx_backend.c` builds the
+no `ptxas` and no `nvcc` at run time.
+
+The **precompiled sm_75 cubins** are embedded beside the PTX. A cubin is what
+`ptxas` already produced, and `cuModuleLoadData()` takes one as-is, so on a
+Tesla T4 the fixed kernels (SHA-256, the HashX interpreter) load with **no
+driver JIT at all** instead of paying ~0.1-0.3 s per module per process. The
+PTX stays embedded as the fallback: a cubin only loads on the arch it was built
+for and on a driver new enough for the toolkit, so anything else falls back to
+the JIT (set `ANUBIS_PTX_VERBOSE=1` to see when). Regenerate both with
+`python3 tools/embed_ptx.py`; `build_ptx.sh` rebuilds the cubins.
+
+The per-challenge HashX kernel is the one module this library still compiles at
+run time (its PTX is unique per challenge, so it cannot be precompiled).
+`ANUBIS_PTX_JIT_FAST=1` asks the driver to trade code quality for compile time
+(`CU_JIT_FAST_COMPILE`, plus `ANUBIS_PTX_JIT_OPT=<0..4>` for
+`CU_JIT_OPTIMIZATION_LEVEL`). It is off by default: measure `bench_ptx` with and
+without it on the target card before turning it on. `ptx_backend.c` builds the
 program-specialized HashX kernel in C (`ptx_hashx_jit.c`) and wires it into
 the core's HashX dispatch, so the 24x kernel no longer needs Python either.
 

@@ -11,6 +11,8 @@ the driver, which is the same path the standalone loader takes.
 """
 
 import argparse
+import hashlib
+import json
 import os
 import sys
 
@@ -26,6 +28,30 @@ KERNELS = [
     ("sha256_opt_loop", "sha256_opt_loop.ptx"),
     ("hashx_interp", "hashx_interp.ptx"),
 ]
+
+# Precompiled sm_75 SASS, embedded beside the PTX.
+#
+# A cubin is what ptxas already emits; cuModuleLoadData() loads one directly,
+# so the driver JIT (0.2-0.3 s per module, every process, on a Tesla T4) does
+# not run at all. The PTX stays embedded as the fallback: a cubin only loads on
+# the arch it was built for, and on a driver new enough for the toolkit that
+# produced it. Anything else falls back to the JIT, so this is a fast path and
+# never a hard requirement.
+#
+# (embedded key ptx_loader.c asks for, file under src/nvidia/ptx/cubin/).
+# Built by src/nvidia/ptx/build_ptx.sh; keep them in step with build_ptx.sh.
+CUBINS = [
+    ("sha256_pow.cubin", "sha256_pow.cubin", "sha256_pow.ptx"),
+    ("sha256_opt.cubin", "sha256_opt_ilp2.cubin", "sha256_opt.ptx"),
+    ("sha256_opt_loop.cubin", "sha256_opt_loop_ilp2.cubin", "sha256_opt_loop.ptx"),
+    ("hashx_interp.cubin", "hashx_interp.cubin", "hashx_interp.ptx"),
+]
+
+# cubin/SOURCES.json records the sha256 of the .ptx each cubin was built from,
+# written by build_ptx.sh. The loader prefers the cubin, so a cubin left over
+# from an older kernel would silently run yesterday's code: the check below
+# turns that into a loud, safe fallback to the PTX instead.
+SOURCES = os.path.join(PTXDIR, "cubin", "SOURCES.json")
 
 CHUNK = 1600
 
@@ -68,7 +94,39 @@ def emit_literal(lines, symbol, text):
     lines.append("")
 
 
-def build():
+def emit_bytes(lines, symbol, blob, per_line=12):
+    """Emit a binary blob as a C byte array."""
+    lines.append("static const unsigned char %s[] = {" % symbol)
+    for i in range(0, len(blob), per_line):
+        chunk = blob[i:i + per_line]
+        lines.append("    " + "".join("0x%02x," % b for b in chunk))
+    lines[-1] = lines[-1].rstrip(",")
+    lines.append("};")
+    lines.append("")
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _cubin_is_current(cubin_file, ptx_file, manifest):
+    """Has this cubin been rebuilt since its .ptx last changed?"""
+    want = manifest.get(cubin_file)
+    if want is None:
+        # No manifest entry: can't prove it is current. Only a hand-built
+        # cubin would land here.
+        return None
+    src = os.path.join(PTXDIR, ptx_file)
+    if not os.path.exists(src):
+        return False
+    return _sha256(src) == want
+
+
+def build(allow_stale_cubin=False):
     lines = [
         "/*",
         " * ptx_embedded.h -- the NVIDIA PTX kernels, compiled into the library.",
@@ -78,12 +136,22 @@ def build():
         " *",
         " * The driver JITs this text (cuModuleLoadData), so the .so needs only",
         " * libcuda.so.1 at run time: no ptxas, no nvcc, no cubin directory.",
+        " *",
+        " * The precompiled sm_75 cubins are embedded after it. When the device can",
+        " * take one, cuModuleLoadData() loads SASS and the JIT does not run at all;",
+        " * the PTX above is the fallback for any other arch or an older driver.",
         " */",
         "#ifndef ANUBIS_PTX_EMBEDDED_H",
         "#define ANUBIS_PTX_EMBEDDED_H",
         "",
+        "#include <stddef.h>",
         "#include <string.h>",
         "",
+        "/*",
+        " * Precompiled SASS (sm_75 cubins, built by src/nvidia/ptx/build_ptx.sh).",
+        " * cuModuleLoadData() loads a cubin as-is, so embedding one removes the",
+        " * driver JIT for that kernel. The PTX below stays the fallback.",
+        " */",
     ]
     table = []
     for symbol, name in KERNELS:
@@ -92,6 +160,50 @@ def build():
             text = f.read()
         emit_literal(lines, symbol, text)
         table.append((name, symbol))
+
+    manifest = {}
+    try:
+        with open(SOURCES, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        pass
+
+    ctable = []
+    for key, name, ptx_name in CUBINS:
+        path = os.path.join(PTXDIR, "cubin", name)
+        current = _cubin_is_current(name, ptx_name, manifest)
+        if current is False and not allow_stale_cubin:
+            print("warning: cubin/%s is older than %s; using the PTX (slower "
+                  "but correct). Rebuild with src/nvidia/ptx/build_ptx.sh, or "
+                  "pass --allow-stale-cubin." % (name, ptx_name),
+                  file=sys.stderr)
+            continue
+        if current is None:
+            print("warning: cubin/%s has no entry in cubin/SOURCES.json; "
+                  "trusting it. Rebuild with build_ptx.sh to record one." % name,
+                  file=sys.stderr)
+        if not os.path.exists(path):
+            # Not an error: a checkout without the built cubins just embeds
+            # the PTX and keeps the JIT. Say so rather than emitting a trap.
+            print("note: %s missing, PTX-only for %s" % (path, key),
+                  file=sys.stderr)
+            continue
+        with open(path, "rb") as f:
+            blob = f.read()
+        emit_bytes(lines, "ANUBIS_CUBIN_" + key.split(".")[0], blob)
+        ctable.append((key, "ANUBIS_CUBIN_" + key.split(".")[0]))
+
+    lines.append("/* The embedded cubin for a kernel name, or NULL. */")
+    lines.append("static const void *anubis_cubin_embedded(const char *name, "
+                 "size_t *len) {")
+    for key, symbol in ctable:
+        lines.append('    if (strcmp(name, "%s") == 0) {' % key)
+        lines.append("        *len = sizeof %s;" % symbol)
+        lines.append("        return %s;" % symbol)
+        lines.append("    }")
+    lines.append("    return NULL;")
+    lines.append("}")
+    lines.append("")
 
     lines.append("/* The text for a kernel name, or NULL when it is not embedded. */")
     lines.append("static const char *anubis_ptx_embedded(const char *name) {")
@@ -117,9 +229,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true",
                     help="fail instead of writing when the header is stale")
+    ap.add_argument("--allow-stale-cubin", action="store_true",
+                    help="embed a cubin even if its .ptx has changed since")
     args = ap.parse_args()
 
-    text = build()
+    text = build(allow_stale_cubin=args.allow_stale_cubin)
     old = None
     if os.path.exists(OUT):
         with open(OUT, "r", encoding="utf-8") as f:

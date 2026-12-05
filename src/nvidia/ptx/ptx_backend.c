@@ -66,6 +66,48 @@ int anubis_ptx_hashx_jit_enabled(void) {
     return !env_off("ANUBIS_PTX_HASHX_JIT");
 }
 
+/*
+ * Is the specialized kernel worth its compile for this difficulty?
+ *
+ * Measured on one Tesla T4: the interpreter (hashx_interp.cubin, now embedded
+ * so it loads with no JIT at all) does 2^32 nonces in ~75 s, i.e. 57 MH/s. The
+ * specialized kernel does 1.43 GH/s but pays the driver JIT first: ~0.25 s for
+ * the current ~35 KB module (0.263 s measured for the older 45 KB one).
+ *
+ * Expected work at difficulty d is 2^d hashes, so
+ *     interpreter:  2^d / 57e6
+ *     JIT:          0.25 + 2^d / 1.43e9
+ * and the two cross at 2^d ~= 1.5e7, d ~= 24. Below that the compile costs more
+ * than the work it removes -- and Anubis ships low difficulties, so this is the
+ * common case, not a corner. That is the whole reason not to recompile every
+ * challenge: at d=20 the interpreter finishes in 18 ms, the JIT path in 251 ms.
+ *
+ * ANUBIS_PTX_HASHX_JIT=0 still forces the interpreter everywhere;
+ * ANUBIS_PTX_HASHX_JIT_MIN_DIFF=<d> moves the crossover.
+ */
+#define HASHX_JIT_MIN_DIFF_DEFAULT 24
+
+int anubis_ptx_hashx_jit_enabled_for(int difficulty) {
+    const char *s;
+    long min_diff = HASHX_JIT_MIN_DIFF_DEFAULT;
+
+    if (!anubis_ptx_hashx_jit_enabled()) {
+        return 0;
+    }
+    if (difficulty < 0) {
+        return 1;
+    }
+    s = getenv("ANUBIS_PTX_HASHX_JIT_MIN_DIFF");
+    if (s != NULL && *s != '\0') {
+        char *end = NULL;
+        long v = strtol(s, &end, 10);
+        if (end != NULL && *end == '\0' && v >= 0 && v <= 64) {
+            min_diff = v;
+        }
+    }
+    return (long)difficulty >= min_diff;
+}
+
 const char *anubis_ptx_hashx_backend_info(void) {
     return anubis_ptx_hashx_jit_enabled() ? anubis_ptx_hashx_jit_info()
                                           : anubis_ptx_hashx_info();

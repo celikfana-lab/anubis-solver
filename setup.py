@@ -33,7 +33,15 @@ NATIVE = os.path.join(HERE, "_anubis_solver_native")
 LIB = "libanubis_solver.so"
 # GPU/TPU backends are dlopen()ed, so the wheel carries CPU kernels only.
 MAKE_FLAGS = ["CUDA=0", "VULKAN=0", "L0=0", "OPENCL=0"]
-TREE = ("Makefile", "src", "include", "third_party", "3rd_party/quickjs")
+TREE = (
+    "Makefile",
+    "src",
+    "include",
+    "third_party",
+    "3rd_party/quickjs",
+    # card_backend.c includes ../../card/linux/anubis_pci.h for the ioctls.
+    "card/linux",
+)
 
 
 class BinaryDistribution(Distribution):

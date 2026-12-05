@@ -1480,6 +1480,26 @@ class AnubisSolver:
         return self._native.gpu_freq_mhz()
 
     # -- core -------------------------------------------------------------
+    def solve_bits(
+        self,
+        challenge_hex: str,
+        difficulty: int,
+        threads: int | None = None,
+        budget_ms: float | None = None,
+    ) -> tuple[int, str, float]:
+        """Solve a `sha256` challenge (leading zero bits) and return nonce, digest, ms.
+
+        This is the public spelling of the native `anubis_solve_bits` entry
+        point: useful for fixed test vectors where there is no full
+        AnubisChallenge payload to pass to `solve()`.
+        """
+        return self._native.solve_bits(
+            challenge_hex,
+            int(difficulty),
+            self.threads if threads is None else int(threads),
+            self.budget_ms if budget_ms is None else float(budget_ms),
+        )
+
     def solve(self, challenge: AnubisChallenge | dict) -> Solution:
         if isinstance(challenge, dict):
             challenge = AnubisChallenge.from_payload(challenge)

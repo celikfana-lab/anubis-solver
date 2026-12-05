@@ -41,6 +41,16 @@ solution = solver.solve(challenge)
 `budget_ms` is a soft time limit for the search; `0` means unlimited (the
 solver keeps scanning until it finds a nonce or `max_nonce` is exhausted).
 
+For a fixed `sha256` vector there is a direct entry point, no
+`AnubisChallenge` object needed:
+
+```python
+nonce, digest, elapsed_ms = solver.solve_bits(challenge_hex, difficulty)
+```
+
+`challenge_hex` is the raw challenge as hex (the `sha256` tier hashes
+`raw_challenge_bytes || uint32_nonce`). `difficulty` is leading zero bits.
+
 Introspection:
 
 ```python

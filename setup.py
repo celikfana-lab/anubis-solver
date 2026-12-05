@@ -50,6 +50,11 @@ class BuildPy(build_py):
             for name in TREE:
                 src = os.path.join(HERE, name)
                 dst = os.path.join(td, name)
+                if not os.path.exists(src):
+                    # Optional vendored trees (3rd_party/quickjs is gitignored)
+                    # are not in a clean checkout. The Makefile builds without
+                    # them; copying them was only ever a convenience.
+                    continue
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 if os.path.isdir(src):
                     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git"))

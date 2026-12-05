@@ -28,6 +28,7 @@ export PATH=$PS2DEV/bin:$PS2DEV/ee/bin:$PS2DEV/iop/bin:$PS2DEV/dvp/bin:$PATH
 make                 # -> anubis-solver.elf
 make hosttest        # the scalar SHA-256 KATs on your PC
 make hosttest-mmi    # the MMI wrapper + the generated assembly in a model
+make scalar          # fallback ELF with the MMI path compiled out
 make clean
 ```
 

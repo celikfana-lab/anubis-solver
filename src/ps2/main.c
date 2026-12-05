@@ -34,7 +34,9 @@
 #include "fmt.h"
 #include "pad.h"
 #include "sha256_ps2.h"
+#ifndef PS2_NO_MMI
 #include "sha256_ps2_mmi.h"
+#endif
 
 #define HEX_MAX 64
 #define DIFF_MIN 1
@@ -879,10 +881,13 @@ static void solve_chunk(void) {
     uint32_t now;
     int hit;
 
+#ifndef PS2_NO_MMI
     if (mmi_ok) {
         hit = ps2_sha_scan_mmi(&sha, difficulty, nonce, CHUNK, &next, &tries,
                                found_digest);
-    } else {
+    } else
+#endif
+    {
         hit = ps2_sha_scan(&sha, difficulty, nonce, CHUNK, &next, &tries,
                            found_digest);
     }
@@ -999,9 +1004,14 @@ int main(void) {
         }
     }
 
+#ifndef PS2_NO_MMI
     con_puts(2, 9, "MMI four-lane self-test...");
     con_flush();
     mmi_ok = (ps2_mmi_selftest(mmi_why, (int)sizeof mmi_why) == 0);
+#else
+    mmi_ok = 0;
+    mmi_why[0] = '\0';
+#endif
 
     hex[0]     = '\0';
     cursor     = 0;

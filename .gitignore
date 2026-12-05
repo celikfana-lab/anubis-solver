@@ -57,3 +57,4 @@ web/blog/
 
 # ps2 port output
 src/ps2/anubis-solver.elf
+src/ps2/anubis-solver-scalar.elf

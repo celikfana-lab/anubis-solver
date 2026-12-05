@@ -22,9 +22,15 @@ HOSTCC ?= cc
 EE_OPTFLAGS ?= -O3
 EE_CFLAGS += -fno-strict-aliasing
 
-EE_BIN  = anubis-solver.elf
-EE_OBJS = main.o console.o pad.o fmt.o sha256_ps2.o \
-          sha256_ps2_mmi.o sha256_mmi.o
+MMI ?= 1
+EE_BIN ?= anubis-solver.elf
+ifeq ($(MMI),0)
+EE_CFLAGS += -DPS2_NO_MMI
+MMI_OBJS =
+else
+MMI_OBJS = sha256_ps2_mmi.o sha256_mmi.o
+endif
+EE_OBJS = main.o console.o pad.o fmt.o sha256_ps2.o $(MMI_OBJS)
 EE_LIBS = -lpad -ldebug -lgraph -lkernel -lc
 
 ifeq ($(wildcard $(PS2SDK)/samples/Makefile.pref),)
@@ -54,11 +60,17 @@ hosttest-mmi:
 	./build/test_host_mmi
 	python3 ../../tools/test_ps2_mmi_asm.py
 
+# A fallback image with the MMI kernel compiled out, in case the console
+# does not like the generated instructions.
+scalar:
+	$(MAKE) clean
+	$(MAKE) MMI=0 EE_BIN=anubis-solver-scalar.elf
+
 clean:
-	rm -f $(EE_BIN) $(EE_OBJS)
+	rm -f anubis-solver.elf anubis-solver-scalar.elf $(EE_OBJS)
 	rm -rf build
 
-.PHONY: all run hosttest hosttest-mmi clean
+.PHONY: all run scalar hosttest hosttest-mmi clean
 
 ifneq ($(wildcard $(PS2SDK)/samples/Makefile.pref),)
 include $(PS2SDK)/samples/Makefile.pref

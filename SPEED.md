@@ -43,6 +43,7 @@ between algorithms is what matters.
 | `sha256` (Scratch blocks, TurboWarp) | ~1.7 k/s | the same tier written in Scratch blocks; 410,000x below the TPU kernel — see [SHA-256 in Scratch blocks](#sha-256-in-scratch-blocks-the-slow-end) |
 | `sha256` (PlayStation 1, 33 MHz MIPS R3000A) | **3.8 k/s** | real PAL console, 2 MB RAM, one 64-byte block per candidate; see [SHA-256 on a PlayStation 1](#sha256-on-a-playstation-1-the-slow-end-with-a-controller) |
 | `sha256` (DuckStation, software renderer) | 4.6 k/s | the same binary in an emulator: **20% faster than the console**, because the number is host-bound |
+| `sha256` (ESP32-S3, SHA accelerator, H0-only scan) | **372.5 k/s** | 240 MHz LX7 + the S3 SHA block engine, one 64-byte block per candidate; 237.3 k/s when the full digest is read. See [SHA-256 on an ESP32-S3](#sha256-on-an-esp32-s3-the-one-block-hardware-engine) |
 | `meatrider` (native, one core) | ~0.91 M/s | SHA-256d over an 80-byte Bitcoin header: two compressions per hash, no SHA-NI path |
 | `meatrider` (WASM) | ~1.04 M/s | the same `src/meatrider/meatrider.c`, compiled for wasm32 |
 | `meatrider` (pure JS, browser fallback) | ~0.12 M/s | three JS compressions per hash — see [`meatrider`: two compressions and a price tag](#meatrider-two-compressions-and-a-price-tag) |
@@ -1161,6 +1162,54 @@ response table for difficulties 1..32, refusing to report a pass it did not earn
 cd src/ps2 && make hosttest       # the scalar core's known-answer vectors, on this machine
 cd src/ps2 && make hosttest-mmi   # the MMI wrapper + the generated asm in a 128-bit model
 ```
+
+## SHA-256 on an ESP32-S3 (the one-block hardware engine)
+
+The ESP32-S3 port lives in [`src/espressif/s3/`](src/espressif/s3/): plain C on
+ESP-IDF, a UART/USB line protocol, and the chip's SHA accelerator (TRM chapter
+18) in Typical SHA mode. The Anubis `sha256` message is one 64-byte block, so
+each nonce is one write of `SHA_M_0..15`, one `SHA_START`, a poll of
+`SHA_BUSY`, and a read of `SHA_H_0` (difficulty ≤ 32 needs only the first
+digest word).
+
+| | |
+|---|---:|
+| board | ESP32-S3-DevKitC-1, ESP32-S3 QFN56 rev v0.2 |
+| cores / clock | 2x Xtensa LX7, 240 MHz; crypto clock 160 MHz; APB 80 MHz |
+| firmware | ESP-IDF v6.3.0, C |
+| SHA-256 mode | Typical SHA, mode 2, one 64-byte block per nonce |
+| scan rate, H0-only, 5 s sustained at difficulty 32 | **372,453 H/s** |
+| `BENCH`, hardware, full 8-word digest | 237,326 / 237,332 / 237,333 H/s (3 runs) |
+| `BENCH`, software C fallback | 44,683 H/s |
+| hardware / software, full digest | **5.31x** |
+| scan / software, H0-only | **8.34x** |
+| live difficulty 16 solve | nonce 68362, 183 ms, 371,946 H/s |
+| live difficulty 20 solve | nonce 345884, 936 ms, 369,342 H/s |
+
+The 5-second scan produced 1,863,680 tries in 5.003 s; the per-second windows
+were 372,597 / 372,507 / 372,477 / 372,462 / 372,453 H/s, so the rate is stable.
+Both live responses were checked with `hashlib`. At 372.45 kH/s the expected
+tier times are:
+
+| tier | difficulty | expected hashes | expected time |
+|---|---:|---:|---:|
+| light | 8 | 256 | 0.7 ms |
+| medium | 16 | 65,536 | 0.18 s |
+| hard | 24 | 16,777,216 | 45.0 s |
+| 32-bit nonce space | 32 | 4,294,967,296 | 3 h 12 m |
+
+**Why the scan is faster than `BENCH`.** The scan only reads `SHA_H_0`; the
+`BENCH` path reads all eight digest words so it can print a full digest for
+both kernels. The difference is register traffic, not a different SHA engine:
+237.3 vs 372.5 kH/s.
+
+**Why it is not in the MH/s range.** This is not a SHA-NI instruction; it is a
+block engine fed through APB. Every candidate pays 16 message-word writes, a
+start, a poll, and at least one digest read, and the block engine itself has a
+fixed per-block cost. The measured numbers above are the honest result. The
+register interface is also little-endian while the SHA-256 block is big-endian;
+the driver byte-swaps both sides. `SHADBG` prints the raw `H` words next to the
+expected KAT digest if that ever regresses.
 
 ## `meatrider`: two compressions and a price tag
 

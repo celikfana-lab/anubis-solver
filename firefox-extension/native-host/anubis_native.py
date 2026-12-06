@@ -228,7 +228,15 @@ def solve_streaming(solver, payload: dict, emit) -> None:
     difficulty = int(payload.get("difficulty", 0))
     random_data = str(payload.get("randomData", ""))
     size = max(0, len(random_data) // 2)
-    kernel_hint = _engine_hint(solver)
+    # The popup can change the per-algorithm backend while this host is alive;
+    # re-read the saved choices so the next solve uses them without a restart.
+    try:
+        solver.reload_backends()
+    except Exception:
+        pass
+    kernel_hint = solver.get_backend(algorithm)
+    if kernel_hint == "auto":
+        kernel_hint = _engine_hint(solver)
     rate, rate_source = _known_rate(algorithm, size, kernel_hint)
     estimate_ms = ((2 ** difficulty) / rate * 1000.0) if rate else None
     result: dict = {}
@@ -338,6 +346,25 @@ def main(argv: list[str]) -> int:
                 solve_streaming(s, request,
                                 lambda frame: write_message(stdout, frame))
                 continue
+            elif cmd == "get_backends":
+                s = get_solver()
+                reply = {"ok": True, "backends": s.get_backends(),
+                         "gpu": s.gpu, "active": s.active_kernel()}
+            elif cmd == "set_backend":
+                algorithm = str(request.get("algorithm", "")).lower()
+                backend = str(request.get("backend", "auto"))
+                chosen = get_solver().set_backend(algorithm, backend)
+                reply = {"ok": True, "algorithm": algorithm, "backend": chosen}
+            elif cmd == "benchmark":
+                budget = float(request.get("budgetMs", 4000))
+                reply = {"ok": True,
+                         "benchmark": get_solver().benchmark_backends(
+                             budget_ms=budget)}
+            elif cmd == "autotune":
+                budget = float(request.get("budgetMs", 4000))
+                reply = {"ok": True,
+                         "benchmark": get_solver().autotune_backends(
+                             budget_ms=budget)}
             elif cmd == "solve":
                 algorithm = str(request.get("algorithm", "")).lower()
                 random_data = str(request.get("randomData", ""))

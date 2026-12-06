@@ -1328,6 +1328,17 @@ Argon2id or HashX kernel. Force it with
 backend that covers all four algorithms (Argon2id, HashX, SHA-256, meatrider)
 on AMD and NVIDIA as well as Intel.
 
+The library can measure that itself. `anubis_benchmark_all()` times every
+backend per algorithm, `anubis_autotune_all()` picks the fastest and applies
+it, and `anubis_set_preferred_backend("sha256", "opencl")` pins one choice.
+Python exposes the same as `solver.benchmark_backends()`,
+`solver.autotune_backends()` and `solver.set_backend()`; the choice is saved in
+`~/.config/anubis-solver/backends.json` and re-applied on the next solve. The
+Firefox panel has a **Benchmark & use fastest** button and one selector per
+algorithm; from the CLI, `python3 anubis_solver.py --autotune` does the same.
+On this Iris Xe the autotuned picks are OpenCL for
+`fast`/`sha256`/`meatrider`, Vulkan for Argon2id, and the CPU for HashX.
+
 The old HashX kernel is not a speed comparison: it mixed up the two halves of
 `OpUMulExtended` and dropped the cross-word bits of a rotate, so it was fast and
 wrong. The new kernel agrees with the CPU interpreter at every tested nonce and

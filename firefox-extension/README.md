@@ -18,6 +18,12 @@ progress bar. Three tiers, with an engine per algorithm inside them:
    (`wasm/hashx_jit.mjs` compiled per challenge in `wasm/hashx-jit-worker.js`,
    with the `hashx_pow.wasm` interpreter as its fallback), and `argon2id_pow.wasm`.
 
+The toolbar panel has a **Backends per algorithm** section: **Benchmark & use
+fastest** times every engine on this machine, saves the winner for each
+algorithm, and the selectors let you pin a different one. The native host owns
+the same `~/.config/anubis-solver/backends.json` the CLI uses, so the panel and
+`python3 anubis_solver.py` agree on the choice.
+
 While it works, the page carries the repository's anti-anti-AI mascot in place
 of Anubis's art and the headline **Hijacked Anubis** (one page in a thousand
 gets `mascot/deepseek-chan.webp` and *"what is the point of life? to like and

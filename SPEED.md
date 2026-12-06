@@ -247,6 +247,26 @@ all four kernels against independent references.
 `ANUBIS_VULKAN_HASHX=1`) rather than auto-selected; the CPU stays the fallback
 on a device whose driver is slow or suspect.
 
+### Auto-tuned backend per algorithm
+
+`anubis_autotune_all()` (the Firefox panel's **Benchmark & use fastest**
+button) measured every backend on this Iris Xe, default threads, 2 s cap per
+backend, one run:
+
+| algorithm | fastest | rate | runner-up |
+|---|---|---:|---|
+| `fast` | OpenCL | **152.0 M/s** | Vulkan 134.8 M/s |
+| `sha256` | OpenCL | **173.3 M/s** | Vulkan 140.0 M/s |
+| `argon2id` | Vulkan | **192.9 h/s** | CPU 173.8 h/s |
+| `hashx` | CPU | **28.9 M/s** | Vulkan 1.3 M/s |
+| `meatrider` | OpenCL | **80.3 M/s** | Vulkan 50.6 M/s |
+
+The winners are stored per algorithm and applied on the next solve. The
+fixed-challenge benchmark is not the same as a page's difficulty (HashX's
+Vulkan kernel pays a large start-up cost at low difficulties), so the per-tier
+tables above are still the right place for a specific challenge; this table
+answers "which engine should I stop overriding?".
+
 
 ## Dual-Xeon server benchmark
 

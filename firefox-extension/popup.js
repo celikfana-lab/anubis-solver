@@ -112,5 +112,131 @@
     window.close();
   });
 
+
+  // ---- per-algorithm backends -----------------------------------------
+  //
+  // The native host owns the benchmark and the saved choice (the same JSON
+  // file the CLI uses), so a solve started from this extension and a solve
+  // started from `python3 anubis_solver.py` agree on which backend to use.
+  const ALGORITHMS = ["fast", "sha256", "argon2id", "hashx", "meatrider"];
+  const BACKENDS = {
+    fast: ["cuda", "levelzero", "vulkan", "opencl", "cpu"],
+    sha256: ["cuda", "levelzero", "vulkan", "opencl", "tpu", "ptx", "cpu"],
+    argon2id: ["cuda", "levelzero", "vulkan", "cpu"],
+    hashx: ["cuda", "levelzero", "vulkan", "ptx", "cpu"],
+    meatrider: ["cpu", "shani", "avx2", "avx512", "opencl", "vulkan", "levelzero", "cuda", "tpu"],
+  };
+  let backendRates = null;   // last benchmark: {alg: [{backend, ok, rate}]}
+
+  function hostRequest(message, timeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+      let port;
+      try {
+        port = browser.runtime.connectNative("anubis_solver");
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { port.disconnect(); } catch (_) {}
+        fn(value);
+      };
+      const timer = setTimeout(() => finish(reject, new Error("native host timed out")), timeoutMs);
+      port.onMessage.addListener((msg) => finish(resolve, msg));
+      port.onDisconnect.addListener(() => {
+        const err = browser.runtime.lastError?.message || "native host disconnected";
+        finish(reject, new Error(err));
+      });
+      port.postMessage(message);
+    });
+  }
+
+  function rateLabel(row) {
+    if (!row || !row.ok) return "not available";
+    const r = row.rate || 0;
+    if (r >= 1e9) return `${(r / 1e9).toFixed(2)} G/s`;
+    if (r >= 1e6) return `${(r / 1e6).toFixed(2)} M/s`;
+    if (r >= 1e3) return `${(r / 1e3).toFixed(1)} k/s`;
+    return `${r.toFixed(1)}/s`;
+  }
+
+  function backendSelect(alg, chosen) {
+    const rows = backendRates?.[alg] || [];
+    const options = ["auto", ...(rows.length ? rows.map((r) => r.backend) : BACKENDS[alg])];
+    return `<select id="be-${esc(alg)}" data-alg="${esc(alg)}">` + options.map((name) => {
+      const row = rows.find((r) => r.backend === name);
+      const label = name === "auto"
+        ? "auto (built-in order)"
+        : `${name}${row ? ` — ${rateLabel(row)}` : ""}`;
+      return `<option value="${esc(name)}"${name === chosen ? " selected" : ""}>${esc(label)}</option>`;
+    }).join("") + `</select>`;
+  }
+
+  async function renderBackends() {
+    const el = $("backends");
+    let state;
+    try {
+      state = await hostRequest({ cmd: "get_backends" });
+    } catch (err) {
+      el.innerHTML = `<div class="empty">Native host not available: ${esc(err.message || err)}</div>`;
+      return;
+    }
+    const chosen = state.backends || {};
+    const rows = ALGORITHMS.map((alg) => {
+      const current = chosen[alg] || "auto";
+      const rate = backendRates?.[alg]?.find((r) => r.backend === current);
+      return `<div class="backend">
+        <label for="be-${esc(alg)}">${esc(alg)}</label>
+        ${backendSelect(alg, current)}
+        <span class="rate">${rate ? `saved: ${esc(rateLabel(rate))}` : ""}</span>
+      </div>`;
+    }).join("");
+    el.innerHTML = rows;
+    el.querySelectorAll("select").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        const alg = sel.dataset.alg;
+        const backend = sel.value;
+        $("bench-note").textContent = `Saving ${alg} → ${backend}…`;
+        try {
+          await hostRequest({ cmd: "set_backend", algorithm: alg, backend });
+          $("bench-note").textContent = `Saved ${alg} → ${backend}. The next solve uses it.`;
+        } catch (err) {
+          $("bench-note").textContent = `Could not save: ${err.message || err}`;
+        }
+      });
+    });
+  }
+
+  $("bench").addEventListener("click", async () => {
+    const button = $("bench");
+    button.disabled = true;
+    button.textContent = "Benchmarking…";
+    $("bench-note").textContent = "Measuring every backend for all five algorithms; this takes a few seconds.";
+    try {
+      const reply = await hostRequest({ cmd: "autotune", budgetMs: 3000 });
+      if (!reply.ok) throw new Error(reply.error || "benchmark failed");
+      backendRates = {};
+      for (const item of reply.benchmark?.backends || []) {
+        backendRates[item.algorithm] = item.results || [];
+      }
+      const chosen = Object.entries(reply.benchmark?.backends || [])
+        .map((item) => `${item.algorithm}: ${item.fastest}`)
+        .join(", ");
+      $("bench-note").textContent = `Chosen fastest — ${chosen}.`;
+      await renderBackends();
+    } catch (err) {
+      $("bench-note").textContent = `Benchmark failed: ${err.message || err}`;
+    } finally {
+      button.disabled = false;
+      button.textContent = "Benchmark & use fastest";
+    }
+  });
+
+  renderBackends();
+
   render();
 })();

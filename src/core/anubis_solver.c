@@ -71,6 +71,7 @@
 
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -221,6 +222,83 @@ static uint64_t l0_min_work(int bits_mode) {
 }
 #endif
 
+/* ------------------------------------------------------------------ */
+/* Per-algorithm backend preference and benchmarking                  */
+/* ------------------------------------------------------------------ */
+enum { A_FAST, A_SHA, A_ARGON, A_HASHX, A_MR, A_COUNT };
+
+static const char *const g_alg_names[A_COUNT] = {
+    "fast", "sha256", "argon2id", "hashx", "meatrider"
+};
+
+static char g_pref[A_COUNT][24];
+static int g_bench_strict;
+static pthread_mutex_t g_pref_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int alg_index(const char *name) {
+    int i;
+    if (name == NULL || *name == '\0') {
+        return -1;
+    }
+    if (strcmp(name, "slow") == 0) {
+        return A_FAST;
+    }
+    if (strcmp(name, "wasm-sha256") == 0) {
+        return A_SHA;
+    }
+    for (i = 0; i < A_COUNT; i++) {
+        if (strcmp(name, g_alg_names[i]) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int pref_set(int a) {
+    return g_pref[a][0] != '\0' && strcmp(g_pref[a], "auto") != 0;
+}
+
+static int pref_is(int a, const char *backend) {
+    return pref_set(a) && strcmp(g_pref[a], backend) == 0;
+}
+
+static int backend_allowed(int a, const char *backend) {
+    return !pref_set(a) || strcmp(g_pref[a], backend) == 0;
+}
+
+static int pref_is_cpu(int a) {
+    if (!pref_set(a)) {
+        return 1;
+    }
+    return strcmp(g_pref[a], "cpu") == 0 ||
+           strcmp(g_pref[a], "shani") == 0 ||
+           strcmp(g_pref[a], "avx2") == 0 ||
+           strcmp(g_pref[a], "avx512") == 0;
+}
+
+#if defined(ANUBIS_HAVE_OPENCL)
+static int pref_mentions(const char *backend) {
+    int i;
+    for (i = 0; i < A_COUNT; i++) {
+        if (pref_is(i, backend)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
+static int pref_alg_is_gpu(int a) {
+    if (!pref_set(a)) {
+        return 0;
+    }
+    return strcmp(g_pref[a], "cpu") != 0 &&
+           strcmp(g_pref[a], "shani") != 0 &&
+           strcmp(g_pref[a], "avx2") != 0 &&
+           strcmp(g_pref[a], "avx512") != 0;
+}
+
+
 #if defined(ANUBIS_HAVE_OPENCL)
 extern int anubis_opencl_available(void);
 extern const char *anubis_opencl_info(void);
@@ -229,6 +307,7 @@ extern int anubis_opencl_solve(const uint32_t mid[8], const uint8_t *prefix,
                                int difficulty, int check_bits, uint64_t max_nonce,
                                double budget_ms, uint32_t *out_nonce,
                                char out_hex[65], double *out_ms);
+
 
 static uint64_t opencl_min_work(int bits_mode) {
     const char *s = getenv("ANUBIS_OPENCL_MIN_WORK");
@@ -247,7 +326,11 @@ extern int anubis_cuda_available(void);
  * 70 M, so ANUBIS_OPENCL=1 is worth knowing about, but the vendor backends
  * above keep their place by default. Unset means "only if nothing else". */
 static int opencl_enabled(void) {
-    const char *e = getenv("ANUBIS_OPENCL");
+    const char *e;
+    if (pref_mentions("opencl")) {
+        return 1;
+    }
+    e = getenv("ANUBIS_OPENCL");
     if (e != NULL && e[0] != '\0') {
         return e[0] != '0';
     }
@@ -305,17 +388,29 @@ static uint64_t cuda_min_work(int bits_mode) {
 #endif
 
 static int vulkan_hashx_enabled(void) {
-    const char *e = getenv("ANUBIS_VULKAN_HASHX");
+    const char *e;
+    if (pref_is(A_HASHX, "vulkan")) {
+        return 1;
+    }
+    e = getenv("ANUBIS_VULKAN_HASHX");
     return e != NULL && e[0] != '\0' && e[0] != '0';
 }
 
 static int l0_hashx_enabled(void) {
-    const char *e = getenv("ANUBIS_L0_HASHX");
+    const char *e;
+    if (pref_is(A_HASHX, "levelzero")) {
+        return 1;
+    }
+    e = getenv("ANUBIS_L0_HASHX");
     return e != NULL && e[0] != '\0' && e[0] != '0';
 }
 
 static int gpu_hashx_enabled(void) {
-    const char *e = getenv("ANUBIS_GPU_HASHX");
+    const char *e;
+    if (pref_is(A_HASHX, "cuda") || pref_is(A_HASHX, "ptx")) {
+        return 1;
+    }
+    e = getenv("ANUBIS_GPU_HASHX");
     if (e != NULL && e[0] != '\0' && e[0] != '0') {
         return 1;
     }
@@ -349,6 +444,9 @@ static uint64_t ptx_min_work(int bits_mode) {
 /* Run SHA-256 on PTX when it is the best NVIDIA path available: forced by
  * ANUBIS_PTX=1, or the build/box has no CUDA kernel to prefer. */
 static int ptx_sha_wanted(void) {
+    if (pref_is(A_SHA, "ptx") || pref_is(A_FAST, "ptx")) {
+        return 1;
+    }
     if (ptx_sha_forced()) {
         return 1;
     }
@@ -363,7 +461,11 @@ static int ptx_sha_wanted(void) {
 
 #if defined(ANUBIS_HAVE_CUDA) || defined(ANUBIS_HAVE_LEVELZERO) || defined(ANUBIS_HAVE_VULKAN)
 static int gpu_argon2_enabled(void) {
-    const char *e = getenv("ANUBIS_GPU_ARGON2");
+    const char *e;
+    if (pref_alg_is_gpu(A_ARGON)) {
+        return 1;
+    }
+    e = getenv("ANUBIS_GPU_ARGON2");
     return e != NULL && e[0] != '\0' && e[0] != '0';
 }
 #endif
@@ -1995,7 +2097,8 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
     (void)max_nonce;
 
 #if defined(ANUBIS_HAVE_PTX)
-    if (clen % 64u == 0 && ptx_sha_wanted() && anubis_ptx_available()) {
+    if (backend_allowed(A_FAST, "ptx") && clen % 64u == 0 &&
+        ptx_sha_wanted() && anubis_ptx_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2026,7 +2129,8 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_CUDA)
-    if (clen % 64u == 0 && anubis_cuda_available()) {
+    if (backend_allowed(A_FAST, "cuda") && clen % 64u == 0 &&
+        anubis_cuda_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2056,7 +2160,8 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_LEVELZERO)
-    if (clen % 64u == 0 && anubis_l0_available()) {
+    if (backend_allowed(A_FAST, "levelzero") && clen % 64u == 0 &&
+        anubis_l0_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2086,7 +2191,8 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_VULKAN)
-    if (clen % 64u == 0 && anubis_vulkan_available()) {
+    if (backend_allowed(A_FAST, "vulkan") && clen % 64u == 0 &&
+        anubis_vulkan_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2116,7 +2222,8 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_OPENCL)
-    if (clen % 64u <= 35u && opencl_enabled() && anubis_opencl_available()) {
+    if (backend_allowed(A_FAST, "opencl") && clen % 64u <= 35u &&
+        opencl_enabled() && anubis_opencl_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2145,6 +2252,9 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
     }
 #endif
 
+    if (g_bench_strict && !pref_is_cpu(A_FAST)) {
+        return ANUBIS_ERR_UNSOLVED;
+    }
     return run_search(&job, out_nonce, out_hex, out_ms);
 }
 
@@ -2231,7 +2341,8 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
     job.bctx.use_le = ctx.use_le;
 
 #if defined(ANUBIS_HAVE_PTX)
-    if (raw_len % 64u == 0 && ptx_sha_wanted() && anubis_ptx_available()) {
+    if (backend_allowed(A_SHA, "ptx") && raw_len % 64u == 0 &&
+        ptx_sha_wanted() && anubis_ptx_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2262,7 +2373,8 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_CUDA)
-    if (raw_len % 64u == 0 && anubis_cuda_available()) {
+    if (backend_allowed(A_SHA, "cuda") && raw_len % 64u == 0 &&
+        anubis_cuda_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2293,7 +2405,8 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_LEVELZERO)
-    if (raw_len % 64u == 0 && anubis_l0_available()) {
+    if (backend_allowed(A_SHA, "levelzero") && raw_len % 64u == 0 &&
+        anubis_l0_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2324,7 +2437,8 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_VULKAN)
-    if (raw_len % 64u == 0 && anubis_vulkan_available()) {
+    if (backend_allowed(A_SHA, "vulkan") && raw_len % 64u == 0 &&
+        anubis_vulkan_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2355,7 +2469,8 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_OPENCL)
-    if (raw_len % 64u <= 51u && opencl_enabled() && anubis_opencl_available()) {
+    if (backend_allowed(A_SHA, "opencl") && raw_len % 64u <= 51u &&
+        opencl_enabled() && anubis_opencl_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2388,8 +2503,8 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
 #if defined(ANUBIS_HAVE_TPU)
     /* One 64-byte block per nonce is the shape the TPU is good at, so this
      * path takes the raw challenge and has the same 51-byte limit as OpenCL. */
-    if (raw_len > 0 && raw_len + 4 <= 55 && tpu_enabled() &&
-        anubis_tpu_available()) {
+    if (backend_allowed(A_SHA, "tpu") && raw_len > 0 &&
+        raw_len + 4 <= 55 && tpu_enabled() && anubis_tpu_available()) {
         uint64_t expected = 1;
         int i;
         for (i = 0; i < difficulty && i < 40; i++) {
@@ -2419,6 +2534,9 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
     }
 #endif
 
+    if (g_bench_strict && !pref_is_cpu(A_SHA)) {
+        return ANUBIS_ERR_UNSOLVED;
+    }
     note_kernel(anubis_batch_name(job.batch_lanes));
     rc = run_search(&job, &nonce64, out_hex, out_ms);
     if (rc == ANUBIS_OK) {
@@ -2542,7 +2660,8 @@ int anubis_solve_argon2id(const char *challenge_hex, int difficulty, int threads
     ctx.use_le = raw_len > 0 && raw[raw_len - 1] >= 0x80;
 
 #if defined(ANUBIS_HAVE_CUDA)
-    if (gpu_argon2_enabled() && anubis_cuda_argon2_available()) {
+    if (backend_allowed(A_ARGON, "cuda") && gpu_argon2_enabled() &&
+        anubis_cuda_argon2_available()) {
         uint64_t expected = 1;
         uint64_t cap;
         uint32_t gnonce = 0;
@@ -2567,7 +2686,8 @@ int anubis_solve_argon2id(const char *challenge_hex, int difficulty, int threads
 #endif
 
 #if defined(ANUBIS_HAVE_LEVELZERO)
-    if (gpu_argon2_enabled() && anubis_l0_argon2_available()) {
+    if (backend_allowed(A_ARGON, "levelzero") && gpu_argon2_enabled() &&
+        anubis_l0_argon2_available()) {
         uint64_t expected = 1;
         uint64_t cap;
         uint32_t gnonce = 0;
@@ -2592,7 +2712,8 @@ int anubis_solve_argon2id(const char *challenge_hex, int difficulty, int threads
 #endif
 
 #if defined(ANUBIS_HAVE_VULKAN)
-    if (gpu_argon2_enabled() && anubis_vulkan_argon2_available()) {
+    if (backend_allowed(A_ARGON, "vulkan") && gpu_argon2_enabled() &&
+        anubis_vulkan_argon2_available()) {
         uint64_t expected = 1;
         uint64_t cap;
         uint32_t gnonce = 0;
@@ -2616,6 +2737,9 @@ int anubis_solve_argon2id(const char *challenge_hex, int difficulty, int threads
     }
 #endif
 
+    if (g_bench_strict && !pref_is_cpu(A_ARGON)) {
+        return ANUBIS_ERR_UNSOLVED;
+    }
     note_kernel("argon2id");
     rc = run_search(&job, &nonce64, out_hex, out_ms);
     if (rc == ANUBIS_OK) {
@@ -2711,7 +2835,8 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
      * this library has (24.5x the CUDA interpreter on one T4), so it goes
      * ahead of CUDA inside the same opt-in. If the driver rejects a generated
      * kernel, the interpreter in the same .so is the second try. */
-    if (gpu_hashx_enabled() && anubis_ptx_hashx_jit_available()) {
+    if (backend_allowed(A_HASHX, "ptx") && gpu_hashx_enabled() &&
+        anubis_ptx_hashx_jit_available()) {
         uint64_t expected = 1;
         uint64_t cap;
         uint32_t gnonce = 0;
@@ -2749,7 +2874,8 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_CUDA)
-    if (gpu_hashx_enabled() && anubis_cuda_hashx_available()) {
+    if (backend_allowed(A_HASHX, "cuda") && gpu_hashx_enabled() &&
+        anubis_cuda_hashx_available()) {
         uint64_t expected = 1;
         uint64_t cap;
         uint32_t gnonce = 0;
@@ -2775,7 +2901,8 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_LEVELZERO)
-    if (l0_hashx_enabled() && anubis_l0_hashx_available()) {
+    if (backend_allowed(A_HASHX, "levelzero") && l0_hashx_enabled() &&
+        anubis_l0_hashx_available()) {
         uint64_t expected = 1;
         uint64_t cap;
         uint32_t gnonce = 0;
@@ -2801,7 +2928,8 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
 #endif
 
 #if defined(ANUBIS_HAVE_VULKAN)
-    if (vulkan_hashx_enabled() && anubis_vulkan_hashx_available()) {
+    if (backend_allowed(A_HASHX, "vulkan") && vulkan_hashx_enabled() &&
+        anubis_vulkan_hashx_available()) {
         uint64_t expected = 1;
         uint64_t cap;
         uint32_t gnonce = 0;
@@ -2826,6 +2954,9 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
     }
 #endif
 
+    if (g_bench_strict && !pref_is_cpu(A_HASHX)) {
+        return ANUBIS_ERR_UNSOLVED;
+    }
     note_kernel("hashx");
     rc = run_search(&job, &nonce64, out_hex, out_ms);
     hashx_free(state);
@@ -3074,6 +3205,22 @@ ANUBIS_EXPORT
 int anubis_solve_meatrider(const char *challenge_hex, int difficulty, int threads,
                            double budget_ms, uint32_t *out_nonce, char *out_hex,
                            double *out_ms) {
+    if (pref_set(A_MR)) {
+        int i;
+        int n = anubis_meatrider_backend_count();
+        for (i = 0; i < n; i++) {
+            const char *name = anubis_meatrider_backend_name(i);
+            if (name != NULL && strcmp(name, g_pref[A_MR]) == 0 &&
+                anubis_meatrider_backend_available(i)) {
+                return anubis_meatrider_backend_solve(
+                    challenge_hex, difficulty, i, threads, budget_ms, out_nonce,
+                    out_hex, out_ms);
+            }
+        }
+        if (g_bench_strict) {
+            return ANUBIS_ERR_UNSOLVED;
+        }
+    }
     return meatrider_solve_on(-1, challenge_hex, difficulty, threads, budget_ms,
                               out_nonce, out_hex, out_ms);
 }
@@ -3132,6 +3279,344 @@ int anubis_meatrider_backend_digest(const char *challenge_hex, int difficulty,
         return ANUBIS_ERR_INTERNAL;
     }
     to_hex(digest, 32, out_hex);
+    return ANUBIS_OK;
+}
+
+
+ANUBIS_EXPORT
+int anubis_set_preferred_backend(const char *algorithm, const char *backend) {
+    int a = alg_index(algorithm);
+    if (a < 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    pthread_mutex_lock(&g_pref_mu);
+    if (backend == NULL || *backend == '\0' || strcmp(backend, "auto") == 0) {
+        g_pref[a][0] = '\0';
+    } else {
+        snprintf(g_pref[a], sizeof(g_pref[a]), "%s", backend);
+    }
+    pthread_mutex_unlock(&g_pref_mu);
+    return ANUBIS_OK;
+}
+
+ANUBIS_EXPORT
+const char *anubis_get_preferred_backend(const char *algorithm) {
+    int a = alg_index(algorithm);
+    if (a < 0) {
+        return "auto";
+    }
+    return g_pref[a][0] ? g_pref[a] : "auto";
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Backend benchmark and auto-tuning                                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct bench_row {
+    const char *backend;
+    int ok;
+    double rate;
+    double ms;
+} bench_row;
+
+static const char BENCH_FAST[] =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+static const char BENCH_HEX64[] =
+    "abababababababababababababababababababababababababababababababab"
+    "abababababababababababababababababababababababababababababababab";
+static const char BENCH_RD32[] =
+    "abababababababababababababababababababababababababababababababab";
+
+static const char *const BENCH_FAST_BACKENDS[] = {
+    "cuda", "levelzero", "vulkan", "opencl", "cpu"
+};
+static const char *const BENCH_SHA_BACKENDS[] = {
+    "cuda", "levelzero", "vulkan", "opencl", "tpu", "ptx", "cpu"
+};
+static const char *const BENCH_ARGON_BACKENDS[] = {
+    "cuda", "levelzero", "vulkan", "cpu"
+};
+static const char *const BENCH_HASHX_BACKENDS[] = {
+    "cuda", "levelzero", "vulkan", "ptx", "cpu"
+};
+
+/* Run one backend on a fixed challenge and return its rate.  The preference
+ * is set for the duration, and g_bench_strict stops the solve from falling
+ * back to another backend or to the CPU.  Call from one thread only. */
+static int bench_gpu_name(const char *backend) {
+    return strcmp(backend, "cuda") == 0 || strcmp(backend, "ptx") == 0 ||
+           strcmp(backend, "levelzero") == 0 || strcmp(backend, "vulkan") == 0 ||
+           strcmp(backend, "opencl") == 0 || strcmp(backend, "tpu") == 0;
+}
+
+static double bench_one(int alg, const char *backend, int difficulty,
+                        const char *challenge, double budget_ms,
+                        double *out_ms) {
+    char saved[sizeof(g_pref[0])];
+    int saved_strict = g_bench_strict;
+    double rate = 0.0;
+    double last_ms = 0.0;
+    int threads = anubis_default_threads();
+    int pass;
+    int passes = bench_gpu_name(backend) ? 2 : 1;
+
+    snprintf(saved, sizeof(saved), "%s", g_pref[alg]);
+    snprintf(g_pref[alg], sizeof(g_pref[alg]), "%s", backend);
+    g_bench_strict = 1;
+    if (budget_ms <= 0.0) {
+        budget_ms = 4000.0;
+    }
+
+    for (pass = 0; pass < passes; pass++) {
+        uint64_t n64 = 0;
+        uint32_t n32 = 0;
+        char hex[65];
+        double ms = 0.0;
+        int rc;
+        if (alg == A_FAST) {
+            rc = anubis_solve_nibbles(challenge, difficulty, threads, 0,
+                                      budget_ms, &n64, hex, &ms);
+            n32 = (uint32_t)n64;
+        } else if (alg == A_SHA) {
+            rc = anubis_solve_bits(challenge, difficulty, threads, budget_ms,
+                                   &n32, hex, &ms);
+            n64 = n32;
+        } else if (alg == A_ARGON) {
+            rc = anubis_solve_argon2id(challenge, difficulty, threads, budget_ms,
+                                       &n32, hex, &ms);
+            n64 = n32;
+        } else if (alg == A_HASHX) {
+            rc = anubis_solve_hashx(challenge, difficulty, threads, budget_ms,
+                                    &n32, hex, &ms);
+            n64 = n32;
+        } else {
+            rc = anubis_solve_meatrider(challenge, difficulty, threads, budget_ms,
+                                        &n32, hex, &ms);
+            n64 = n32;
+        }
+        if (rc != ANUBIS_OK || ms <= 0.0) {
+            rate = 0.0;
+            break;
+        }
+        last_ms = ms;
+        rate = (double)(n64 + 1) / (ms / 1000.0);
+    }
+
+    g_bench_strict = saved_strict;
+    snprintf(g_pref[alg], sizeof(g_pref[alg]), "%s", saved);
+
+    if (out_ms != NULL) {
+        *out_ms = last_ms;
+    }
+    return rate;
+}
+
+static int bench_build(int alg, double budget_ms, bench_row *rows, int max_rows,
+                       int *out_n, int *out_difficulty) {
+    const char *challenge;
+    int difficulty;
+    int n = 0;
+
+    switch (alg) {
+    case A_FAST:
+        challenge = BENCH_FAST;
+        difficulty = 6;
+        for (size_t i = 0; i < sizeof(BENCH_FAST_BACKENDS) / sizeof(*BENCH_FAST_BACKENDS) && n < max_rows; i++) {
+            rows[n].backend = BENCH_FAST_BACKENDS[i];
+            rows[n].ok = 0;
+            rows[n].rate = bench_one(alg, rows[n].backend, difficulty, challenge,
+                                     budget_ms, &rows[n].ms);
+            rows[n].ok = rows[n].rate > 0.0;
+            n++;
+        }
+        break;
+    case A_SHA:
+        challenge = BENCH_HEX64;
+        difficulty = 23;
+        for (size_t i = 0; i < sizeof(BENCH_SHA_BACKENDS) / sizeof(*BENCH_SHA_BACKENDS) && n < max_rows; i++) {
+            rows[n].backend = BENCH_SHA_BACKENDS[i];
+            rows[n].ok = 0;
+            rows[n].rate = bench_one(alg, rows[n].backend, difficulty, challenge,
+                                     budget_ms, &rows[n].ms);
+            rows[n].ok = rows[n].rate > 0.0;
+            n++;
+        }
+        break;
+    case A_ARGON:
+        challenge = BENCH_HEX64;
+        difficulty = 6;
+        for (size_t i = 0; i < sizeof(BENCH_ARGON_BACKENDS) / sizeof(*BENCH_ARGON_BACKENDS) && n < max_rows; i++) {
+            rows[n].backend = BENCH_ARGON_BACKENDS[i];
+            rows[n].ok = 0;
+            rows[n].rate = bench_one(alg, rows[n].backend, difficulty, challenge,
+                                     budget_ms, &rows[n].ms);
+            rows[n].ok = rows[n].rate > 0.0;
+            n++;
+        }
+        break;
+    case A_HASHX:
+        challenge = BENCH_RD32;
+        difficulty = 20;
+        for (size_t i = 0; i < sizeof(BENCH_HASHX_BACKENDS) / sizeof(*BENCH_HASHX_BACKENDS) && n < max_rows; i++) {
+            rows[n].backend = BENCH_HASHX_BACKENDS[i];
+            rows[n].ok = 0;
+            rows[n].rate = bench_one(alg, rows[n].backend, difficulty, challenge,
+                                     budget_ms, &rows[n].ms);
+            rows[n].ok = rows[n].rate > 0.0;
+            n++;
+        }
+        break;
+    default: {
+        int count = anubis_meatrider_backend_count();
+        challenge = BENCH_RD32;
+        difficulty = 22;
+        for (int i = 0; i < count && n < max_rows; i++) {
+            const char *name = anubis_meatrider_backend_name(i);
+            if (name == NULL) {
+                continue;
+            }
+            rows[n].backend = name;
+            rows[n].ok = 0;
+            rows[n].rate = bench_one(alg, name, difficulty, challenge,
+                                     budget_ms, &rows[n].ms);
+            rows[n].ok = rows[n].rate > 0.0;
+            n++;
+        }
+        break;
+    }
+    }
+
+    *out_n = n;
+    *out_difficulty = difficulty;
+    return 0;
+}
+
+static int json_append(char *out, size_t cap, size_t *used, const char *fmt, ...) {
+    va_list ap;
+    int wrote;
+    if (*used >= cap) {
+        return -1;
+    }
+    va_start(ap, fmt);
+    wrote = vsnprintf(out + *used, cap - *used, fmt, ap);
+    va_end(ap);
+    if (wrote < 0 || (size_t)wrote >= cap - *used) {
+        return -1;
+    }
+    *used += (size_t)wrote;
+    return 0;
+}
+
+static int bench_json(int alg, double budget_ms, char *json, size_t cap,
+                      int apply) {
+    bench_row rows[32];
+    int n = 0;
+    int difficulty = 0;
+    double best = 0.0;
+    const char *fastest = "none";
+    size_t used = 0;
+    int i;
+
+    if (cap == 0 || json == NULL) {
+        return ANUBIS_ERR_ARG;
+    }
+    json[0] = '\0';
+    bench_build(alg, budget_ms, rows, (int)(sizeof(rows) / sizeof(rows[0])),
+                &n, &difficulty);
+    for (i = 0; i < n; i++) {
+        if (rows[i].rate > best) {
+            best = rows[i].rate;
+            fastest = rows[i].backend;
+        }
+    }
+    if (apply && best > 0.0) {
+        snprintf(g_pref[alg], sizeof(g_pref[alg]), "%s", fastest);
+    }
+    if (json_append(json, cap, &used,
+                    "{\"algorithm\":\"%s\",\"difficulty\":%d,\"fastest\":\"%s\","
+                    "\"results\":[",
+                    g_alg_names[alg], difficulty, fastest) != 0) {
+        json[0] = '\0';
+        return ANUBIS_ERR_ARG;
+    }
+    for (i = 0; i < n; i++) {
+        if (json_append(json, cap, &used,
+                        "%s{\"backend\":\"%s\",\"ok\":%s,\"rate\":%.1f,"
+                        "\"ms\":%.3f}",
+                        i ? "," : "", rows[i].backend,
+                        rows[i].ok ? "true" : "false", rows[i].rate,
+                        rows[i].ms) != 0) {
+            json[0] = '\0';
+            return ANUBIS_ERR_ARG;
+        }
+    }
+    if (json_append(json, cap, &used, "]}") != 0) {
+        json[0] = '\0';
+        return ANUBIS_ERR_ARG;
+    }
+    return ANUBIS_OK;
+}
+
+ANUBIS_EXPORT
+int anubis_benchmark_algorithm(const char *algorithm, double budget_ms,
+                               char *json, size_t cap) {
+    int a = alg_index(algorithm);
+    if (a < 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    return bench_json(a, budget_ms, json, cap, 0);
+}
+
+ANUBIS_EXPORT
+int anubis_benchmark_all(double budget_ms, char *json, size_t cap) {
+    size_t used = 0;
+    int a;
+    if (json == NULL || cap == 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    json[0] = '\0';
+    if (json_append(json, cap, &used, "{\"backends\":[") != 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    for (a = 0; a < A_COUNT; a++) {
+        char one[2048];
+        if (bench_json(a, budget_ms, one, sizeof(one), 0) != ANUBIS_OK ||
+            json_append(json, cap, &used, "%s%s", a ? "," : "", one) != 0) {
+            json[0] = '\0';
+            return ANUBIS_ERR_ARG;
+        }
+    }
+    if (json_append(json, cap, &used, "]}") != 0) {
+        json[0] = '\0';
+        return ANUBIS_ERR_ARG;
+    }
+    return ANUBIS_OK;
+}
+
+ANUBIS_EXPORT
+int anubis_autotune_all(double budget_ms, char *json, size_t cap) {
+    size_t used = 0;
+    int a;
+    if (json == NULL || cap == 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    json[0] = '\0';
+    if (json_append(json, cap, &used, "{\"backends\":[") != 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    for (a = 0; a < A_COUNT; a++) {
+        char one[2048];
+        if (bench_json(a, budget_ms, one, sizeof(one), 1) != ANUBIS_OK ||
+            json_append(json, cap, &used, "%s%s", a ? "," : "", one) != 0) {
+            json[0] = '\0';
+            return ANUBIS_ERR_ARG;
+        }
+    }
+    if (json_append(json, cap, &used, "]}") != 0) {
+        json[0] = '\0';
+        return ANUBIS_ERR_ARG;
+    }
     return ANUBIS_OK;
 }
 

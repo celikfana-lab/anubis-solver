@@ -52,6 +52,47 @@ If the headers are missing the backend is simply not compiled; see
 The Level Zero and Vulkan HashX kernels are correct but slower than the CPU on
 an Iris Xe, hence their separate flags.
 
+## Benchmark and choose a backend
+
+The dispatch order is a default, not a measurement. The library can time the
+candidates and keep the winner per algorithm:
+
+```c
+char json[65536];
+anubis_benchmark_all(3000, json, sizeof(json));   /* report only */
+anubis_autotune_all(3000, json, sizeof(json));    /* report + apply fastest */
+anubis_set_preferred_backend("sha256", "opencl"); /* explicit pin */
+```
+
+```python
+s = AnubisSolver()
+print(s.benchmark_backends("sha256", budget_ms=3000))  # every backend
+s.autotune_backends(budget_ms=3000)                     # set each fastest
+s.set_backend("meatrider", "opencl")
+print(s.get_backends())  # {'fast': 'opencl', ...}
+```
+
+From the CLI:
+
+```sh
+python3 anubis_solver.py --benchmark 3000   # report, keep the current picks
+python3 anubis_solver.py --autotune 3000    # report + save the fastest
+python3 anubis_solver.py --set-backend sha256=opencl
+```
+
+`benchmark` runs a fixed challenge per algorithm at a difficulty large enough
+to cover dispatch overhead, warm-starts GPU pipelines, and reports
+`{"algorithm": ..., "fastest": ..., "results": [{"backend": ..., "rate": ...}]}`
+in hashes/second. `autotune` additionally sets and saves the fastest backend.
+The saved file is `~/.config/anubis-solver/backends.json` (respects
+`XDG_CONFIG_HOME`), so the CLI, the Python client and the Firefox native host
+agree. `set_backend(..., "auto")` restores the built-in order.
+
+Backend names are `cpu`, `cuda`, `ptx`, `levelzero`, `vulkan`, `opencl`, `tpu`,
+and for `meatrider` the kernel names (`avx2`, `shani`, ...). A preference is
+tried first; if it is unavailable or fails, the normal CPU fallback still
+applies, so a mis-set preference cannot wedge a solve.
+
 ## Useful environment variables
 
 | variable | effect |

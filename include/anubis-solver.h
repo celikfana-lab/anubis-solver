@@ -90,6 +90,33 @@ ANUBIS_API const char *anubis_gpu_info(void);
  * back leaves the kernel that finally answered. */
 ANUBIS_API const char *anubis_active_kernel(void);
 
+/* Per-algorithm backend preference. `algorithm` is "fast" (also "slow"),
+ * "sha256", "argon2id", "hashx" or "meatrider"; `backend` is one of "auto",
+ * "cpu", "cuda", "ptx", "levelzero", "vulkan", "opencl", "tpu", or a
+ * meatrider kernel name ("avx2", "shani", ...). "auto" restores the built-in
+ * dispatch order. The preference is process-local; a caller that wants it to
+ * persist can save and re-apply it. */
+ANUBIS_API int anubis_set_preferred_backend(const char *algorithm,
+                                            const char *backend);
+ANUBIS_API const char *anubis_get_preferred_backend(const char *algorithm);
+
+/* Benchmark every backend that can run `algorithm` on a fixed challenge.
+ * `budget_ms` caps each backend (<= 0 means 4000 ms). Writes JSON:
+ *   {"algorithm":"sha256","difficulty":23,"fastest":"vulkan",
+ *    "results":[{"backend":"vulkan","ok":true,"rate":...,"ms":...}, ...]}
+ * Returns ANUBIS_OK, or ANUBIS_ERR_ARG when the algorithm is unknown or the
+ * buffer is too small. Not re-entrant: call while no other solve is running. */
+ANUBIS_API int anubis_benchmark_algorithm(const char *algorithm,
+                                          double budget_ms, char *json,
+                                          size_t cap);
+
+/* The same for all five algorithms, as {"backends":[...]}. */
+ANUBIS_API int anubis_benchmark_all(double budget_ms, char *json, size_t cap);
+
+/* Benchmark all five and set each algorithm's preference to its fastest
+ * backend. Returns the same JSON, with the chosen backend in "fastest". */
+ANUBIS_API int anubis_autotune_all(double budget_ms, char *json, size_t cap);
+
 /* CUDA kernel selector: returns the name of the kernel that will be used for
  * the given mode (0 = fast/slow decimal nonce, 1 = sha256 u32 nonce).
  * Values: "original", "optimized (auto)", "optimized (ILP=N)",

@@ -39,6 +39,14 @@
   button:hover { background: #2b3240; }
   button.primary { background: #2a4a38; border-color: #3c6b50; color: #b8f5cd; }
   .note { color: #6c7484; font-size: 10.5px; margin-top: 10px; line-height: 1.35; }
+  .backends { display: grid; gap: 6px; }
+  .backend { display: grid; grid-template-columns: 82px 1fr; gap: 8px;
+             align-items: center; font-family: ui-monospace, monospace; font-size: 11px; }
+  .backend label { color: #9aa3b2; }
+  .backend select { width: 100%; background: #1c1f26; color: #e8eaf0;
+                    border: 1px solid #333b48; border-radius: 6px; padding: 4px 6px;
+                    font: inherit; }
+  .backend .rate { grid-column: 2; color: #6c7484; font-size: 10px; margin-top: -2px; }
 </style>
 </head>
 <body>
@@ -59,6 +67,15 @@
 
   <h2>Speed by engine</h2>
   <div id="engines"></div>
+
+  <h2>Backends per algorithm</h2>
+  <div id="backends" class="backends"></div>
+  <div class="row">
+    <button class="primary" id="bench">Benchmark &amp; use fastest</button>
+  </div>
+  <p class="note" id="bench-note">Benchmark each engine on this machine, then
+    use the fastest backend for each algorithm. The choice is saved and picked
+    up by the next solve.</p>
 
   <h2>Recent solves</h2>
   <div id="recent"></div>

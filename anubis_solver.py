@@ -892,6 +892,63 @@ class _Native:
         name = fn()
         return name.decode() if name else "cpu"
 
+    # -- per-algorithm backend choice and benchmark ---------------------
+    def set_preferred_backend(self, algorithm: str, backend: str) -> None:
+        fn = getattr(self.lib, "anubis_set_preferred_backend", None)
+        if fn is None:
+            raise SolverError("this libanubis_solver has no backend preference API")
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        fn.restype = ctypes.c_int
+        rc = fn(str(algorithm).encode(), str(backend or "auto").encode())
+        if rc != ANUBIS_OK:
+            raise SolverError(f"set_preferred_backend failed: {_RC_TEXT.get(rc, rc)}")
+
+    def get_preferred_backend(self, algorithm: str) -> str:
+        fn = getattr(self.lib, "anubis_get_preferred_backend", None)
+        if fn is None:
+            return "auto"
+        fn.argtypes = [ctypes.c_char_p]
+        fn.restype = ctypes.c_char_p
+        raw = fn(str(algorithm).encode())
+        return raw.decode() if raw else "auto"
+
+    def benchmark_algorithm(self, algorithm: str, budget_ms: float = 4000.0) -> dict:
+        fn = getattr(self.lib, "anubis_benchmark_algorithm", None)
+        if fn is None:
+            raise SolverError("this libanubis_solver has no benchmark API")
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_double, ctypes.c_char_p,
+                       ctypes.c_size_t]
+        fn.restype = ctypes.c_int
+        buf = ctypes.create_string_buffer(65536)
+        rc = fn(str(algorithm).encode(), float(budget_ms), buf, len(buf))
+        if rc != ANUBIS_OK:
+            raise SolverError(f"benchmark failed: {_RC_TEXT.get(rc, rc)}")
+        return json.loads(buf.value.decode())
+
+    def benchmark_all(self, budget_ms: float = 4000.0) -> dict:
+        fn = getattr(self.lib, "anubis_benchmark_all", None)
+        if fn is None:
+            raise SolverError("this libanubis_solver has no benchmark API")
+        fn.argtypes = [ctypes.c_double, ctypes.c_char_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int
+        buf = ctypes.create_string_buffer(65536)
+        rc = fn(float(budget_ms), buf, len(buf))
+        if rc != ANUBIS_OK:
+            raise SolverError(f"benchmark failed: {_RC_TEXT.get(rc, rc)}")
+        return json.loads(buf.value.decode())
+
+    def autotune_all(self, budget_ms: float = 4000.0) -> dict:
+        fn = getattr(self.lib, "anubis_autotune_all", None)
+        if fn is None:
+            raise SolverError("this libanubis_solver has no benchmark API")
+        fn.argtypes = [ctypes.c_double, ctypes.c_char_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int
+        buf = ctypes.create_string_buffer(65536)
+        rc = fn(float(budget_ms), buf, len(buf))
+        if rc != ANUBIS_OK:
+            raise SolverError(f"autotune failed: {_RC_TEXT.get(rc, rc)}")
+        return json.loads(buf.value.decode())
+
     # -- GPU power ------------------------------------------------------
     def gpu_freq_mhz(self) -> int:
         """The Intel GPU clock right now, 0 when there is none."""
@@ -1286,6 +1343,98 @@ class AnubisSolver:
         # default (on), so the environment variable is not silently overridden.
         if verify_tpu is not None:
             self._native.set_tpu_verify(verify_tpu)
+        self._applied_backends: dict[str, str] = {}
+        self.reload_backends()
+
+    # -- per-algorithm backends -----------------------------------------
+    _BACKEND_ALGORITHMS = ("fast", "sha256", "argon2id", "hashx", "meatrider")
+
+    @staticmethod
+    def _canonical_algorithm(algorithm: str) -> str:
+        name = str(algorithm).lower()
+        if name == "slow":
+            return "fast"
+        if name in ("wasm-sha256", "sha256"):
+            return "sha256"
+        return name
+
+    def _backend_config_path(self) -> Path:
+        base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+        return Path(base) / "anubis-solver" / "backends.json"
+
+    def reload_backends(self) -> dict[str, str]:
+        """Re-read the saved per-algorithm choices and apply them."""
+        path = self._backend_config_path()
+        try:
+            data = json.loads(path.read_text())
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        choices: dict[str, str] = {}
+        for alg in self._BACKEND_ALGORITHMS:
+            backend = data.get(alg)
+            if backend:
+                choices[alg] = str(backend)
+        for alg in set(self._applied_backends) | set(choices):
+            backend = choices.get(alg, "auto")
+            try:
+                self._native.set_preferred_backend(alg, backend)
+            except SolverError:
+                pass
+        self._applied_backends = choices
+        return dict(choices)
+
+    def _save_backends(self) -> None:
+        path = self._backend_config_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._applied_backends, indent=1, sort_keys=True))
+            tmp.replace(path)
+        except OSError:
+            pass
+
+    def set_backend(self, algorithm: str, backend: str, save: bool = True) -> str:
+        alg = self._canonical_algorithm(algorithm)
+        if alg not in self._BACKEND_ALGORITHMS:
+            raise ValueError(f"unknown algorithm {algorithm!r}")
+        backend = (backend or "auto").strip() or "auto"
+        self._native.set_preferred_backend(alg, backend)
+        if backend == "auto":
+            self._applied_backends.pop(alg, None)
+        else:
+            self._applied_backends[alg] = backend
+        if save:
+            self._save_backends()
+        return backend
+
+    def get_backend(self, algorithm: str) -> str:
+        alg = self._canonical_algorithm(algorithm)
+        if alg not in self._BACKEND_ALGORITHMS:
+            raise ValueError(f"unknown algorithm {algorithm!r}")
+        return self._native.get_preferred_backend(alg)
+
+    def get_backends(self) -> dict[str, str]:
+        return {alg: self.get_backend(alg) for alg in self._BACKEND_ALGORITHMS}
+
+    def benchmark_backends(self, algorithm: str | None = None,
+                           budget_ms: float = 4000.0) -> dict:
+        """Measure every backend; does not change the selection."""
+        if algorithm is None:
+            return self._native.benchmark_all(budget_ms)
+        return self._native.benchmark_algorithm(algorithm, budget_ms)
+
+    def autotune_backends(self, budget_ms: float = 4000.0) -> dict:
+        """Measure every backend and select the fastest per algorithm."""
+        result = self._native.autotune_all(budget_ms)
+        for item in result.get("backends", []):
+            alg = self._canonical_algorithm(str(item.get("algorithm", "")))
+            fastest = item.get("fastest")
+            if alg in self._BACKEND_ALGORITHMS and fastest and fastest != "none":
+                self._applied_backends[alg] = str(fastest)
+        self._save_backends()
+        return result
 
     # -- provider detection ----------------------------------------------
     def detect_provider_mask(self, body: str | bytes) -> int:
@@ -2420,6 +2569,18 @@ def _main(argv: list[str]) -> int:
     )
     parser.add_argument("url", nargs="?", help="URL protected by anubis (or the mCaptcha origin)")
     parser.add_argument("--backends", action="store_true", help="print the backend inventory and exit")
+    parser.add_argument(
+        "--benchmark", type=float, nargs="?", const=4000.0, metavar="MS",
+        help="benchmark every backend per algorithm and print the rates, then exit",
+    )
+    parser.add_argument(
+        "--autotune", type=float, nargs="?", const=4000.0, metavar="MS",
+        help="benchmark every algorithm, save the fastest backend, and exit",
+    )
+    parser.add_argument(
+        "--set-backend", action="append", default=[], metavar="ALG=BACKEND",
+        help='pin one backend, e.g. --set-backend sha256=opencl (repeatable)',
+    )
     parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--lib", default=None, help="path to libanubis_solver.so")
     parser.add_argument("--timeout", type=float, default=30.0)
@@ -2467,8 +2628,28 @@ def _main(argv: list[str]) -> int:
     if args.backends:
         print(AnubisSolver(lib_path=args.lib).backend_report())
         return 0
+    if args.benchmark is not None:
+        solver = AnubisSolver(lib_path=args.lib)
+        print(json.dumps(solver.benchmark_backends(budget_ms=args.benchmark),
+                         indent=2, sort_keys=True))
+        return 0
+    if args.autotune is not None:
+        solver = AnubisSolver(lib_path=args.lib)
+        print(json.dumps(solver.autotune_backends(budget_ms=args.autotune),
+                         indent=2, sort_keys=True))
+        return 0
+    if args.set_backend:
+        solver = AnubisSolver(lib_path=args.lib)
+        for spec in args.set_backend:
+            if "=" not in spec:
+                parser.error(f"--set-backend wants ALG=BACKEND, got {spec!r}")
+            algorithm, backend = spec.split("=", 1)
+            solver.set_backend(algorithm, backend)
+        print(json.dumps(solver.get_backends(), indent=2, sort_keys=True))
+        if args.url is None:
+            return 0
     if args.url is None:
-        parser.error("the url argument is required unless --backends is used")
+        parser.error("the url argument is required unless --backends/--benchmark/--autotune/--set-backend is used")
 
     if args.mcaptcha is not None:
         client = MCaptchaClient(

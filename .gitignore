@@ -1,6 +1,8 @@
 # build artefacts
 build/
+src/ms-dos/ANUBIS.EXE
 *.o
+*.obj
 *.so
 *.so.*
 

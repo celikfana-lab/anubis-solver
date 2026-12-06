@@ -665,8 +665,8 @@ src/opencl/                portable OpenCL host + its sha256 kernel
 src/ps1/                   the solver on a PlayStation 1: PSn00bSDK, pad and
                            stick UI (SPI driver), one-block SHA-256, response
                            on screen; see src/ps1/README.md
-src/ps2/                   the solver on a PlayStation 2: ps2sdk, scalar
-                           SHA-256 (scalar plus a four-lane MMI kernel),
+src/ps2/                   the solver on a PlayStation 2: ps2sdk, SHA-256
+                           (scalar C plus a four-lane MMI kernel),
                            PS1-style 640x448 libdraw UI, X+O test vector with
                            a hardcoded known-answer check for every
                            difficulty; `anubis-solver.elf`; see
@@ -674,6 +674,10 @@ src/ps2/                   the solver on a PlayStation 2: ps2sdk, scalar
 src/md/                    the solver on a Sega Mega Drive / Genesis: SGDK,
                            4x4 pad keypad, drawn BG_B screens, Z80 XGM2 music,
                            one-block SHA-256; see src/md/README.md
+src/ms-dos/                the solver on MS-DOS: 16-bit real mode, VGA mode 13h,
+                           the PS1/PS2 320-wide UI as rectangles and an 8x8
+                           font, one-block SHA-256, Open Watcom build; see
+                           src/ms-dos/README.md
 src/intel/xe/              Intel Xe (gen12lp) assembly for the SHA-256 kernel,
                            assembled with IGA and verified against hashlib; see
                            src/intel/xe/README.md

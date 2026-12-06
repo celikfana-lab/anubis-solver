@@ -110,6 +110,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/ps1/` | the solver on a PlayStation 1: PSn00bSDK, pad UI with the analog sticks via an SPI driver (`spi_pad.c` is MPL-2.0, from the SDK example), one-block SHA-256, `make hosttest` runs the KATs on the host |
 | `src/ps2/` | the solver on a PlayStation 2: ps2sdk, libpad input, a PS1-style 640x448 libdraw UI (coloured keypad, seven-segment digits, bars; double buffered), scalar SHA-256 plus a generated four-lane MMI kernel (self-tested against the scalar core at boot), an X+O built-in test vector with a hardcoded known-answer table for difficulties 1..32, builds `anubis-solver.elf`; `make hosttest` / `hosttest-mmi` run the checks on the host |
 | `src/md/` | the solver on a Sega Mega Drive / Genesis: SGDK, a 4x4 pad keypad, four drawn BG_B screens, a ten-digit big-number font, Z80 XGM2 music (MIDI -> VGM -> XGC), one-block SHA-256, `make hosttest` runs the KATs on the host |
+| `src/ms-dos/` | the solver on MS-DOS: 16-bit real mode, VGA mode 13h, the PS1/PS2 320-wide UI (coloured keypad, seven-segment digits, bars), one-block SHA-256, built with Open Watcom 2.0 into `ANUBIS.EXE`; `make hosttest` runs the KATs on the host |
 | `include/anubis-solver.h` | public C/C++ header — keep in sync with exports |
 | `anubis_solver.py` | Python library, requests client, CLI |
 | `docs/` | user and developer documentation |
@@ -177,6 +178,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/nvidia/ptx/hashx_interp.ptx` | `python3 src/nvidia/ptx/gen_hashx_ptx.py` |
 | `src/ps1/sha256_ps1_rounds.h` | `python3 tools/gen_ps1_sha256.py` |
 | `src/ps2/sha256_mmi.S` | `python3 tools/gen_ps2_sha256_mmi.py` |
+| `src/ms-dos/font8x8.h` | `python3 tools/gen_dos_font.py` (from a Linux console PSF font) |
 | `src/md/res/ui/*.png` | `python3 tools/gen_md_ui.py` |
 | `src/md/res/music/candyland.vgm` | `python3 tools/midi2vgm_md.py <midi> src/md/res/music/candyland.vgm` |
 | (none yet) | `sassasm/` is a partial SASS assembler, checked by `python3 sassasm/selftest.py` against ptxas |

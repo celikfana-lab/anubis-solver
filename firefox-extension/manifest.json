@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Anubis native solver",
-  "version": "2.60.0",
+  "version": "2.61.0",
   "description": "Solve Anubis proof-of-work challenges with the native C engine, WebGPU or WebAssembly: sha256, hashx and argon2id.",
   "browser_specific_settings": {
     "gecko": {
@@ -56,6 +56,7 @@
         "copy.js",
         "look.js",
         "snake.js",
+        "qrcode.js",
         "panic.js",
         "content.js"
       ],

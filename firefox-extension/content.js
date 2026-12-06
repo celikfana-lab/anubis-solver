@@ -505,15 +505,31 @@
       document.documentElement.style.overflow = "hidden";
     } catch (_) {}
     document.title = "FATAL ERROR!";
+    let version = "?";
+    try { version = browser.runtime.getManifest().version; } catch (_) {}
+    const info = {
+      version,
+      algorithm: state.challenge?.algorithm,
+      difficulty: state.challenge?.difficulty,
+      challenge: state.challenge?.id,
+      randomData: state.challenge?.randomData,
+      backend: state.kernel,
+      url: location.href,
+      ua: navigator.userAgent,
+    };
 
     setTimeout(() => {
       try {
         document.documentElement.innerHTML =
           '<head><meta charset="utf-8"><title>FATAL ERROR!</title></head>' +
-          '<body style="margin:0;background:#000080;overflow:hidden">' +
+          '<body style="margin:0;background:#000060;overflow:hidden">' +
           AnubisPanic.markup() + "</body>";
+        AnubisPanic.paint(info);
       } catch (_) {
-        try { document.body.innerHTML = AnubisPanic.markup(); } catch (_) {}
+        try {
+          document.body.innerHTML = AnubisPanic.markup();
+          AnubisPanic.paint(info);
+        } catch (_) {}
       }
     }, 350);
   }

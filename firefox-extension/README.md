@@ -20,10 +20,12 @@ progress bar. Three tiers, with an engine per algorithm inside them:
 
 If a full nonce sweep finds nothing — difficulty 32 has genuinely unsolvable
 challenges — the extension stops the page's scripts, blanks it, and replaces it
-with a dark-blue DRM-panic screen: the Tux ASCII logo, **FATAL ERROR!**,
-*please try again later*, and `fatal: full sweep found nothing`. Reload to get a
-fresh challenge. `panic.js` is the screen; `node test-panic.js` checks the error
-detector and markup.
+with a dark-blue DRM-panic screen drawn in the kernel's blocky 8x16-style
+bitmap font: Tux ASCII in the top-left, a QR code containing the challenge and
+debug details for a maintainer, **FATAL ERROR!**, *please try again later*, and
+`fatal: full sweep found nothing`. Reload to get a fresh challenge. `panic.js`
+is the screen; `qrcode.js` is the bundled MIT QR encoder; the font is the
+public-domain `font8x8`. `node test-panic.js` checks the detector and markup.
 
 ![the full-sweep panic screen: dark blue, Tux ASCII logo, FATAL ERROR!, please try again later, fatal: full sweep found nothing](../docs/img/firefox-panic.png)
 

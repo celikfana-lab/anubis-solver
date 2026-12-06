@@ -10,8 +10,9 @@
 		.set noreorder
 		.set noat
 		daddiu $at, $sp, 0
-		daddiu $sp, $sp, -256
-		andi  $sp, $sp, 0xfff0
+		daddiu $sp, $sp, -288
+		dsrl  $sp, $sp, 4                # align the frame down to 16 bytes for
+		dsll  $sp, $sp, 4                # lq/sq; andi would truncate it to 16 bits
 		sd    $at, 240($sp)              # original sp
 		sq    $ra, 0($sp)
 		sq    $fp, 16($sp)

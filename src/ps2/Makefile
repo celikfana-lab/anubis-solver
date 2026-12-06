@@ -75,8 +75,8 @@ scalar:
 	$(MAKE) clean
 	$(MAKE) MMI=0 EE_BIN=anubis-solver-scalar.elf
 
-# The experimental four-lane MMI image. It faults in its self-test on a real
-# console, so it is not what `make` produces.
+# The experimental four-lane MMI image. It does not pass its self-test on the
+# console yet, so it is not what `make` produces.
 mmi:
 	$(MAKE) clean
 	$(MAKE) MMI=1 EE_BIN=anubis-solver-mmi.elf

@@ -53,8 +53,8 @@ digits and a live rate, X+O to load a built-in test vector, and a hardcoded
 nonce/response table that checks the result for every difficulty 1..32. It runs
 the scalar core at **136.5 kH/s on a PAL console** (60.6 in PCSX2, which is
 slower than the hardware for once); the four-lane MMI kernel is written and
-self-tested against a model but faults on the console, so it is the experimental
-`make mmi` image. [SPEED.md](SPEED.md) has the numbers next to the PS1 ones.
+self-tested against a model but does not pass its on-console self-test yet, so
+it is the experimental `make mmi` image. [SPEED.md](SPEED.md) has the numbers next to the PS1 ones.
 
 `AnubisSolver.solve_bits()` is the small API piece: a fixed `sha256` vector and
 a difficulty, no challenge fetching, for the tests and for the consoles.

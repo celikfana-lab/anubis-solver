@@ -57,7 +57,8 @@ def parse_reg(tok):
 
 class Machine:
     def __init__(self, code):
-        self.mem = bytearray(1 << 20)
+        self.mem = bytearray(1 << 22)
+        self.sp0 = None
         self.regs = [[0, 0, 0, 0] for _ in range(32)]
         self.lines = []
         self.jump = None
@@ -107,7 +108,8 @@ class Machine:
             for lane in range(4):
                 self.store(iaddr + i * 16 + lane * 4, 4, v)
 
-        self.set_lane("$sp", [0x18000, 0, 0, 0])
+        self.sp0 = 0x001ff458          # a real EE stack: high, not 16-aligned
+        self.set_lane("$sp", [self.sp0, 0, 0, 0])
         self.set_lane("$a0", [waddr, 0, 0, 0])
         self.set_lane("$a1", [out_addr, 0, 0, 0])
         self.set_lane("$a2", [kaddr, 0, 0, 0])
@@ -130,6 +132,9 @@ class Machine:
             if self.jump is not None:
                 pc = self.jump
             if self.regs[31][0] == 0x1234 and val.startswith("jr"):
+                sp = self.regs[29][0] | (self.regs[29][1] << 32)
+                if sp != self.sp0:
+                    raise AssertionError(f"sp not restored: {sp:#x} != {self.sp0:#x}")
                 break
         return [[self.load(out_addr + i * 16 + lane * 4, 4) for lane in range(4)]
                 for i in range(8)]
@@ -165,6 +170,14 @@ class Machine:
                 raise ValueError(f"operand {args[1]}")
             off = int(mm.group(1), 0)
             a = self.addr(mm.group(2), off)
+            if mm.group(2) in ("$sp", "$29"):
+                need = 15 if op in ("lq", "sq") else 7   # lq/sq 16, ld/sd 8
+                if a & need:
+                    raise AssertionError(
+                        f"{op} at {a:#x} is not {need + 1}-byte aligned")
+                if not (self.sp0 - 4096 <= a < self.sp0 + 16):
+                    raise AssertionError(
+                        f"{op} at {a:#x} is outside the stack frame below {self.sp0:#x}")
             if op == "lq":
                 self.regs[d] = [self.load(a + i * 4, 4) for i in range(4)]
             elif op == "sq":
@@ -182,6 +195,18 @@ class Machine:
                 else:
                     self.store(a, 4, self.regs[d][0])
             return
+        if op in ("dsll", "dsrl", "dsra"):
+            d, s, sa = parse_reg(args[0]), parse_reg(args[1]), int(args[2], 0)
+            v = self.regs[s][0] | (self.regs[s][1] << 32)
+            if op == "dsll":
+                v = (v << sa) & 0xFFFFFFFFFFFFFFFF
+            elif op == "dsrl":
+                v = v >> sa
+            else:
+                v = (v >> sa) | (((1 << sa) - 1) << (64 - sa)) if sa else v
+            self.regs[d] = [v & M32, (v >> 32) & M32, 0, 0]
+            return
+
         if op in ("daddiu", "addiu", "andi"):
             d, s, imm = parse_reg(args[0]), parse_reg(args[1]), int(args[2], 0)
             v = self.regs[s][0] | (self.regs[s][1] << 32)

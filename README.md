@@ -59,6 +59,18 @@ self-tested against a model but faults on the console, so it is the experimental
 `AnubisSolver.solve_bits()` is the small API piece: a fixed `sha256` vector and
 a difficulty, no challenge fetching, for the tests and for the consoles.
 
+On the GPU side, 2.80 replaces all four Vulkan kernels with hand-written
+SPIR-V assembly (`src/vulkan/spvasm/`): SSA hot paths, `OpIAddCarry` /
+`OpISubBorrow` carry chains, `OpSwitch` for HashX, and a correct
+`OpUMulExtended`. On the same Iris Xe that is 1.47× for `sha256` (96.1 -> 141.6
+Mhash/s), 1.84× for `meatrider` (48.6 -> 89.4 Mhash/s) and 1.11× for Argon2id
+(133 -> 148 hash/s). The old HashX kernel is not on that list because it
+returned wrong digests; the new one matches the CPU interpreter and reaches
+8.9 Mhash/s. Every opcode in SPIR-V was surveyed before choosing: all 899 are
+in [docs/vulkan-spirv-opcodes.md](docs/vulkan-spirv-opcodes.md), with the 64
+that these kernels use. Method and caveats:
+[SPEED.md](SPEED.md#raw-spir-v-assembly-kernels-280).
+
 The previous release, **2.75 "CartmanGotBreastsInplantsToGetMoney2.0"**, was the first walls this project did not write. CrowdSec's
 AppSec challenge is another vendor's gate: the proof of work is still SHA-256,
 but every submission is signed with a per-epoch key that only exists inside a
@@ -648,7 +660,8 @@ src/nvidia/cuda/*.cu       CUDA backends (SHA-256, Argon2id, HashX, tensor),
 src/intel/levelzero/*.c    Level Zero backends
 src/intel/levelzero/*.cl   their OpenCL C kernels (embedded SPIR-V)
 src/vulkan/vulkan.c        Vulkan backends
-src/vulkan/*.comp          their GLSL kernels (embedded SPIR-V)
+src/vulkan/spvasm/*.spvasm hand-written SPIR-V assembly (the checked-in
+                           kernel source; *.comp is the original GLSL)
 src/opencl/                portable OpenCL host + its sha256 kernel
 src/ps1/                   the solver on a PlayStation 1: PSn00bSDK, pad and
                            stick UI (SPI driver), one-block SHA-256, response
@@ -720,7 +733,7 @@ been run. Backends are auto-detected:
 | `nvcc` | CUDA backends |
 | `level_zero/ze_api.h` | Level Zero backends |
 | `vulkan/vulkan.h` | Vulkan backends |
-| `glslangValidator` | only to regenerate the Vulkan SPIR-V (`make shader`) |
+| `spirv-as` / `spirv-val` | only to regenerate the Vulkan SPIR-V (`tools/build_vulkan_spvasm.sh`) |
 
 ```bash
 pip install libanubis-solver      # wheel or sdist; the sdist compiles the .so once
@@ -954,7 +967,7 @@ is the directory's own guide):
 | AVX2, 8 lanes | `meatrider_avx2.s` | 6.91 | 3.2x |
 | AVX-512, 16 lanes | `meatrider_avx512.s` | 8.7-14.3 | Colab Ice Lake and a Kaggle Xeon; 1.3x-1.9x the AVX2 kernel |
 | OpenCL | `meatrider_opencl.cl` | 154-168 | 72-78x |
-| Vulkan | `meatrider_vulkan.comp` | 56-80 | 26-37x |
+| Vulkan | `src/vulkan/spvasm/meatrider_comp.spvasm` | 89.4 | 42x |
 | WebGPU | `webgpu/meatrider.wgsl` | 43-62 | 20-29x |
 | WASM, 4-lane SIMD | `wasm/meatrider_simd.c` | 4.0-4.5 | 1.9x |
 | WASM, scalar | `wasm/meatrider_pow.c` | 1.75-1.93 | — |
@@ -1285,12 +1298,34 @@ Measured (details in [SPEED.md](SPEED.md)):
 |---|---:|---:|---:|
 | 2× Tesla T4 (CUDA) | ~1750 h/s | ~70–110 MH/s | — |
 | Iris Xe (Level Zero) | ~290 h/s | ~2–3 MH/s | 137 MH/s |
-| Iris Xe (Vulkan) | ~330 h/s | ~3 MH/s | 105 MH/s |
+| Iris Xe (Vulkan, 2.50 kernels) | ~330 h/s | ~3 MH/s | 105 MH/s |
 | one CPU thread (laptop) | ~38 h/s | ~4 MH/s | ~10 MH/s |
 
-The Intel-GPU HashX kernels are correct but slower than the CPU on an Iris Xe,
-hence the separate flags. On a Raspberry Pi 5, V3DV is detected but compute
-kernels do not verify, so everything falls back to the CPU.
+The Vulkan kernels are no longer glslang output. Since 2.80 they are
+hand-written SPIR-V assembly checked in at
+[`src/vulkan/spvasm/`](src/vulkan/spvasm/) and assembled with `spirv-as`; every
+opcode choice is documented in
+[docs/vulkan-spirv-opcodes.md](docs/vulkan-spirv-opcodes.md) (all 899 SPIR-V
+instructions, the 64 used, and why the rest were not). The Vulkan row above is
+the 2.50 glslang baseline; on the same Iris Xe with the same harness, raw
+hashing at difficulty 255 (64 Argon2id lanes), before and after:
+
+| Vulkan kernel | glslang | raw assembly | change |
+|---|---:|---:|---|
+| `sha256` (decimal nonce) | 96.1 Mhash/s | **141.6 Mhash/s** | 1.47× |
+| `meatrider` | 48.6 Mhash/s | **89.4 Mhash/s** | 1.84× |
+| `argon2id` | 133 hash/s | **148 hash/s** | 1.11× |
+| `hashx` | wrong digests | **8.9 Mhash/s** | fixed |
+
+The old HashX kernel is not a speed comparison: it mixed up the two halves of
+`OpUMulExtended` and dropped the cross-word bits of a rotate, so it was fast and
+wrong. The new kernel agrees with the CPU interpreter at every tested nonce and
+is about twice one CPU thread on this iGPU; it stays behind
+`ANUBIS_VULKAN_HASHX=1` until it is checked on other Intel/AMD drivers. Full
+method and caveats are in [SPEED.md](SPEED.md#raw-spir-v-assembly-kernels-280).
+
+On a Raspberry Pi 5, V3DV is detected but compute kernels do not verify, so
+everything falls back to the CPU.
 
 Environment controls:
 

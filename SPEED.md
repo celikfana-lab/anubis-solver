@@ -200,7 +200,41 @@ with `ANUBIS_VULKAN_DEVICE=NAME` (`ANUBIS_VULKAN_ALLOW_CPU=1` permits Mesa
 lavapipe). The first call in a process pays pipeline creation; the driver's
 shader cache usually makes that a few tens of milliseconds.
 
-`argon2id` and `hashx` have no GPU implementation and always run on the CPU.
+### Raw SPIR-V assembly kernels (2.80)
+
+The four Vulkan kernels are no longer compiled from GLSL by glslang. They are
+checked-in SPIR-V assembly (`src/vulkan/spvasm/*.spvasm`) assembled by
+`tools/build_vulkan_spvasm.sh`; the generators are in `tools/spvasm/`, and the
+opcode survey of all 899 SPIR-V instructions is in
+[`docs/vulkan-spirv-opcodes.md`](docs/vulkan-spirv-opcodes.md).
+
+The port keeps the hot paths in SSA (no local arrays or per-hash calls), turns
+the 64-bit add/sub idiom into `OpIAddCarry`/`OpISubBorrow`, uses
+`OpUMulExtended`'s low/high members correctly for multiply-high, dispatches the
+HashX interpreter with `OpSwitch`, and replaces the digest branch ladder with a
+clamped `OpExtInst` GLSL.std.450 `UMin`/`UMax` shift.
+
+Measured with `python3 tools/spvasm/bench_kernels.py <label>` on the same Iris
+Xe (ADL GT2, Mesa 25.2), one run each; run-to-run spread is about ±10%:
+
+| Vulkan kernel | glslang | raw assembly | change |
+|---|---:|---:|---:|
+| `sha256` (decimal nonce) | 96.1 Mhash/s | **141.6 Mhash/s** | 1.47× |
+| `meatrider` | 48.6 Mhash/s | **89.4 Mhash/s** | 1.84× |
+| `argon2id` | 133 hash/s | **148 hash/s** | 1.11× |
+| `hashx` | wrong digests | **8.9 Mhash/s** | fixed |
+
+The benchmark runs at difficulty 255, so no result is stored and the number is
+raw hashing throughput; `argon2id` is 64 concurrent lanes. The HashX `glslang`
+column is not a speed comparison: that kernel returned the wrong digest (the
+two halves of `OpUMulExtended` were swapped, and the dynamic rotate dropped the
+cross-word bits), so it was fast and incorrect. The new kernel matches the CPU
+interpreter at every tested nonce, and `tools/spvasm/test_parity.py` exercises
+all four kernels against independent references.
+
+`argon2id` and `hashx` GPU paths remain opt-in (`ANUBIS_GPU_ARGON2=1`,
+`ANUBIS_VULKAN_HASHX=1`) rather than auto-selected; the CPU stays the fallback
+on a device whose driver is slow or suspect.
 
 
 ## Dual-Xeon server benchmark
@@ -599,10 +633,21 @@ It is therefore gated behind `ANUBIS_L0_HASHX=1`, not enabled by
 
 ### HashX on Vulkan
 
-Same interpreter in GLSL with `uvec2` emulation of the 64-bit registers. It is
-correct (same nonces as the CPU) but slower than one CPU thread on the Iris Xe:
+The interpreter is hand-written SPIR-V assembly since 2.80 (see
+[Raw SPIR-V assembly kernels](#raw-spir-v-assembly-kernels-280)). It keeps the
+register file in `uvec2` halves, uses `OpIAddCarry`/`OpISubBorrow` for the
+64-bit arithmetic, and dispatches the eleven opcodes with `OpSwitch`. It matches
+the CPU interpreter at every tested nonce, which the old GLSL kernel did not: it
+mixed up the two halves of `OpUMulExtended` and lost the cross-word bits of a
+rotate.
 
-| difficulty | CPU (1 thread) | Iris Xe (Vulkan) | ratio |
+Raw throughput on the Iris Xe is **8.9 Mhash/s**, against 7.1 Mhash/s for the
+old GLSL kernel. The old kernel's d24/d26 timings below are kept to show why the
+Vulkan HashX path was opt-in rather than auto-selected; the new kernel is
+correct, but on this iGPU one CPU thread is still competitive for the branchy
+interpreter, so the gate remains:
+
+| difficulty | CPU (1 thread) | Iris Xe (Vulkan, GLSL 2.50) | ratio |
 |---|---:|---:|---:|
 | d24 | 1402 ms | 2355 ms | 0.60× |
 | d26 | 20020 ms | 26174 ms | 0.76× |
@@ -1063,7 +1108,7 @@ every kernel recomputes the same header, the table below is also the test:
 | AVX2, 8 nonces per pass (`meatrider_avx2.s`) | **6.91 M** | 3.2x |
 | AVX-512, 16 nonces per pass (`meatrider_avx512.s`) | not run here | this CPU has AVX-512 fused off; see the Colab table below |
 | WebGPU (`webgpu/meatrider.wgsl`, Iris Xe) | **43-62 M** | 20-29x |
-| Vulkan (`src/vulkan/meatrider_comp.comp`, Iris Xe) | **56-80 M** | 26-37x |
+| Vulkan (`src/vulkan/spvasm/meatrider_comp.spvasm`, Iris Xe) | **89.4 M** | 42x |
 | OpenCL (`src/meatrider/meatrider_opencl.cl`, Iris Xe) | **154-168 M** | 72-78x |
 | wasm32, 4-lane SIMD128 (`wasm/meatrider_simd.wasm`) | **4.0-4.5 M** | 1.9x |
 | wasm32, scalar (`wasm/meatrider_pow.wasm`) | **1.75-1.93 M** | — |

@@ -1,0 +1,7 @@
+sha256
+fast20
+sha256.mg
+sha256.mc
+sha256.mb
+.cache/
+results/*.tmp

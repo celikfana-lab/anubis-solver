@@ -61,3 +61,4 @@ web/blog/
 src/ps2/anubis-solver.elf
 src/ps2/anubis-solver-scalar.elf
 src/ps2/anubis-solver-test.elf
+3rd_party/malbolge20-interpreter/malbolge20

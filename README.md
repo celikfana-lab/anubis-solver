@@ -683,6 +683,11 @@ src/ps2/                   the solver on a PlayStation 2: ps2sdk, SHA-256
 src/md/                    the solver on a Sega Mega Drive / Genesis: SGDK,
                            4x4 pad keypad, drawn BG_B screens, Z80 XGM2 music,
                            one-block SHA-256; see src/md/README.md
+src/malbolge/              SHA-256 written in the Malbolge20 C subset, the
+                           generator that emits it, and `fast20`, an x86-64
+                           engine for Malbolge20 images; measured, not a
+                           runnable tier (the image is 6.6% too big for the
+                           address space); see src/malbolge/README.md
 src/ms-dos/                the solver on MS-DOS: 16-bit real mode, VGA mode 13h,
                            the PS1/PS2 320-wide UI as rectangles and an 8x8
                            font, one-block SHA-256, Open Watcom build; see

@@ -88,6 +88,21 @@ compiled into `libanubis_solver.so`, with hidden symbol visibility.
 
 A build with `make QUICKJS=0` contains none of it.
 
+## Malbolge20 interpreter (`3rd_party/malbolge20-interpreter/`)
+
+The reference interpreter for Malbolge20, used as the baseline that
+`src/malbolge/fast20` is measured against and as the correctness oracle for
+programs it runs. Vendored unmodified (its `.git` removed), MIT licensed.
+
+- Upstream: https://git.trs.css.i.nagoya-u.ac.jp/malbolge/malbolge20-interpreter
+  (commit 21ebda7)
+- Copyright (c) 2018, Nagoya Univ.
+- License: MIT (see `3rd_party/malbolge20-interpreter/LICENSE`)
+
+`src/malbolge/` itself is this project's code under MIT. The Malbolge20
+*toolchain* (`pyMalbolge`) is not vendored: the `sha256.mg`/`sha256.mc` targets
+point at a checkout with `MALBOLGE_DIR=`.
+
 ## Anubis protocol
 
 This project targets the challenge protocol of

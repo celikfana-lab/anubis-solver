@@ -55,21 +55,25 @@ make test-tpu                       # graceful path without libtpu; solves with 
 
 ## Regenerating kernels
 
-The SPIR-V blobs are committed; regenerate them only when the kernel source
-changes.
+The SPIR-V blobs are committed; regenerate them only when the raw assembly in
+`src/vulkan/spvasm/` changes.  The `.comp` files next to it are the original
+GLSL the assembly was ported from and are kept for reference.  The opcode
+choices and the complete SPIR-V opcode inventory are documented in
+`docs/vulkan-spirv-opcodes.md`; `src/vulkan/spvasm/README.md` has the
+regeneration and parity commands.
 
 | script | input → output |
 |---|---|
-| `tools/build_shader.sh` | `src/vulkan/sha256_comp.comp` → Vulkan SPIR-V |
-| `tools/embed_spv.py` | SPIR-V → `src/vulkan/sha256_comp.spv.h` |
+| `tools/build_vulkan_spvasm.sh` | `src/vulkan/spvasm/*.spvasm` → `src/vulkan/*.spv` and `*.spv.h` (all four kernels; needs `spirv-as`/`spirv-val`) |
+| `tools/spvasm/gen_sha256.py`, `gen_meatrider.py`, `gen_hashx.py`, `gen_argon2id.py` | write the raw SPIR-V assembly (run by `--generate-asm`) |
+| `tools/spvasm/test_parity.py` | every Vulkan kernel vs the CPU/known-answer reference |
+| `tools/spvasm/opcode_survey.py` | regenerate `docs/vulkan-spirv-opcodes.md` and the baseline opcode counts |
 | `tools/build_l0_shader.sh` | `src/intel/levelzero/sha256_pow.cl` → `src/intel/levelzero/sha256_pow.spv` |
 | `tools/embed_l0_spv.py` | → `src/intel/levelzero/sha256_pow.spv.h` |
 | `tools/build_l0_argon2.sh` | `src/intel/levelzero/argon2id_l0.cl` → `src/intel/levelzero/argon2id_l0.spv(.h)` |
-| `tools/build_argon2_vk.sh` | `src/vulkan/argon2id.comp` → `src/vulkan/argon2id.spv` (needs `glslangValidator`) |
 | `tools/gen_avx2_s.py`, `tools/gen_avx512_s.py` | generate the x86-64 assembly kernels |
 | `tools/gen_sve2_s.py` | generate the aarch64 SVE2 batch kernel, `src/cpu/arm/sve2.s` |
 | `tools/gen_meatrider_s.py` | re-emit the `sha256` tier's kernels as `src/meatrider/meatrider_{avx2,avx512,shani}.s` (`--check` fails when stale) |
-| `tools/build_meatrider_vk.sh` | `src/vulkan/meatrider_comp.comp` → `src/vulkan/meatrider_comp.spv(.h)` (needs `glslangValidator`) |
 | `tools/gen_meatrider_ptx.py` | the `meatrider` PTX kernel, `src/meatrider/meatrider.ptx` |
 
 ## The CPU kernels

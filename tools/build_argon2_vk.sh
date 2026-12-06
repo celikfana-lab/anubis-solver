@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Regenerate src/vulkan/argon2id.spv from src/vulkan/argon2id.comp (Vulkan compute).
-# Requires glslangValidator (package glslang-tools, or GLSLANG=/path/to it).
+# Superseded: the Vulkan kernels are raw SPIR-V assembly now.
+# The checked-in source is src/vulkan/spvasm/*.spvasm; this wrapper keeps old
+# commands working and rebuilds all four blobs + headers.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-GLSLANG="${GLSLANG:-glslangValidator}"
-if ! command -v "$GLSLANG" >/dev/null 2>&1; then
-    echo "error: $GLSLANG not found; install glslang-tools or set GLSLANG=" >&2
-    exit 1
-fi
-"$GLSLANG" -V --target-env vulkan1.1 -o src/vulkan/argon2id.spv src/vulkan/argon2id.comp
-echo "wrote src/vulkan/argon2id.spv ($(stat -c%s src/vulkan/argon2id.spv) bytes)"
+exec "$(dirname "$0")/build_vulkan_spvasm.sh" "$@"

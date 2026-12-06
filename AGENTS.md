@@ -105,7 +105,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/intel/levelzero/*.c` | Level Zero backends; kernels in `src/intel/levelzero/*.cl` |
 | `src/intel/levelzero/level_zero/` | vendored `ze_api.h`, so the one `.so` builds without `libze-dev` |
 | `src/google/tpu/` | Google TPU through the PJRT C API, `sha256` tier; `libtpu.so` is `dlopen`ed |
-| `src/vulkan/vulkan.c` | Vulkan backends; kernels in `src/vulkan/*.comp` |
+| `src/vulkan/vulkan.c` | Vulkan backends; kernels are raw SPIR-V assembly in `src/vulkan/spvasm/*.spvasm` (the `.comp` files are the original GLSL reference) |
 | `src/opencl/` | portable OpenCL host, wired for SHA-256; its own `sha256_pow.cl` |
 | `src/ps1/` | the solver on a PlayStation 1: PSn00bSDK, pad UI with the analog sticks via an SPI driver (`spi_pad.c` is MPL-2.0, from the SDK example), one-block SHA-256, `make hosttest` runs the KATs on the host |
 | `src/ps2/` | the solver on a PlayStation 2: ps2sdk, libpad input, a PS1-style 640x448 libdraw UI (coloured keypad, seven-segment digits, bars; double buffered), scalar SHA-256 plus a generated four-lane MMI kernel (self-tested against the scalar core at boot), an X+O built-in test vector with a hardcoded known-answer table for difficulties 1..32, builds `anubis-solver.elf`; `make hosttest` / `hosttest-mmi` run the checks on the host |
@@ -158,15 +158,16 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 
 | file | regenerate with |
 |---|---|
-| `src/vulkan/sha256_comp.spv(.h)` | `tools/build_shader.sh` + `tools/embed_spv.py` |
+| `src/vulkan/sha256_comp.spv(.h)` | `tools/build_vulkan_spvasm.sh` (source: `src/vulkan/spvasm/sha256_comp.spvasm`) |
 | `src/intel/levelzero/sha256_pow.spv(.h)` | `tools/build_l0_shader.sh` + `tools/embed_l0_spv.py` |
 | `src/intel/levelzero/argon2id_l0.spv(.h)` | `tools/build_l0_argon2.sh` |
-| `src/vulkan/argon2id.spv(.h)` | `tools/build_argon2_vk.sh` |
-| `src/intel/levelzero/hashx_l0.spv(.h)`, `src/vulkan/hashx.spv(.h)` | clang/llvm-spirv and `glslangValidator` (see `docs/development.md`) |
+| `src/vulkan/argon2id.spv(.h)` | `tools/build_vulkan_spvasm.sh` (source: `src/vulkan/spvasm/argon2id.spvasm`) |
+| `src/vulkan/hashx.spv(.h)` | `tools/build_vulkan_spvasm.sh` (source: `src/vulkan/spvasm/hashx.spvasm`) |
+| `src/intel/levelzero/hashx_l0.spv(.h)` | clang/llvm-spirv (see `docs/development.md`) |
 | `src/opencl/opencl_kernels.h` | `python3 tools/embed_opencl_kernels.py` |
 | `src/cpu/x64/avx2.s`, `src/cpu/x64/avx512.s` | `tools/gen_avx2_s.py`, `tools/gen_avx512_s.py` |
 | `src/meatrider/meatrider_{avx2,avx512,shani}.s` | `python3 tools/gen_meatrider_s.py` (re-emits the `sha256` tier's kernels under meatrider symbols; `--check` fails when stale) |
-| `src/vulkan/meatrider_comp.spv(.h)` | `GLSLANG=/path/to/glslangValidator tools/build_meatrider_vk.sh` |
+| `src/vulkan/meatrider_comp.spv(.h)` | `tools/build_vulkan_spvasm.sh` (source: `src/vulkan/spvasm/meatrider_comp.spvasm`) |
 | `src/meatrider/meatrider.ptx` | `python3 tools/gen_meatrider_ptx.py --ilp 1` |
 | `src/nvidia/ptx/ptx_embedded.h` | `python3 tools/embed_ptx.py` (from the checked-in `.ptx` files **and** `cubin/*.cubin`) |
 | `src/intel/xe/intelXe_sha256.xe` | `tools/gen_xe_sha256.py` (needs `IGA64` to assemble) |

@@ -55,6 +55,15 @@ the scalar core, 60.6 in PCSX2, which is slower than the hardware for once); the
 MMI path passes its on-console self-test and is the default engine, with scalar
 C as the fallback. [SPEED.md](SPEED.md) has the numbers next to the PS1 ones.
 
+And **`src/ms-dos/`**, the same solver on plain MS-DOS: 16-bit real mode, no
+extender, built with Open Watcom 2.0 into `ANUBIS.EXE`. The screen is the
+consoles' 320-wide UI in VGA mode 13h - coloured keypad, seven-segment
+difficulty digits, live rate, the same hardcoded answer check - drawn as
+rectangles and an 8x8 font generated from a console PSF face. Frames go into a
+shadow buffer and are copied during the retrace, and the palette is written one
+byte at a time because Watcom's `outp()` moves a word and desyncs the DAC. It is
+the slow end of the family on purpose: 16-bit C, no assembly.
+
 `AnubisSolver.solve_bits()` is the small API piece: a fixed `sha256` vector and
 a difficulty, no challenge fetching, for the tests and for the consoles.
 

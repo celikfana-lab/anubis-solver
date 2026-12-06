@@ -1066,9 +1066,11 @@ the Emotion Engine (MIPS R5900 at 294.912 MHz) running ps2sdk, a PS1-style
 | | |
 |---|---:|
 | clock | 294.912 MHz |
-| hashes/second, real console (PAL, 50 Hz), scalar core | **136,500** |
+| hashes/second, real console (PAL, 50 Hz), four-lane MMI | **315,000** |
+| hashes/second, real console (PAL, 50 Hz), scalar core | 136,500 |
 | hashes/second, PCSX2 2.9 + EE recompiler, scalar core | 60,600 |
-| cycles per digest | ~2,160 |
+| cycles per digest, four-lane | ~936 |
+| cycles per digest, scalar | ~2,160 |
 | one digest | one 64-byte block: 32-byte challenge + 4-byte nonce |
 | solver size | 1.5 MB ELF, almost all ps2sdk |
 
@@ -1083,8 +1085,9 @@ ETA         ~13m 02s
 expected    67,108,864              done 29%
 ```
 
-Difficulty 26 is 2^26 hashes: 8m11s on the average draw at 136.5 kH/s, 18m27s in
-the emulator, which is what the 29% / ETA 13m02s line adds up to.
+Difficulty 26 is 2^26 hashes: 3m33s on the average draw at 315 kH/s, 8m11s on
+the scalar core, 18m27s in the emulator (the screenshot above is the scalar
+number, taken before the four-lane kernel passed its self-test).
 
 Three things worth saying about these numbers.
 
@@ -1094,7 +1097,7 @@ cycles to spare; here the loop is 64 rounds of shift/shift/or with a large
 working set and PCSX2's recompiler spends about 2.25x the console's cycles on it.
 So an emulator screenshot is a floor, never a claim about the hardware.
 
-**2,160 cycles per digest is what the padding trick buys.** The challenge half of
+**2,160 cycles per digest on the scalar core is what the padding trick buys.** The challenge half of
 the block never changes, so its schedule is built once and only the four nonce
 bytes are rewritten per attempt; the leading-zero test compares the first word of
 the state output and most nonces never materialise a digest at all. The R5900 has
@@ -1102,12 +1105,25 @@ no rotate instruction (MIPS III), so every `ror` is `sll`/`srl`/`or` - the PS1
 port's 8,900 cycles become 2,160 because the clock is 8.7x higher, the register
 file is wider, and the same 64 rounds fit without a spill.
 
-**The four-lane MMI kernel is written, not shipping.** It packs four nonces into
-the 128-bit MMI registers (`paddw`, `psllw`/`psrlw`, `por`, `pxor`, `pand`) and is
-checked against the scalar core by a Python model of the generated assembly, and
-it passes its own on-console self-test, so it is what `make` builds by default;
-scalar C stays as the fallback. The numbers in the table above are the scalar
-core's, kept as the reference.
+**Four lanes buy 2.3x, not 4x.** The MMI kernel packs four nonces into the
+128-bit registers and runs one compression for the four (`paddw` for the adds,
+`psllw`/`psrlw` + `por` for the rotates, `pxor`/`pand` for Ch and Maj). The
+scalar core does a hash in ~2,160 cycles; the four-lane path does four in
+~3,744, so 936 cycles a hash. The missing 1.7x is per-call overhead: a call is
+only four hashes long, and every call reloads the 16 message vectors through
+`lq`, rebuilds the nonce words in C, and pushes/pops eight state vectors. Batch
+more nonces per call and that gap is where the next 1.5x lives, not in the
+rounds.
+
+The kernel also had two bugs that made it look broken rather than slow. Its
+prologue aligned the stack with `andi $sp, $sp, 0xfff0`, which zero-extends and
+truncates the pointer to 16 bits - the console took a TLB miss at `0xe530` in
+its own self-test. And the C wrapper read the result buffer as `[lane][word]`
+when the assembly stores `[word][lane]`, so every digest was four lanes
+interleaved and the self-test never passed; the host stub made the same
+assumption, which is why `make hosttest-mmi` agreed with itself and disagreed
+with the hardware. Both are fixed, and the model now starts from a real EE stack
+address and checks the frame's alignment, bounds and restore.
 
 The console also verifies itself: X+O on the entry screen loads the built-in test
 vector, and the solve screen compares the result against a hardcoded nonce and

@@ -468,6 +468,56 @@
     }
   }
 
+  // ---- the dead end: full sweep, no nonce -------------------------------
+  //
+  // A difficulty-32 challenge uses the whole 32-bit nonce space, and about a
+  // third of those challenges have no solution at all. When the host reports
+  // that, the page has nothing left to do: stop its scripts, blank it, then
+  // put up the DRM-panic screen. This is terminal for the tab; reloading is
+  // the only way out, which is exactly what the message says.
+  let panicked = false;
+
+  function maybePanic(error) {
+    if (!panicked && typeof AnubisPanic !== "undefined" &&
+        AnubisPanic.isUnsolvable(error)) {
+      panicNoSolution();
+      return true;
+    }
+    return false;
+  }
+
+  function panicNoSolution() {
+    if (panicked) return;
+    panicked = true;
+    state.phase = "error";
+    state.error = "fatal: full sweep found nothing";
+
+    try { observer.disconnect(); } catch (_) {}
+    try { clearInterval(state.ticker); } catch (_) {}
+    try { if (snake) { clearTimeout(snake.timer); snake = null; } } catch (_) {}
+    try { window.stop(); } catch (_) {}
+    // Remove the page's scripts so nothing new can run, then empty it. The
+    // short blank gap is intentional: the screen goes quiet before the panic.
+    try { document.querySelectorAll("script").forEach((s) => s.remove()); } catch (_) {}
+    try { document.body.innerHTML = ""; } catch (_) {}
+    try {
+      document.documentElement.style.background = "#000080";
+      document.documentElement.style.overflow = "hidden";
+    } catch (_) {}
+    document.title = "FATAL ERROR!";
+
+    setTimeout(() => {
+      try {
+        document.documentElement.innerHTML =
+          '<head><meta charset="utf-8"><title>FATAL ERROR!</title></head>' +
+          '<body style="margin:0;background:#000080;overflow:hidden">' +
+          AnubisPanic.markup() + "</body>";
+      } catch (_) {
+        try { document.body.innerHTML = AnubisPanic.markup(); } catch (_) {}
+      }
+    }, 350);
+  }
+
   // ---- native mode -----------------------------------------------------
 
   browser.runtime.onMessage.addListener((message) => {
@@ -489,6 +539,7 @@
         if (frame.kernel) state.kernel = frame.kernel;
         state.gpu = frame.gpu ?? state.gpu;
       } else if (frame.event === "done") {
+        if (!frame.ok && maybePanic(frame.error)) return;
         state.phase = frame.ok ? "done" : "error";
         state.error = frame.error;
         state.elapsedMs = frame.elapsedMs ?? performance.now() - state.started;
@@ -760,6 +811,7 @@
         noteSolve(chal, state.kernel || wasmName, msg.elapsedMs, 0);
         passThrough(chal, msg);
       } else {
+        if (maybePanic(msg.error)) return;
         state.phase = "error";
         state.error = msg.error;
         paint(true);
@@ -805,6 +857,7 @@
         passThrough(chal, res);
         return;
       }
+      if (res && !res.ok && maybePanic(res.error)) return;
       state.gpuWhy = res?.error ?? "the GPU scan failed";
       if (WASM_FOR[chal.algorithm]) startWasm(chal);
       else giveUp(state.gpuWhy);
@@ -847,6 +900,7 @@
         passThrough(chal, res);
         return;
       }
+      if (res && !res.ok && maybePanic(res.error)) return;
       state.gpuWhy = res?.error ?? "the GPU HashX scan failed";
       startJitHashx(chal, p);
     }).catch((err) => {
@@ -918,6 +972,7 @@
         passThrough(chal, res);
         return;
       }
+      if (res && !res.ok && maybePanic(res.error)) return;
       state.gpuWhy = res?.error ?? "the GPU Argon2id scan failed";
       startWasm(chal, {
         worker: p.worker, calibration: p.calibration,
@@ -934,6 +989,7 @@
 
   /** Nothing of ours worked: put the page's own solver back in charge. */
   function giveUp(why) {
+    if (maybePanic(why)) return;
     state.mode = "page";
     state.kernel = "page wasm";
     state.phase = "running";

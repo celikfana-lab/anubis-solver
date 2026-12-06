@@ -18,6 +18,15 @@ progress bar. Three tiers, with an engine per algorithm inside them:
    (`wasm/hashx_jit.mjs` compiled per challenge in `wasm/hashx-jit-worker.js`,
    with the `hashx_pow.wasm` interpreter as its fallback), and `argon2id_pow.wasm`.
 
+If a full nonce sweep finds nothing — difficulty 32 has genuinely unsolvable
+challenges — the extension stops the page's scripts, blanks it, and replaces it
+with a dark-blue DRM-panic screen: the Tux ASCII logo, **FATAL ERROR!**,
+*please try again later*, and `fatal: full sweep found nothing`. Reload to get a
+fresh challenge. `panic.js` is the screen; `node test-panic.js` checks the error
+detector and markup.
+
+![the full-sweep panic screen: dark blue, Tux ASCII logo, FATAL ERROR!, please try again later, fatal: full sweep found nothing](../docs/img/firefox-panic.png)
+
 The toolbar panel has a **Backends per algorithm** section: **Benchmark & use
 fastest** times every engine on this machine, saves the winner for each
 algorithm, and the selectors let you pin a different one. The native host owns

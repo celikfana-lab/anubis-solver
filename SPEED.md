@@ -1121,6 +1121,18 @@ no rotate instruction (MIPS III), so every `ror` is `sll`/`srl`/`or` - the PS1
 port's 8,900 cycles become 2,160 because the clock is 8.7x higher, the register
 file is wider, and the same 64 rounds fit without a spill.
 
+**The rate is what the instruction count says it should be.** The generated
+kernel is 1,677 instructions; with the 16-round block executed three times a
+call executes 3,604 instructions for four hashes, i.e. **901 instructions per
+hash**. At the measured 936 cycles per digest that is **1.04 cycles per
+instruction** - the EE issues one MMI operation per cycle and the round body is
+straight-line, so it should be close to 1. It also means the solver runs
+315,000 x 901 = 284 M instructions per second against the R5900's 294.9 M
+instruction-per-second ceiling: 96 % of one issue slot, no dual-issue needed.
+A per-lane instruction count (64 rounds x ~24 operations, the number a scalar
+estimate produces) is four times too big, because every one of those operations
+works on four nonces at once.
+
 **Four lanes buy 2.3x, not 4x.** The MMI kernel packs four nonces into the
 128-bit registers and runs one compression for the four (`paddw` for the adds,
 `psllw`/`psrlw` + `por` for the rotates, `pxor`/`pand` for Ch and Maj). The

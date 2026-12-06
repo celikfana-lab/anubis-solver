@@ -10,7 +10,11 @@ Anubis page  --(64 hex digits, by hand)-->  DOS PC  --(nonce + response)-->  Anu
 
 The screen is the consoles' 320-wide layout: coloured header, a 4x4 keypad of
 coloured cells, seven-segment difficulty digits, the live hash rate, a progress
-bar, and a footer that names the engine. Text is an 8x8 face so the whole UI is
+bar, and a footer that names the engine.
+
+![The entry screen with the keypad and the built-in vector loaded](../../docs/img/ms-dos/dos-entry.png)
+
+![A solved test vector, checked against the hardcoded answer](../../docs/img/ms-dos/dos-solved.png) Text is an 8x8 face so the whole UI is
 rectangles and glyphs, the same way the PS1 port draws it.
 
 ## Build

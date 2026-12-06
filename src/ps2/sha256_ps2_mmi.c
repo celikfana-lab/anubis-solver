@@ -99,7 +99,9 @@ const uint32_t ps2_sha_ivvec[8][4] __attribute__((aligned(16))) = {
     { 0x5be0cd19u, 0x5be0cd19u, 0x5be0cd19u, 0x5be0cd19u }
 };
 
-extern void ps2_sha4_mmi(const uint32_t wvec[16][4], uint32_t out[4][8],
+/* out is word-major: out[word][lane], which is the order the generated
+ * epilogue stores the eight state vectors in (16 bytes per word). */
+extern void ps2_sha4_mmi(const uint32_t wvec[16][4], uint32_t out[8][4],
                          const uint32_t kvec[64][4],
                          const uint32_t ivvec[8][4]);
 
@@ -118,7 +120,7 @@ int ps2_sha_scan_mmi(ps2_sha_ctx *c, int bits, uint32_t start, uint32_t count,
                      uint32_t *next_nonce, uint32_t *tries,
                      uint8_t hit_digest[32]) {
     uint32_t wvec[16][4] __attribute__((aligned(16)));
-    uint32_t out[4][8] __attribute__((aligned(16)));
+    uint32_t out[8][4] __attribute__((aligned(16)));
     uint32_t mask0, mask1 = 0;
     uint32_t done, nw;
     int i, lane;
@@ -164,11 +166,17 @@ int ps2_sha_scan_mmi(ps2_sha_ctx *c, int bits, uint32_t start, uint32_t count,
         ps2_sha4_mmi(wvec, out, ps2_sha_kvec, ps2_sha_ivvec);
 
         for (lane = 0; lane < 4; lane++) {
-            if ((out[lane][0] & mask0) != 0 ||
-                (out[lane][1] & mask1) != 0) {
+            uint32_t h[8];
+            uint32_t w;
+
+            for (w = 0; w < 8; w++) {
+                h[w] = out[w][lane];
+            }
+            if ((h[0] & mask0) != 0 ||
+                (h[1] & mask1) != 0) {
                 continue;
             }
-            words_to_digest(out[lane], hit_digest);
+            words_to_digest(h, hit_digest);
             if (!ps2_sha_digest_ok(hit_digest, bits)) {
                 continue;
             }

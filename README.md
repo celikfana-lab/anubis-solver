@@ -50,11 +50,10 @@ truncated. Icarus and Verilator pass all seven protocol jobs; the 512-core
 And **`src/ps2/`**, the Emotion Engine port, in the PS1 port's clothes: the
 640x448 libdraw UI with the coloured keypad, the seven-segment difficulty
 digits and a live rate, X+O to load a built-in test vector, and a hardcoded
-nonce/response table that checks the result for every difficulty 1..32. It runs
-the scalar core at **136.5 kH/s on a PAL console** (60.6 in PCSX2, which is
-slower than the hardware for once); the four-lane MMI kernel is written and
-self-tested against a model but does not pass its on-console self-test yet, so
-it is the experimental `make mmi` image. [SPEED.md](SPEED.md) has the numbers next to the PS1 ones.
+nonce/response table that checks the result for every difficulty 1..32. It runs at **136.5 kH/s on a PAL console** on the scalar core (60.6 in PCSX2,
+which is slower than the hardware for once); the four-lane MMI kernel now passes
+its on-console self-test and is the default engine, with scalar C as the
+fallback. [SPEED.md](SPEED.md) has the numbers next to the PS1 ones.
 
 `AnubisSolver.solve_bits()` is the small API piece: a fixed `sha256` vector and
 a difficulty, no challenge fetching, for the tests and for the consoles.
@@ -667,7 +666,7 @@ src/ps1/                   the solver on a PlayStation 1: PSn00bSDK, pad and
                            stick UI (SPI driver), one-block SHA-256, response
                            on screen; see src/ps1/README.md
 src/ps2/                   the solver on a PlayStation 2: ps2sdk, scalar
-                           SHA-256 (an experimental four-lane MMI kernel),
+                           SHA-256 (scalar plus a four-lane MMI kernel),
                            PS1-style 640x448 libdraw UI, X+O test vector with
                            a hardcoded known-answer check for every
                            difficulty; `anubis-solver.elf`; see

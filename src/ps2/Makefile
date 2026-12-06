@@ -22,10 +22,10 @@ HOSTCC ?= cc
 EE_OPTFLAGS ?= -O3
 EE_CFLAGS += -fno-strict-aliasing
 
-# The four-lane MMI kernel is not working on hardware yet (the self-test
-# faults), so the default build is the scalar core. Use MMI=1 to build the
-# experimental image.
-MMI ?= 0
+# The four-lane MMI kernel is the default: it self-tests itself against the
+# scalar core at boot and falls back to scalar C if the console disagrees.
+# MMI=0 builds the scalar-only image.
+MMI ?= 1
 DEMO ?= 0
 ifeq ($(DEMO),1)
 EE_CFLAGS += -DPS2_DEMO_VECTOR
@@ -70,13 +70,12 @@ hosttest-mmi:
 	python3 ../../tools/test_ps2_mmi_asm.py
 
 # A fallback image with the MMI kernel compiled out, in case the console
-# does not like the generated instructions. This is also the default build.
+# does not like the generated instructions.
 scalar:
 	$(MAKE) clean
 	$(MAKE) MMI=0 EE_BIN=anubis-solver-scalar.elf
 
-# The experimental four-lane MMI image. It does not pass its self-test on the
-# console yet, so it is not what `make` produces.
+# The four-lane MMI image under its own name (what `make` produces now).
 mmi:
 	$(MAKE) clean
 	$(MAKE) MMI=1 EE_BIN=anubis-solver-mmi.elf

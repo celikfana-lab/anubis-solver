@@ -17,7 +17,8 @@
 
 extern void ps2_sha_block_ref_words(const uint32_t in[16], uint32_t out[8]);
 
-void ps2_sha4_mmi(const uint32_t wvec[16][4], uint32_t out[4][8],
+/* Same contract as the assembly: out is word-major, out[word][lane]. */
+void ps2_sha4_mmi(const uint32_t wvec[16][4], uint32_t out[8][4],
                   const uint32_t kvec[64][4], const uint32_t ivvec[8][4]) {
     int lane, i;
 
@@ -25,11 +26,15 @@ void ps2_sha4_mmi(const uint32_t wvec[16][4], uint32_t out[4][8],
     (void)ivvec;
     for (lane = 0; lane < 4; lane++) {
         uint32_t block[16];
+        uint32_t h[8];
 
         for (i = 0; i < 16; i++) {
             block[i] = wvec[i][lane];
         }
-        ps2_sha_block_ref_words(block, out[lane]);
+        ps2_sha_block_ref_words(block, h);
+        for (i = 0; i < 8; i++) {
+            out[i][lane] = h[i];
+        }
     }
 }
 

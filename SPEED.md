@@ -1066,8 +1066,8 @@ the Emotion Engine (MIPS R5900 at 294.912 MHz) running ps2sdk, a PS1-style
 | | |
 |---|---:|
 | clock | 294.912 MHz |
-| hashes/second, real console (PAL, 50 Hz) | **136,500** |
-| hashes/second, PCSX2 2.9 + EE recompiler | 60,600 |
+| hashes/second, real console (PAL, 50 Hz), scalar core | **136,500** |
+| hashes/second, PCSX2 2.9 + EE recompiler, scalar core | 60,600 |
 | cycles per digest | ~2,160 |
 | one digest | one 64-byte block: 32-byte challenge + 4-byte nonce |
 | solver size | 1.5 MB ELF, almost all ps2sdk |
@@ -1104,9 +1104,10 @@ file is wider, and the same 64 rounds fit without a spill.
 
 **The four-lane MMI kernel is written, not shipping.** It packs four nonces into
 the 128-bit MMI registers (`paddw`, `psllw`/`psrlw`, `por`, `pxor`, `pand`) and is
-checked against the scalar core by a Python model of the generated assembly, but
-its on-console self-test does not pass yet, so `make` builds the scalar core by
-default and `MMI=1` is the experimental image. Nothing in the table above uses it.
+checked against the scalar core by a Python model of the generated assembly, and
+it passes its own on-console self-test, so it is what `make` builds by default;
+scalar C stays as the fallback. The numbers in the table above are the scalar
+core's, kept as the reference.
 
 The console also verifies itself: X+O on the entry screen loads the built-in test
 vector, and the solve screen compares the result against a hardcoded nonce and

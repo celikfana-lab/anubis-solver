@@ -224,6 +224,17 @@ Xe (ADL GT2, Mesa 25.2), one run each; run-to-run spread is about ±10%:
 | `argon2id` | 133 hash/s | **148 hash/s** | 1.11× |
 | `hashx` | wrong digests | **8.9 Mhash/s** | fixed |
 
+OpenCL is still faster than the Vulkan path for the tiers it implements on
+this iGPU, and this table measures the Vulkan port, not the fastest backend:
+`tools/meatrider_backends.py` gives **122.9 Mhash/s for OpenCL** against 72.8
+for Vulkan (100 real d23 solves each), and `tools/bench_gpu.py` gives
+**152–194 Mhash/s for OpenCL against 114–148 for Vulkan** on sha256 b24/b26.
+OpenCL is last in the dispatch chain and has no Argon2id or HashX kernel, so it
+is not auto-selected while Vulkan answers; force it with
+`ANUBIS_NO_VULKAN=1 ANUBIS_OPENCL=1`, or pin meatrider with
+`ANUBIS_MEATRIDER_BACKEND=opencl`. The asm port still matters where OpenCL is
+missing or slow, and for the two algorithms OpenCL does not implement.
+
 The benchmark runs at difficulty 255, so no result is stored and the number is
 raw hashing throughput; `argon2id` is 64 concurrent lanes. The HashX `glslang`
 column is not a speed comparison: that kernel returned the wrong digest (the

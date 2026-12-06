@@ -1317,6 +1317,17 @@ hashing at difficulty 255 (64 Argon2id lanes), before and after:
 | `argon2id` | 133 hash/s | **148 hash/s** | 1.11× |
 | `hashx` | wrong digests | **8.9 Mhash/s** | fixed |
 
+OpenCL is still faster than the Vulkan path on this iGPU for the two tiers it
+implements, and the table above is about the Vulkan port, not the absolute
+fastest backend: 122.9 vs 72.8 Mhash/s for `meatrider` (100 real solves at
+d23) and 152–194 vs 114–148 Mhash/s for `sha256` (b24/b26). It is not the
+default because OpenCL is the portable last resort in the GPU chain and has no
+Argon2id or HashX kernel. Force it with
+`ANUBIS_NO_VULKAN=1 ANUBIS_OPENCL=1` for SHA-256, or
+`ANUBIS_MEATRIDER_BACKEND=opencl` for meatrider. Vulkan remains the one GPU
+backend that covers all four algorithms (Argon2id, HashX, SHA-256, meatrider)
+on AMD and NVIDIA as well as Intel.
+
 The old HashX kernel is not a speed comparison: it mixed up the two halves of
 `OpUMulExtended` and dropped the cross-word bits of a rotate, so it was fast and
 wrong. The new kernel agrees with the CPU interpreter at every tested nonce and

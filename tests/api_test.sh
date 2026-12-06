@@ -158,7 +158,7 @@ if ! wait_http_200 "$API/healthz"; then
     cat "$TMP/api.log"
     exit 1
 fi
-head -1 "$TMP/api.log" | grep -q '^anubis_api 2.80 "CartmanTurnedSomeMoronsParrentsIntoChiliFlakesAndFedItToTheChild2.0" listening on ' \
+head -1 "$TMP/api.log" | grep -q '^anubis_api 2.85 "NyaNyaNyaNyaaaaNyaIMadeYouEatYourParents!2.0" listening on ' \
     && ck "startup line names version and codename" 1 \
     || ck "startup line names version and codename" 0
 
@@ -167,14 +167,14 @@ head -1 "$TMP/api.log" | grep -q '^anubis_api 2.80 "CartmanTurnedSomeMoronsParre
 CODE="$(http GET "$API/healthz")"
 ck "GET /healthz -> 200" "$(code_is "$CODE" 200)"
 ck "/healthz has ok:true" "$(has '"ok":true')"
-ck "/healthz has version 2.80" "$(has '"version":"2.80"')"
-ck "/healthz has codename CartmanTurnedSomeMoronsParrentsIntoChiliFlakesAndFedItToTheChild2.0" "$(has '"codename":"CartmanTurnedSomeMoronsParrentsIntoChiliFlakesAndFedItToTheChild2.0"')"
+ck "/healthz has version 2.85" "$(has '"version":"2.85"')"
+ck "/healthz has codename NyaNyaNyaNyaaaaNyaIMadeYouEatYourParents!2.0" "$(has '"codename":"NyaNyaNyaNyaaaaNyaIMadeYouEatYourParents!2.0"')"
 
 # ---- GET /v1/version ----------------------------------------------------
 
 CODE="$(http GET "$API/v1/version")"
 ck "GET /v1/version -> 200" "$(code_is "$CODE" 200)"
-ck "/v1/version version+codename" "$(has '"version":"2.80","codename":"CartmanTurnedSomeMoronsParrentsIntoChiliFlakesAndFedItToTheChild2.0"')"
+ck "/v1/version version+codename" "$(has '"version":"2.85","codename":"NyaNyaNyaNyaaaaNyaIMadeYouEatYourParents!2.0"')"
 ck "/v1/version lists the algorithms" \
    "$(has '"algorithms":\["fast","slow","sha256","wasm-sha256","argon2id","hashx","tensor"\]')"
 

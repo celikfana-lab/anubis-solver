@@ -76,8 +76,8 @@
 
 /* ----------------------------------------------------------------- config */
 
-#define VERSION "2.80"
-#define CODENAME "CartmanTurnedSomeMoronsParrentsIntoChiliFlakesAndFedItToTheChild2.0"
+#define VERSION "2.85"
+#define CODENAME "NyaNyaNyaNyaaaaNyaIMadeYouEatYourParents!2.0"
 #define API_PREFIX "/.within.website/x/cmd/anubis/api/"
 #define DEFAULT_COOKIE_PREFIX "techaro.lol-anubis"
 #define MAX_HEADER 32768

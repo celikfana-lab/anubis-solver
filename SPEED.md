@@ -247,6 +247,22 @@ all four kernels against independent references.
 `ANUBIS_VULKAN_HASHX=1`) rather than auto-selected; the CPU stays the fallback
 on a device whose driver is slow or suspect.
 
+### OpenCL SPIR-V SHA-256 (experimental)
+
+OpenCL 2.1 / `cl_khr_il_program` also accepts SPIR-V, but only the OpenCL
+dialect (`Kernel` execution model, `OpenCL` memory model, `OpenCL.std`), not the
+Vulkan modules above. The port is compiled from `src/opencl/sha256_pow.cl` with
+clang + llvm-spirv and can be selected with `ANUBIS_OPENCL_SPIRV=1`:
+
+| Iris Xe, same harness | SHA-256 |
+|---|---:|
+| OpenCL C | **344–364 Mhash/s** |
+| OpenCL SPIR-V | 252–256 Mhash/s |
+
+It is ~0.73× the OpenCL C kernel on this driver, so it is off by default and
+present only to answer the question experimentally. `tools/bench_opencl_spirv.py`
+runs both modes back to back.
+
 ### Auto-tuned backend per algorithm
 
 `anubis_autotune_all()` (the Firefox panel's **Benchmark & use fastest**

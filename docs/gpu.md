@@ -112,8 +112,36 @@ applies, so a mis-set preference cannot wedge a solve.
 | `ANUBIS_VULKAN_ARGON2_LANES` | concurrent Argon2id hashes on Vulkan (default 64) |
 | `ANUBIS_CUDA_HASHX_CHUNK`, `ANUBIS_L0_HASHX_CHUNK`, `ANUBIS_VULKAN_HASHX_CHUNK` | HashX nonces per dispatch |
 | `ANUBIS_OPENCL_CHUNK`, `ANUBIS_OPENCL_HASHX_CHUNK` | OpenCL dispatch sizes |
+| `ANUBIS_OPENCL_SPIRV` | build SHA-256 from the embedded OpenCL-SPIR-V blob instead of OpenCL C (experimental) |
+| `ANUBIS_OPENCL_SPIRV_PATH` | load a different `.spv` file instead of the embedded blob |
 | `ANUBIS_GPU_NO_VERIFY=1` | skip the CPU re-check of GPU hits (benchmarking only) |
 | `ANUBIS_TPU_NO_VERIFY=1` | skip the CPU re-check of TPU hits (benchmarking only); also via `anubis_set_tpu_verify(0)` |
+
+### OpenCL SPIR-V (experimental)
+
+OpenCL can ingest SPIR-V on OpenCL 2.1+ (`clCreateProgramWithIL`) or with
+`cl_khr_il_program` (`clCreateProgramWithILKHR`), but it is the **OpenCL
+dialect**: `OpCapability Kernel`, the `Kernel` execution model, the `OpenCL`
+memory model and `OpenCL.std`, not the `Shader`/`GLCompute`/`GLSL.std.450`
+dialect used by the Vulkan kernels. The optional SHA-256 port in
+`src/opencl/sha256_pow.spv` is that OpenCL dialect, generated from the
+OpenCL C kernel with clang and llvm-spirv.
+
+It is **not faster on the Iris Xe**, so it is opt-in and not used by the
+autotuner:
+
+| SHA-256 backend | sustained rate |
+|---|---:|
+| OpenCL C | ~344–365 Mhash/s |
+| OpenCL SPIR-V | ~252–256 Mhash/s |
+
+The OpenCL C kernel is about 1.35–1.45× faster on this driver; the SPIR-V ingestion
+path appears to go through a less optimized backend. A hand-written OpenCL
+SPIR-V kernel might change the absolute number, but this experiment says the
+ingestion path itself is not a shortcut. Regenerate the blob with
+`tools/build_opencl_spirv.sh` (needs `clang`, `llvm-spirv` and `spirv-val`),
+or point `ANUBIS_OPENCL_SPIRV_PATH` at another module. The shared benchmark is
+`python3 tools/bench_opencl_spirv.py`.
 
 Argon2id needs ~19 MiB of device memory per concurrent hash (64 lanes ≈ 1.3 GB).
 

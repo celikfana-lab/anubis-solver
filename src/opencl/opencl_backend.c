@@ -16,6 +16,7 @@
 
 #include "meatrider/meatrider.h"
 #include "opencl_kernels.h"
+#include "sha256_pow_spirv.h"
 #include "hashx.h"
 
 #define A2_M 19456u
@@ -123,6 +124,9 @@ static cl_int (*p_clGetDeviceInfo)(cl_device_id, cl_uint, size_t, void *, size_t
 static cl_context (*p_clCreateContext)(void *, cl_uint, const cl_device_id *, void *, void *, cl_int *);
 static cl_command_queue (*p_clCreateCommandQueue)(cl_context, cl_device_id, cl_ulong, cl_int *);
 static cl_program (*p_clCreateProgramWithSource)(cl_context, cl_uint, const char **, const size_t *, cl_int *);
+typedef cl_program (*clCreateProgramWithIL_fn)(cl_context, const void *, size_t, cl_int *);
+static clCreateProgramWithIL_fn p_clCreateProgramWithIL;
+static clCreateProgramWithIL_fn p_clCreateProgramWithILKHR;
 static cl_int (*p_clBuildProgram)(cl_program, cl_uint, const cl_device_id *, const char *, void *, void *);
 static cl_int (*p_clGetProgramBuildInfo)(cl_program, cl_device_id, cl_uint, size_t, void *, size_t *);
 static cl_kernel (*p_clCreateKernel)(cl_program, const char *, cl_int *);
@@ -157,6 +161,9 @@ static int ocl_load(void) {
     SYM(p_clCreateContext, "clCreateContext");
     SYM(p_clCreateCommandQueue, "clCreateCommandQueue");
     SYM(p_clCreateProgramWithSource, "clCreateProgramWithSource");
+    /* Optional: SPIR-V ingestion (OpenCL 2.1 core or cl_khr_il_program). */
+    p_clCreateProgramWithIL = (clCreateProgramWithIL_fn)dlsym(h, "clCreateProgramWithIL");
+    p_clCreateProgramWithILKHR = (clCreateProgramWithIL_fn)dlsym(h, "clCreateProgramWithILKHR");
     SYM(p_clBuildProgram, "clBuildProgram");
     SYM(p_clGetProgramBuildInfo, "clGetProgramBuildInfo");
     SYM(p_clCreateKernel, "clCreateKernel");
@@ -186,6 +193,60 @@ static cl_program ocl_build(const char *src, const char *name) {
         fprintf(stderr, "opencl: %s build failed: %s\n", name, log);
         return NULL;
     }
+    return p;
+}
+
+static cl_program ocl_program_il(const void *blob, size_t n, const char *name) {
+    cl_program p = NULL;
+    cl_int err = 0;
+    char log[8192];
+
+    if (p_clCreateProgramWithIL != NULL) {
+        p = p_clCreateProgramWithIL(g_ocl.ctx, blob, n, &err);
+    } else if (p_clCreateProgramWithILKHR != NULL) {
+        p = p_clCreateProgramWithILKHR(g_ocl.ctx, blob, n, &err);
+    } else {
+        fprintf(stderr, "opencl: no clCreateProgramWithIL or cl_khr_il_program\n");
+        return NULL;
+    }
+    if (p == NULL || err != CL_SUCCESS) {
+        fprintf(stderr, "opencl: %s SPIR-V rejected (err %d)\n", name, (int)err);
+        return NULL;
+    }
+    err = p_clBuildProgram(p, 0, NULL, "-cl-std=CL2.0", NULL, NULL);
+    if (err != CL_SUCCESS) {
+        log[0] = 0;
+        p_clGetProgramBuildInfo(p, NULL, CL_PROGRAM_BUILD_LOG, sizeof(log), log, NULL);
+        fprintf(stderr, "opencl: %s SPIR-V build failed: %s\n", name, log);
+        return NULL;
+    }
+    return p;
+}
+
+static cl_program ocl_build_il_file(const char *path, const char *name) {
+    FILE *f = fopen(path, "rb");
+    unsigned char *blob;
+    long n;
+    cl_program p;
+
+    if (f == NULL) {
+        fprintf(stderr, "opencl: cannot open SPIR-V %s\n", path);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) <= 0 ||
+        fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    blob = (unsigned char *)malloc((size_t)n);
+    if (blob == NULL || fread(blob, 1, (size_t)n, f) != (size_t)n) {
+        free(blob);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    p = ocl_program_il(blob, (size_t)n, name);
+    free(blob);
     return p;
 }
 
@@ -244,7 +305,25 @@ static int ocl_init(void) {
             return 0;
         }
     }
-    g_ocl.prog_sha = ocl_build(ocl_sha256_src, "sha256_pow");
+    {
+        const char *il = getenv("ANUBIS_OPENCL_SPIRV");
+        if (il != NULL && il[0] != '\0' && il[0] != '0') {
+            const char *path = getenv("ANUBIS_OPENCL_SPIRV_PATH");
+            if (path != NULL && path[0] != '\0') {
+                g_ocl.prog_sha = ocl_build_il_file(path, "sha256_pow");
+            } else {
+                g_ocl.prog_sha = ocl_program_il(ocl_sha256_spirv,
+                                                ocl_sha256_spirv_len,
+                                                "sha256_pow");
+            }
+            if (g_ocl.prog_sha == NULL) {
+                fprintf(stderr, "opencl: falling back to OpenCL C source\n");
+            }
+        }
+    }
+    if (g_ocl.prog_sha == NULL) {
+        g_ocl.prog_sha = ocl_build(ocl_sha256_src, "sha256_pow");
+    }
     g_ocl.prog_a2 = ocl_build(ocl_argon2_src, "argon2id_pow");
     g_ocl.prog_hx = ocl_build(ocl_hashx_src, "hashx_pow");
     if (g_ocl.prog_sha) {

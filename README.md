@@ -1336,7 +1336,11 @@ Python exposes the same as `solver.benchmark_backends()`,
 Firefox panel has a **Benchmark & use fastest** button and one selector per
 algorithm; from the CLI, `python3 anubis_solver.py --autotune` does the same.
 On this Iris Xe the autotuned picks are OpenCL for
-`fast`/`sha256`/`meatrider`, Vulkan for Argon2id, and the CPU for HashX.
+`fast`/`sha256`/`meatrider`, Vulkan for Argon2id, and the CPU for HashX. OpenCL can also ingest
+an OpenCL-SPIR-V module (`clCreateProgramWithIL` / `cl_khr_il_program`); the
+optional SHA-256 port is behind `ANUBIS_OPENCL_SPIRV=1` and is currently ~0.73×
+the OpenCL C kernel on this Iris Xe, so it is an experiment rather than a
+default ([details](docs/gpu.md#opencl-spir-v-experimental)).
 
 The old HashX kernel is not a speed comparison: it mixed up the two halves of
 `OpUMulExtended` and dropped the cross-word bits of a rotate, so it was fast and

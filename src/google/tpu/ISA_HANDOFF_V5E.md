@@ -434,3 +434,44 @@ Next approach — stop guessing at splits and read the loader:
 * A cheaper probe: flip a byte in the body at a known field (we know bytes 37
   and 53..54 are live) and read the runtime's own error/halt PC — it already
   told us `TensorCoreSequencer`.
+
+### 10f. libtpu does not decode the body at load — it copies it
+
+`tpu::TpuCoreProgram::FromProto` (0.0.54 @ 0x12663260) was disassembled end to
+end. Every call it makes:
+
+```
+TpuCoreProgramAbi::FromProto
+TpuPlatformTypeFromProto
+TpuMemorySegmentSet::FromProto        <- copies initialized_data
+TpuSequencerProgram::FromProto
+memcpy / operator new / free
+EnumMap<...>, __variant dtor, Status helpers
+```
+
+**No decoder is called.** The 64-byte body is copied from the proto into the
+runtime program and handed to the driver as-is. That is consistent with every
+`DecodeProgram*` rejecting it: there is nothing in the load path that knows the
+format, so it must be the format the hardware fetches.
+
+Consequence: we cannot ask libtpu to encode a body; the producer lives in the
+compile path, and the way to learn it is the differential oracle (compile
+StableHLO variants, diff the 64-byte records). That oracle already works:
+`hashx_pjrt --mlir FILE --serialize` + `pf_patch` + execute.
+
+Operand data points collected so far (`.ops` = record bytes 34..36, imm in
+53..54):
+
+| program | op | bytes 34..36 |
+|---|---|---|
+| `shl(add(iota,n), 13)` | shl | `3f 00 47` |
+| `shl(iota, 13)` | shl | `1f 00 07` |
+| `shl(shl(...), 13)` (2nd) | shl | `4f 00 67` |
+| `shl(const, vreg)` | shl | `4f 08 60` |
+| vector-register forms (`x_bcast`) | — | `9e 49 c0`, `5e 00 19`, … |
+
+So bytes 34..36 are the operand/selector field, and the high nibble of byte 34
+tracks the x register in the simple imm-form (1, 3, 4 for iota / add-result /
+shl-result), but the encoding is not a plain nibble once vector operands are
+involved. Next: compile a **register ladder** (same op, x taken from each SSA
+value in turn) and tabulate the field against a known allocation.

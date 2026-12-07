@@ -133,6 +133,10 @@ function solveForTab(tabId, tabUrl, challenge) {
       return;
     }
     if (frame.event !== "done") return;
+    // A stream has one end, and the challenge is single-use: a duplicate done
+    // frame would navigate twice and the second redemption answers 500
+    // "double_spend".
+    if (finished) return;
     finished = true;
     solving.delete(tabId);
     try {

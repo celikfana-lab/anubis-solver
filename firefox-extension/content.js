@@ -1068,8 +1068,16 @@
     }).catch(() => {});
   }
 
+  // One token, one redemption. Two engines can finish the same challenge (the
+  // native host and a fallback worker, or a solve that times out but keeps
+  // running), and a second /pass-challenge for an already-spent id is a 500:
+  // "double_spend". The first one to report here wins.
+  let submitted = false;
+
   function passThrough(chal, solution) {
-    const url = new URL("/.within.website/x/cmd/anubis/api/pass-challenge", location.href);
+    if (submitted) return;
+    submitted = true;
+    const url = new URL(AnubisRecover.PASS_PATH, location.href);
     url.searchParams.set("id", chal.id ?? "");
     url.searchParams.set("response", solution.response);
     url.searchParams.set("nonce", String(solution.nonce));
@@ -1078,7 +1086,75 @@
     location.assign(url.toString());
   }
 
+  // ---- a spent challenge left the tab on the API URL -------------------
+  //
+  // The redemption URL is a one-shot: Anubis marks the challenge spent and
+  // answers any second redemption with its own error page ("Oh noes! ...
+  // double_spend", lib/anubis.go). The tab then sits on the API URL with no
+  // challenge to solve and no way forward, although the request that won
+  // already set the verification cookie. The URL still carries `redir` — the
+  // page the challenge was protecting — so go there, which is what the 302
+  // would have done had it not lost the race.
+  //
+  // Only the double_spend page is recovered: redirecting from the
+  // "cookies disabled" page would just bounce through a fresh challenge with
+  // no cookie to show for it, forever.
+  function spentPageText(deadlineMs) {
+    return new Promise((resolve) => {
+      const began = performance.now();
+      const look = () => {
+        const body = document.body;
+        // textContent keeps working if a stylesheet hides the error text.
+        const text = body ? `${body.innerText || ""}\n${body.textContent || ""}` : "";
+        if (AnubisRecover.isSpentErrorText(text)) {
+          resolve(true);
+          return;
+        }
+        if (performance.now() - began >= deadlineMs) {
+          resolve(false);
+          return;
+        }
+        setTimeout(look, 60);
+      };
+      look();
+    });
+  }
+
+  async function recoverSpentPass() {
+    const target = AnubisRecover.redirTarget(location.search, location.href);
+    if (!target) return false;
+    if (!(await spentPageText(4000))) return false;
+
+    let stored = "";
+    try {
+      stored = sessionStorage.getItem(AnubisRecover.GUARD_KEY) || "";
+    } catch (_) {
+      /* storage off: the guard below still applies to this attempt */
+    }
+    const gate = AnubisRecover.guard(stored, Date.now());
+    try {
+      sessionStorage.setItem(AnubisRecover.GUARD_KEY, gate.value);
+    } catch (_) {
+      /* best effort */
+    }
+    if (!gate.allowed) {
+      console.log("[anubis-native] the challenge keeps coming back spent; leaving the error page alone");
+      return false;
+    }
+    console.log(`[anubis-native] challenge already spent; following redir to ${target}`);
+    location.replace(target);
+    return true;
+  }
+
   // ---- start -----------------------------------------------------------
+
+  // Anubis's spent-token error page, not a challenge page: hand the tab back
+  // to the site instead of painting a solver panel on the error.
+  if (typeof AnubisRecover !== "undefined" &&
+      AnubisRecover.isPassPage(location.pathname) &&
+      (await recoverSpentPass())) {
+    return;
+  }
 
   const chal = await whenChallenge();
   if (!chal) {

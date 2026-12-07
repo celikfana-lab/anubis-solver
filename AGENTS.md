@@ -71,6 +71,7 @@ node firefox-extension/test-stats.js        # the toolbar panel's arithmetic
 node firefox-extension/test-look.js         # the takeover mascot and its 1/1000 variant
 node firefox-extension/test-copy.js         # the takeover's replacement text over Anubis's own prose
 node firefox-extension/test-snake.js        # the snake game a solve over 3 s turns into
+node firefox-extension/test-recover.js      # the spent-challenge recovery: redir parsing and the loop guard
 python3 tools/test_wallet.py --new --out ~/w/Name.json --label Name   # a wallet of your own, outside git
 python3 tools/bench-server-resources.py   # RAM and CPU, from /proc
 node tools/bench-client-resources.mjs     # wasm vs native memory and CPU

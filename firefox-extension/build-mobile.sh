@@ -39,7 +39,7 @@ mkdir -p "$OUT_DIR"
 # Only what the extension runs: the host, the installer and the tests stay out,
 # exactly as build-xpi.sh packages the desktop build.
 for entry in manifest.json background.js block.js stats-store.js content.js \
-             copy.js look.js snake.js qrcode.js panic.js popup.html popup.js icons mascot webgpu wasm; do
+             copy.js look.js snake.js qrcode.js panic.js recover.js popup.html popup.js icons mascot webgpu wasm; do
     [ -e "$entry" ] && cp -r "$entry" "$OUT_DIR/"
 done
 

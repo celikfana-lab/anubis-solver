@@ -27,6 +27,16 @@ debug details for a maintainer, **FATAL ERROR!**, *please try again later*, and
 is the screen; `qrcode.js` is the bundled MIT QR encoder; the font is the
 public-domain `font8x8`. `node test-panic.js` checks the detector and markup.
 
+A challenge is single-use. Two engines can finish the same one (the native host
+and a fallback worker, or a solve that timed out but kept running), and a second
+redemption of the same id gets Anubis's own error page instead of the redirect:
+`500 Internal Server Error ... logs around: double_spend`. The tab is then stuck
+on `/.within.website/x/cmd/anubis/api/pass-challenge?...` while the request that
+won the race has already set the verification cookie. `recover.js` recognises
+that page, reads the `redir` the URL carries, and loads it — the site opens
+instead of the error. Anubis's "cookies disabled" page is left alone, and a
+session guard stops a redirect loop when the cookie really is missing.
+
 ![the full-sweep panic screen: dark blue, Tux ASCII logo, FATAL ERROR!, please try again later, fatal: full sweep found nothing](../docs/img/firefox-panic.png)
 
 The toolbar panel has a **Backends per algorithm** section: **Benchmark & use
@@ -142,7 +152,8 @@ page load
         hashx    → webgpu/hashx-wgsl.mjs shader, else wasm/hashx-jit-worker.js
         argon2id → wasm/argon2id_pow.wasm, or webgpu/argon2id.wgsl if faster
    └─ if a GPU check fails:  the wasm path above, never a wrong digest
-   └─ pass-challenge?id=…&response=…&nonce=…
+   └─ pass-challenge?id=…&response=…&nonce=…&redir=…
+        └─ recover.js: a 500 double_spend page still goes to redir
 ```
 
 Native messaging cannot be used from a content script, so the content script only
@@ -241,6 +252,7 @@ node test-look.js                                # the mascot/headline odds (13 
 node test-copy.js                                # the page prose/credits swap (21 checks)
 node test-snake.js                               # the 3-second fallback game (29 checks)
 node test-webgpu.js                              # shader nonce placement vs node crypto (25 checks)
+node test-recover.js                             # the spent-token recovery and its guard (35 checks)
 python3 test-native.py --start-gate              # betterAnusbis, sha256, difficulty 20
 python3 test-native.py --start-anubis            # the real Anubis, built from $ANUBIS_SRC
 python3 test-native.py --start-gate --algorithm hashx --difficulty 26
@@ -287,6 +299,22 @@ curl -sD- -o /dev/null http://127.0.0.1:8080/ | grep -i set-cookie
 `SameSite=Lax` with no `Secure` and no `Partitioned` is what a local http gate
 should show. The extension now spots that page and says so in the corner of the
 window instead of leaving you to guess.
+
+### "Internal Server Error … logs around: double_spend"
+
+That is Anubis's own page at the redemption URL, and it means the challenge was
+already spent when that request arrived (`lib/anubis.go`: `chall.Spent`) — a
+second engine finished the same challenge, or a navigation raced a retry. The
+request that won already set the verification cookie, so the site is unlocked;
+the extension notices the error text and follows the `redir` parameter the URL
+carries (for example `https://dev.haiku-os.org/`). Nothing on the server is
+wrong.
+
+If it keeps happening for every solve, the cookie really is missing, and the
+tab would bounce through the challenge forever: the guard allows three
+recoveries in fifteen seconds and then leaves the page alone. Check the cookie
+flags in the previous section. To watch it, open the browser console — the
+extension logs `challenge already spent; following redir to …`.
 
 ## Try it in a browser
 

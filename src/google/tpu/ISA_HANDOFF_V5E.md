@@ -401,3 +401,36 @@ the encoder is a drop-in producer of body words.
 Watch out: the copy of `pf_patch.py` on the VM is older than the local one and
 finds the body 2 bytes early (records appear shifted `78 55 00 3c…`). Re-upload
 `isa/pf_patch.py` before any body analysis on the VM.
+
+### 10e. The sequencer[32]+channel[32] split is FALSIFIED
+
+Round-trip test on the tiny program's body (544 records):
+
+1. first halves (17,408 B) decoded as `BarnaCoreSequencerProgram`: returned OK —
+   **but the decoded program is degenerate**: 544 bundles of `scalar_halt` with
+   every field zero.
+2. `ByteSizeLong` = 11,968; `MessageLite::SerializeToArray` (0x1402f480)
+   round-trips it.
+3. Re-encoding that proto with the sequencer encoder gives **17,408 zero bytes**,
+   not the body.
+
+So the earlier "first halves decode OK" was a false positive: the decoder
+accepts the data and produces halts, it does not *understand* it. The 32/32
+split is not established and must not be assumed.
+
+What is still solid: the 64-byte record, byte 63 = 0x55, opcode byte 37 and
+immediate bytes 53..54 (verified by executing patched words), and the fact that
+the body loads and runs.
+
+Next approach — stop guessing at splits and read the loader:
+
+* `tpu::TpuCoreProgram::FromProto` (0.0.54 @ 0x12663260) is the function that
+  turns the serialized core program into the runtime program. Disassemble it
+  and follow which decoder consumes `memory_segments.initialized_data`
+  (`DecodeProgram`, `DecodeProgramForDma`, `DecodeBarnaCore…`), and with which
+  `TpuVersion`.
+* Equivalently, breakpoint/trace `Deserialize` on the VM with `ltrace`-style
+  logging or by interposing the decoder symbols.
+* A cheaper probe: flip a byte in the body at a known field (we know bytes 37
+  and 53..54 are live) and read the runtime's own error/halt PC — it already
+  told us `TensorCoreSequencer`.

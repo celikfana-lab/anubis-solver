@@ -616,3 +616,32 @@ byte-level differential treatment as the ALU op.
 4. branch encoding — **not found**: loop program compiled, no branch record
    identified.
 5. docs + commit — done.
+
+### 10k. A chunk defined: 543 of 544 records are a reusable frame
+
+Across seven compiled variants that differ only in one ALU op
+(add, and, or, xor, shr, sra, mul; same shape: 8 lanes, one i8 output), the
+bodies are identical except **record 413**:
+
+```
+records 0..412     constant prologue   (setup, lane/iota, constants, I/O)
+record  413        the varied ALU op
+records 414..543   constant epilogue
+```
+
+So a program of this shape is a **fixed 543-record frame plus one op record**.
+That is the practical way to author bodies without decoding every record: copy
+the frame verbatim, replace/add op records, keep the length. The frame is
+shape-dependent (lane count, output dtype), so it must be re-captured per shape
+by compiling one program of that shape.
+
+This also says the unknown records are the *frame*, not arbitrary: to define
+them, compile shape variants (8 vs 16 lanes, i8 vs i32 output, different
+constants) and diff — each variant moves a specific subset of the frame.
+
+### TPU session lost
+
+The adopted v5e1 assignment was reclaimed after ~2 h. `new --tpu V5E1` now
+returns `503 Service Unavailable` and the account balance is 0.00 units, so
+silicon work resumes when Colab grants a runtime. All host-side work (diff,
+patch, assemble, docs) continues without it.

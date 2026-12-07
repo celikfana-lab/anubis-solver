@@ -193,16 +193,17 @@ Colab image — patch locally and upload the file).
 
 ---
 
-## 9. `pfasm` — the C assembler (works today)
+## 9. `CartmanMadeCarolKillHerSelfMaybeBecuaseHerHusbandWasTalkingToAn14YearOld` — the C assembler (works today)
+
+The assembler is named **CartmanMadeCarolKillHerSelfMaybeBecuaseHerHusbandWasTalkingToAn14YearOld**
+(South Park S15E07 "T.M.I."). Sources stay `pfasm.c` / `pfasm.h`; `make` in
+`isa/` builds the binary under the full name.
 
 `isa/pfasm.c` + `pfasm.h`, no dependencies.
 
 ```bash
-gcc -O2 -Wall -o pfasm isa/pfasm.c
-./pfasm --selftest                      # 11 checks
-printf 'xor 13\n' | ./pfasm --emit      # one 64-byte word on stdout
-printf 'shl 7\nfmul 13\n' | ./pfasm --emit
-./pfasm --emit < ops.txt > words.bin
+cd isa && make && ./CartmanMadeCarolKillHerSelfMaybeBecuaseHerHusbandWasTalkingToAn14YearOld --selftest
+printf 'xor 13\n' | ./CartmanMadeCarolKillHerSelfMaybeBecuaseHerHusbandWasTalkingToAn14YearOld --emit
 ```
 
 API:
@@ -516,3 +517,21 @@ sweep (low nibble + byte 35) on a program with two distinct live values.
 
 This functional oracle (patch → `--load` → read output) is the fastest way to
 finish the operand encoding; it needs no compiler and no proto round-trip.
+
+### 10h. byte 36 low nibble — it is not a simple register field
+
+Sweep on the running xor program (byte 36 = `0x40 | v`, byte 34 fixed `3f`):
+
+| byte 36 | output |
+|---|---|
+| `40` | iota `00 01 02 …` |
+| `41` | adjacent pairs swapped `01 00 03 02 …` |
+| `42` | `ff fe fd …` (bitwise NOT of iota) |
+| `43..46`, `48..4c`, `4e`, `4f` | iota |
+| **`47`** (original), `4d` | **correct `0d 0c 0f 0e …`** |
+
+`41` swapping adjacent lanes and `42` inverting them means the low nibble is a
+**lane/sublane control**, not part of a register number. So the register field
+is elsewhere and byte 36 mixes destination with sub-lane selection; byte 34
+remains the only clean selector (x). Next: sweep byte 35 and treat byte 36 as
+`dest | lane-mode`, then wire the result into the assembler.

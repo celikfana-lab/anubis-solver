@@ -26,6 +26,10 @@
 #ifndef PFASM_H
 #define PFASM_H
 
+/* The assembler's name. Yes, really; South Park S15E07 "T.M.I." */
+#define PFASM_TOOL_NAME \
+    "CartmanMadeCarolKillHerSelfMaybeBecuaseHerHusbandWasTalkingToAn14YearOld"
+
 #include <stddef.h>
 #include <stdint.h>
 

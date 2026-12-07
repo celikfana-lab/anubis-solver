@@ -218,6 +218,7 @@ uint8_t *pfasm_words(const pfasm_insn *ins, size_t n, size_t *len_out)
 static int selftest(void)
 {
     int fails = 0;
+    printf("%s\n\n", PFASM_TOOL_NAME);
     uint8_t w[64];
     char line[160];
 
@@ -314,9 +315,10 @@ int main(int argc, char **argv)
     }
 
     fprintf(stderr,
+            "%s\n"
             "usage: %s --selftest\n"
             "       %s --emit < instructions > words.bin\n"
             "  instruction: 'xor 13' | 'fmul' | 'shl 7 1 2 3'\n",
-            argv[0], argv[0]);
+            PFASM_TOOL_NAME, argv[0], argv[0]);
     return 2;
 }

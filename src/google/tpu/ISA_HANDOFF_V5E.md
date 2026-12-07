@@ -217,9 +217,14 @@ pfasm_disasm_word(word, line, sizeof line);
 size_t n = pfasm_program_proto(ins, count, &buf);  /* Program proto bytes */
 ```
 
-Validated against real compiler output: the words it emits for `xor 13`,
-`fmul 13`, `shl 13` and `shl 7` are **byte-identical** to the corresponding
-records in the compiled executables.
+Validated against real compiler output: the words it emits for the eight
+measured ALU ops are **byte-identical** to record 413 of the compiled
+executables, and `--disasm` names all eight correctly on those same records.
+
+Disassembly coverage is only the ALU slice: on a 528-record body the
+disassembler names ~55 records; byte 37 is `0x00` on 473 of them (other slots
+and the prologue/epilogue), so most of a real program is still "?".
+`--disasm words.bin` prints one line per 64-byte word.
 
 Known limits, by construction:
 

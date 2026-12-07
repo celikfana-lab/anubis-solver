@@ -107,9 +107,13 @@ void pfasm_disasm_word(const uint8_t in[64], char *buf, size_t buflen)
     unsigned imm = (unsigned)in[53] | ((unsigned)in[54] << 8);
     const char *name = "?";
     switch (in[37]) {
+    case 0x18: name = "add"; break;
+    case 0x28: name = "mul"; break;
+    case 0x30: name = "and"; break;
+    case 0x38: name = "or"; break;
     case 0x40: name = "xor"; break;
     case 0x48: name = "shl"; break;
-    case 0x28: name = "fmul"; break;
+    case 0x50: name = "shr"; break;
     case 0x58: name = "sra"; break;
     }
     snprintf(buf, buflen,
@@ -288,6 +292,16 @@ static int selftest(void)
         }
     }
     if (!fails) printf("ok   all eight measured opcodes\n");
+    const char *names[8] = {"add","mul","and","or","xor","shl","shr","sra"};
+    for (int i = 0; i < 8; i++) {
+        char line[160];
+        pfasm_disasm_word((pfasm_encode_word(&ops[i], w), w), line, sizeof line);
+        if (strncmp(line, names[i], strlen(names[i])) != 0) {
+            printf("FAIL disasm %s got %s\n", names[i], line);
+            fails++;
+        }
+    }
+    if (!fails) printf("ok   disassembler names all eight\n");
 
     pfasm_insn u = {.op = PFASM_SUB};
     pfasm_encode_word(&u, w);
@@ -343,11 +357,25 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (argc >= 3 && strcmp(argv[1], "--disasm") == 0) {
+        FILE *f = fopen(argv[2], "rb");
+        uint8_t w[64];
+        size_t i = 0;
+        char line[160];
+        if (f == NULL) { perror(argv[2]); return 1; }
+        while (fread(w, 1, 64, f) == 64) {
+            pfasm_disasm_word(w, line, sizeof line);
+            printf("%4zu: %s\n", i++, line);
+        }
+        fclose(f);
+        return 0;
+    }
     fprintf(stderr,
             "%s\n"
             "usage: %s --selftest\n"
+            "       %s --disasm words.bin\n"
             "       %s --emit < instructions > words.bin\n"
             "  instruction: 'xor 13' | 'fmul' | 'shl 7 1 2 3'\n",
-            PFASM_TOOL_NAME, argv[0], argv[0]);
+            PFASM_TOOL_NAME, argv[0], argv[0], argv[0]);
     return 2;
 }

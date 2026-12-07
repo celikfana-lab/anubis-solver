@@ -75,3 +75,46 @@ python3 pf_patch.py tmpl050.bin --zero-body /tmp/t_zero.bin
 Note: a template built with 0.0.50 refuses to load under 0.0.54
 (`base ABI version required by the program (163) ... runtime 167`). Build and
 load with the same wheel.
+
+---
+
+# 4. The 64-byte instruction word — first fields, verified on silicon
+
+Method: compile tiny StableHLO modules with `hashx_pjrt --mlir FILE
+--serialize`, diff their bodies. A minimal module's body is 544 records and
+exactly one record differs per op, so the diff *is* the encoding.
+
+Compiled `(iota + n) << 13 -> i8`, then patched the one opcode byte and ran it:
+
+| opcode @ byte 37 | output for n=0, lanes 0..7 | meaning |
+|---|---|---|
+| `0x48` (as compiled) | `00 00 00 00 00 00 00 00` | `(i+n) << 13` truncated to i8 |
+| `0x40` (patched) | `0d 0c 0f 0e 09 08 0b 0a` | `(i+n) ^ 13` — exactly |
+| `0x28` (patched) | `00 0d 1a 27 34 41 4e 5b` | `(i+n) * 13` — exactly |
+
+So a hand-patched instruction executes with the expected semantics. We can
+author instructions.
+
+Recovered fields of the op record (byte offsets in the 64-byte word):
+
+| bytes | meaning | evidence |
+|---|---|---|
+| 34..36 | operand/selector bits | changing `shift_left %s,%k` to `shift_left %k,%s` changes 34,35,36 |
+| **37** | **opcode** | `0x48` shl, `0x40` xor, `0x28` mul, `0x58` sra |
+| 53..54 | immediate, `u16 = value << 6` | constant 13 → `0x0340`, 7 → `0x01c0` |
+| 63 | constant `0x55` | all records |
+
+Everything else in the record is a fixed template for this instruction form.
+
+Reproduce:
+
+```bash
+gcc -O2 -I. -I../../hashx -o /tmp/hx2 hashx_pjrt.c ../../hashx/hashx.c -ldl
+/tmp/hx2 --lib .../libtpu.so --mlir mini_add.mlir --serialize /tmp/mini_add.bin
+python3 pf_patch.py /tmp/mini_add.bin --set-body-byte $((413*64+37)) 0x40 --out /tmp/x.bin
+/tmp/hx2 --lib .../libtpu.so --load /tmp/x.bin --window 8
+```
+
+Remaining for a HashX kernel: the operand encoding (dest/x/y vregs), the full
+op set (and/or/add/shifts/mul/compare/select), and control flow. The diff
+oracle above answers each one in one compile.

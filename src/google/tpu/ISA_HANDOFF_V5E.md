@@ -535,3 +535,41 @@ Sweep on the running xor program (byte 36 = `0x40 | v`, byte 34 fixed `3f`):
 is elsewhere and byte 36 mixes destination with sub-lane selection; byte 34
 remains the only clean selector (x). Next: sweep byte 35 and treat byte 36 as
 `dest | lane-mode`, then wire the result into the assembler.
+
+### 10i. Opcode table completed (8 ops) and byte 35
+
+Compiled one StableHLO op at a time, same skeleton, and read record 413's
+byte 37. Every value is `opcode << 3`:
+
+| op | byte 37 |
+|---|---|
+| add | `0x18` |
+| mul (float mul lowered) | `0x28` |
+| and | `0x30` |
+| or | `0x38` |
+| xor | `0x40` |
+| shl | `0x48` |
+| shr (logical) | `0x50` |
+| sra | `0x58` |
+
+`sub` has **no distinct byte**: XLA lowers `sub(a, 13)` to `add(a, -13)`; the
+record came out with opcode `0x18` and immediate `0xfcc0` (= -13 << 6).
+
+`pfasm` now carries all eight and its selftest checks each emitted byte.
+
+**byte 35** (the y side; `shl(const, vreg)` has `4f 08 60`, imm 0). Sweep on
+the running program, correct output `0d 1a 34 68 d0 a0 40 80`:
+
+| byte35 | output |
+|---|---|
+| `00` | constant 13 |
+| `04` | **correct** |
+| `08` | **correct** (original) |
+| `0c` | all zero |
+| `01,02,03,05,06,07,09..0b,0d..0f` | other data |
+
+Two values (`04`, `08`) select the right y, so byte 35 is another selector with
+aliasing (or a bank bit). Still not a clean field: with byte 34 only `3f` was
+correct, here `04` and `08` both are — so byte 35 likely packs the y register
+with a bank/half selector. One more sweep over 0x00..0xff with a program whose
+y value is unique would settle it.

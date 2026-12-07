@@ -36,12 +36,21 @@ static int load_template(uint8_t out[64])
 
 int pfasm_opcode_byte(int op)
 {
+    /* Measured on a v5e1 by compiling one StableHLO op at a time and diffing
+     * the executable body (record 413). Every value is opcode << 3:
+     * add 0x18, mul 0x28, and 0x30, or 0x38, xor 0x40, shl 0x48, shr 0x50,
+     * sra 0x58. `sub` is lowered by XLA to `add` with a negated immediate, so
+     * it has no distinct byte here. */
     switch (op) {
-    case PFASM_XOR: return 0x40;
+    case PFASM_ADD: return 0x18;
     case PFASM_FMUL: return 0x28;
+    case PFASM_AND: return 0x30;
+    case PFASM_OR: return 0x38;
+    case PFASM_XOR: return 0x40;
     case PFASM_SHL: return 0x48;
+    case PFASM_SHR: return 0x50;
     case PFASM_SRA: return 0x58;
-    default: return -1; /* not measured on silicon yet */
+    default: return -1; /* not measured yet */
     }
 }
 
@@ -260,11 +269,31 @@ static int selftest(void)
     free(proto);
 
     /* unknown op leaves the template opcode */
-    pfasm_insn u = {.op = PFASM_ADD};
+    pfasm_insn ops[8] = {
+        {.op = PFASM_ADD, .has_imm = 1, .imm = 13},
+        {.op = PFASM_FMUL, .has_imm = 1, .imm = 13},
+        {.op = PFASM_AND, .has_imm = 1, .imm = 13},
+        {.op = PFASM_OR, .has_imm = 1, .imm = 13},
+        {.op = PFASM_XOR, .has_imm = 1, .imm = 13},
+        {.op = PFASM_SHL, .has_imm = 1, .imm = 13},
+        {.op = PFASM_SHR, .has_imm = 1, .imm = 13},
+        {.op = PFASM_SRA, .has_imm = 1, .imm = 13},
+    };
+    const int want[8] = {0x18, 0x28, 0x30, 0x38, 0x40, 0x48, 0x50, 0x58};
+    for (int i = 0; i < 8; i++) {
+        pfasm_encode_word(&ops[i], w);
+        if (w[37] != want[i]) {
+            printf("FAIL opcode %#x != %#x\n", w[37], want[i]);
+            fails++;
+        }
+    }
+    if (!fails) printf("ok   all eight measured opcodes\n");
+
+    pfasm_insn u = {.op = PFASM_SUB};
     pfasm_encode_word(&u, w);
     CHECK(w[37] == 0x48, "unknown op keeps template opcode (caller must check)");
 
-    printf("\n11 checks, %d failed\n", fails);
+    printf("\nopcode table + selftest, %d failed\n", fails);
     return fails ? 1 : 0;
 }
 

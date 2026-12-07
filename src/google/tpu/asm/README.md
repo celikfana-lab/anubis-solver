@@ -60,6 +60,14 @@ assembler accepts `x = 0..15`. A 16-word schedule wants more registers than
 that. The listing therefore uses a four-word W window and says so per line; the
 upper `x` bits (and byte 33/35 spill) are the next thing to measure on silicon.
 
+That is a limitation of the *measurement*, not of the hardware. The libtpu-rs
+model has `$v0..$v63` with three sources per slot (`src0..src2`), a
+per-instruction element type and an 8-bit sublane mask -- nothing like a
+two-operand CPU. If x is six bits wide, the natural kernel is 8 state registers
+plus a full 16-word schedule, and this listing should be regenerated to match.
+`../isa/OPERANDS.md` explains why those field positions cannot be recovered from
+a static body, and lists the four one-byte patch experiments that do settle it.
+
 ## Why this exists
 
 Not to run today — the TPU session is gone, and 1,764 of the listing's 2,542

@@ -95,6 +95,41 @@ So 71/544 records are ALU, 473 are another slot — which is exactly the 473/543
 are load/store/scalar/extended/result records whose opcode lives elsewhere in
 the word.
 
+
+## Verification 3 — "vfc": the name is real, the layout is not
+
+The repo's `ViperfishIsaCodec` claims a 52-byte bundle with magic `0x55` at byte
+0 and a HighwayHash tag at byte 7. Checked against the shipped binary and against
+the bodies it produced.
+
+**The name exists, but it is not the TensorCore encoder.** Counting `::vfc::`
+symbols in `libtpu.so` 0.0.54:
+
+```
+vxc 17476   gxc 36641   gfc 17437   pxc 12895   vfc 6758   jxc 1349   jfc/iwc 0
+```
+
+and `asic_sw::driver::deepsea::vxc::vfc::` is a **SparseCore + driver/profiler**
+namespace: 4,414 `SparseCore*` symbols against 9 "TensorCore" ones, and those 9
+are `xprof::tpu::TensorCore*Subscriber` plus
+`vfc::HardwareAttributes::GetNumberOfTensorCores()`. The namespaces that actually
+own a `TensorCoreProgram` are `platforms_deepsea::vxc`, `platforms_deepsea::pxc`,
+`asic_sw::deepsea::gxc::glc` and `asic_sw::deepsea::gxc::gfc`.
+
+**The layout is refuted three ways** by a real 295,936-byte body:
+
+| check | claimed | measured |
+|---|---|---|
+| bundle width | 52 bytes | 64 — `295,936 = 64 x 4,624` exactly; `/52 = 5,691.077` |
+| magic position | byte 0 | byte **63**; `0x55` appears 4,624x, every one at offset ≡63 (mod 64) |
+| hash tag | byte 7 | byte 7 is constant `0x00` across all 4,624 records; so is byte 0 |
+
+The 64-byte stride is also confirmed on silicon: patching `413*64 + 37` changes
+exactly record 413's operation, so the byte offset really is `record * 64`.
+
+Their magic *value* `0x55` is correct — it is a real constant of the format. The
+width, the position and the tag scheme are reconstructions that do not hold.
+
 ## What *not* to trust
 
 The repo also ships hand-written **binary encoders** (`compiler/isa/codecs.rs`)

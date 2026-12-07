@@ -330,3 +330,46 @@ something image (channel program also encodes to 32-byte bundles:
 0x12680440). Next test: encode a 16-bundle channel program, then check whether
 the body is the sequencer and channel images interleaved (32+32 per 64-byte
 record), and whether a `TpuCoreProgramProto` built that way loads.
+
+### 10c. The body is two 32-byte streams: sequencer + channel
+
+Splitting every 64-byte body record into `[0:32]` and `[32:64]` and
+concatenating each half:
+
+```
+first  halves (17,408 B) -> tpu::DecodeProgram<BarnaCoreSequencerProgram,...>  OK
+second halves (17,408 B) -> rejected ("DmaSourceOpcode value 0x1", loop+branch)
+random 17,408 B          -> rejected (enum error)
+zeros  17,408 B          -> OK (an all-noop sequencer program is valid)
+```
+
+So `record = sequencer[32] ‖ channel[32]`, and the vector opcode fields we
+recovered (byte 37, imm 53..54) live in the **channel** half, not in a pxc
+bundle. The `BarnaCoreChannelBundle` proto confirms it: it carries
+`vector_alu_0/1` (7..45: add/xor/shift/compare/select/…), `vector_load`,
+`vector_store`, `vector_extended_result` and `scalar` (loop/branch bits).
+
+Both streams encode at **32 bytes/bundle** with libtpu:
+
+```python
+seq  = EncodeProgram<EncoderPfBarnaCoreSequencer, BarnaCoreSequencerProgram>(0x12680320)
+     # ctor BarnaCoreSequencerProgram 0x129ab520, needs bundles % 16 == 0
+chan = EncodeProgram<EncoderPfBarnaCoreChannel,   BarnaCoreChannelProgram>(0x12680440)
+     # ctor BarnaCoreChannelProgram   0x12962970
+```
+
+and `interleave(seq[i], chan[i])` is the 64-byte body.
+
+**Caveat that explains the remaining byte mismatch:** everything above was
+measured against a **0.0.50** template but encoded with the **0.0.54** wheel.
+The two wheels differ in the ABI (163 vs 167), so the next check must run on
+the Colab VM with the 0.0.50 library: encode 16 noop/halt bundles of each
+stream, interleave, and compare with the template body's padding records
+(the last four 64-byte records are identical and look like noop pairs).
+
+If that matches, the pipeline is:
+
+```
+pfasm/Proto -> seq image (32 B/b) + chan image (32 B/b)
+            -> interleave 32+32 -> 64-byte body -> pf_patch -> --load
+```

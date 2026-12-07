@@ -373,3 +373,31 @@ If that matches, the pipeline is:
 pfasm/Proto -> seq image (32 B/b) + chan image (32 B/b)
             -> interleave 32+32 -> 64-byte body -> pf_patch -> --load
 ```
+
+### 10d. 0.0.50 encoders found and validated (32 B/bundle each)
+
+On the Colab 0.0.50 wheel (symbols differ from 0.0.54):
+
+```
+tpu::EncodeProgram<EncoderPfBarnaCoreSequencer, BarnaCoreSequencerProgram> @ 0x191a6ab0
+tpu::EncodeProgram<EncoderPfBarnaCoreChannel,   BarnaCoreChannelProgram>   @ 0x191a6bd0
+BarnaCoreSequencerProgram ctor @ 0x19d8c920
+BarnaCoreChannelProgram   ctor @ 0x19d4b490
+MessageLite::ParseFromArray    @ 0x1b195120
+```
+
+Both encode at **32 bytes/bundle** and need `bundles % 16 == 0`:
+`scalar_0.noop` → `000000000000000000000000e00300001f…`,
+empty channel bundle → `00000000000000c0070000800f00000 01f00e003800f…`.
+
+They do **not** yet reproduce the compiler's constant record prefix
+`003c000f00f00000 0f00003c 000078` (present at the start of every body record,
+including the padding at the end). That prefix must come from fields the
+compiler sets per instruction — `predication`, `pipeline_stage`, `latency`,
+`bit_width`, `resource_usage` — which a bare noop leaves at zero. Next: sweep
+those five fields on one bundle until the 32-byte half equals a body half, then
+the encoder is a drop-in producer of body words.
+
+Watch out: the copy of `pf_patch.py` on the VM is older than the local one and
+finds the body 2 bytes early (records appear shifted `78 55 00 3c…`). Re-upload
+`isa/pf_patch.py` before any body analysis on the VM.

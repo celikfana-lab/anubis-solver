@@ -573,3 +573,41 @@ aliasing (or a bank bit). Still not a clean field: with byte 34 only `3f` was
 correct, here `04` and `08` both are — so byte 35 likely packs the y register
 with a bank/half selector. One more sweep over 0x00..0xff with a program whose
 y value is unique would settle it.
+
+### 10j. Extended operand sweeps and a loop program
+
+**byte 35** (y side; correct output `0d 1a 34 68 d0 a0 40 80`):
+
+| byte35 | result |
+|---|---|
+| `04`, `08` | correct |
+| `03` | garbage |
+| `14 18 24 28 44 48 84 88 0c 10 20 40 80` | **all zero** |
+
+So bits 4..7 act as an enable/valid bit and must stay 0; only `04` and `08`
+select the right y among 0..15. Two aliases means the y field is not the whole
+byte; the low bits select the register and something else selects the bank.
+
+**byte 36** high nibble 8..15 → every value gives garbage, so the register
+field never exceeds 7 in the high nibble (5-bit register split across fields).
+Combined with the low-nibble lane control (`41` swaps pairs, `42` inverts), the
+register encoding is split, not a nibble.
+
+**A loop program compiles.** StableHLO `while` (v1.21 syntax: the `cond`
+keyword, no block label, region args named by the operand names) compiles to a
+528-record body, 33 KB, 330 distinct records. First inspection shows no obvious
+branch record yet: byte 37 is `0x00` in 460 records (likely sequencer/noop and
+the straight-line prologue), and the known ALU bytes appear only a handful of
+times. So the branch encoding is still unknown; the loop body needs the same
+byte-level differential treatment as the ALU op.
+
+### Status of the "next 5"
+
+1. byte 35 — **mostly done**: high bits are an enable, low bits select y with
+   two aliases; exact bank encoding not settled.
+2. byte 36 — **mostly done**: high nibble 0..7 is the register, low nibble is
+   lane control (swap/invert); split-field layout confirmed.
+3. operand model in the assembler — **blocked** on the bank/alias bit.
+4. branch encoding — **not found**: loop program compiled, no branch record
+   identified.
+5. docs + commit — done.

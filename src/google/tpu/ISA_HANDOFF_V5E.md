@@ -232,3 +232,70 @@ Known limits, by construction:
 * `pfasm_program_proto` emits the symbolic `Program` proto for libtpu's
   `tpu::EncodeProgram<EncoderDf|EncoderJf, Program>`; feeding that output back
   as the executable body is the next milestone.
+
+---
+
+## 10. The proto encoder works — and the body is still a different encoding
+
+This session got `tpu::EncodeProgram<EncoderDf|EncoderJf, Program>` working
+from ctypes (libtpu 0.0.54):
+
+```python
+ctor  = base + 0x12904640   # Program::Program(this, arena)
+parse = base + 0x1402e7f0   # proto2::MessageLite::ParseFromArray(this, buf, len)
+encDf = base + 0x12673d70   # tpu::EncodeProgram<EncoderDf, Program>
+encJf = base + 0x1267ea40   # tpu::EncodeProgram<EncoderJf, Program>
+# sret = { u64 ok; u64 data; u64 size; }  ok == 1 on success
+```
+
+The `Program` wire proto for one ALU op is:
+
+```
+Program { bundles = 1 (field 1, message) }
+Bundle  { vector_alu_0 = 13 / vector_alu_1 = 14 (message),
+          imm_5..imm_0 = 20..25 }          # note: 25 is imm_0, 20 is imm_5
+VectorAluInstruction { opcode=1, predication=5, y_encoding=7,
+                       consumes_vector_register=10, consumes_scalar_register=11,
+                       produces_register=12, x_reg=13, y_reg=14, destination=15 }
+```
+
+Two encoder rules learned from its own errors (both were fatal to the first
+attempts):
+
+* **`immediate presence`**: for `VECTOR_ALU_Y_IMM1_IMM0` the bundle must
+  contain *both* `imm_0` and `imm_1`, even when `imm_1 == 0`. proto3 zero
+  omission is not enough; emit `tag+0` explicitly.
+* **slot rules**: `VECTOR_LOGICAL_SHIFT_LEFT` is only legal in
+  `vector_alu_1` (field 14). The encoder rejects it in `vector_alu_0`
+  ("Instruction only allowed in slot 1").
+
+The encoded output is a **51-byte DMA image** (`TpuTypedHostDmaBuffer<u8,32>`,
+1,024 B minimum for one bundle), not the executable's 64-byte body:
+
+```
+encoded SHL x=3,dest=4,imm=13 : 00e0c307f800007c0000e013a087f200…
+body record 413               : 003c000f00f000000f00003c0000780000…
+```
+
+and `ToCompactProgramProto` on this Program refuses:
+
+```
+Unsupported GenericProgram type for compact serialization
+```
+
+So there are three distinct encodings and the body is the third one:
+
+1. **51-byte pxc bundle** — `EncoderPfTensorCore`; what `pfisa_ops.json`
+   and `gen_hashx_pf.py` target. Not in the executable.
+2. **51-byte DMA image** — `tpu::EncodeProgram<EncoderDf|Jf, Program>`; we can
+   now generate it from a symbolic proto.
+3. **64-byte body words** — what the executable stores and the hardware runs.
+   Not (1), not (2), not `CompactProgramProto` (that type does not exist for
+   generic Program / pxc).
+
+Next experiment: encode a **`BarnaCoreSequencerProgram`**
+(`tpu::EncodeProgram<EncoderPfBarnaCoreSequencer, …>` @ 0x12680320,
+`EncodeProgramForDma`) and compare with the body; the halt tag names
+`TensorCoreSequencer`, and that is the remaining candidate for format (3).
+If it matches, the assembler path is: build the sequencer proto → encode →
+patch the segment.

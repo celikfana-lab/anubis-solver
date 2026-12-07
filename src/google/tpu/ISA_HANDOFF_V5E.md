@@ -1,0 +1,234 @@
+# v5e raw-ISA handoff — what is proven, what is not, and where to start
+
+**2026-12-07. Live Colab v5e1 (libtpu 0.0.50 and 0.0.54).** Read this before
+`ISA_PXC.md`, `HANDOFF.md` or `COMPACT_BODY.md`: those describe the *pxc
+51-byte bundle* path, which turned out **not** to be what the executable
+contains. This file is the current state.
+
+---
+
+## 0. TL;DR
+
+* The v5e executable body is **4,624 × 64-byte instruction words**, executed by
+  the `TensorCoreSequencer`. It is not a pxc `TensorCoreProgram`, and pxc has
+  no compact-bundle type at all.
+* We can **patch that body** (`pf_patch.py`, Riegeli + HighwayHash-64) and the
+  **TPU executes it**. A zeroed body reaches the hardware and halts; a patched
+  opcode changes the computation exactly as expected (verified: `<<`, `^`, `*`).
+* We can **compile arbitrary StableHLO** on the TPU and serialize it
+  (`hashx_pjrt --mlir FILE --serialize`), which gives a differential oracle:
+  two tiny programs differing by one op differ in exactly one 64-byte record.
+* Recovered instruction fields: **opcode = byte 37**, **immediate = bytes
+  53..54 as `value << 6`**, operand/selector bits in **bytes 34..36**, byte 63
+  is the constant `0x55`.
+* The ISA is **`platforms_deepsea::jellyfish::isa.Program`** — a fully
+  described proto with symbolic opcodes/registers. That is the map for the rest
+  of the work. `tpu::EncodeProgram<EncoderDf|EncoderJf, Program>` exists in
+  libtpu, so the proto can be encoded to 64-byte words by libtpu itself.
+* **Not yet done:** operand (vreg) bit encoding, the full op set, control flow,
+  and a working HashX kernel. The vector HashX kernel in `gen_hashx_pf.py`
+  targets the wrong encoding and will not load.
+
+---
+
+## 1. The container (measured)
+
+`hashx_pjrt --serialize` writes **Riegeli/records**, 7 chunks, HighwayHash-64
+keyed with `0x2F696C6567656952…`.
+
+```
+record 0  48 B     type info (xla.TpuExecutableProto)
+record 1  296148   DeepseaExecutableProto
+record 2  5004330  CompilerMetadata (unrolled HLO text)
+...
+```
+
+Record 1 nests:
+
+```
+1 -> 1 -> { 2:1, 3:32-byte hash, 5:80-byte sequencer, 8:core, 12:28-byte }
+core (8):
+  1: 1
+  2: 10-byte segment descriptor {1:1, 2:1, 3:{2: size}}
+  3: initialized_data      <-- the 64-byte instruction words
+  4: 32-byte hash
+```
+
+`initialized_data` sizes: **295,936 B = 64 × 4,624** (0.0.50) and 310,784 B =
+607 × 512 (0.0.54). Byte 63 is `0x55` in every record.
+
+## 2. Patching and executing (silicon-verified)
+
+`pf_patch.py` edits the chunk in place and recomputes both hashes; libtpu
+otherwise fails with `chunk data hash mismatch`. It also finds the body by
+walking the proto.
+
+| body | result on v5e1 |
+|---|---|
+| as compiled | `load-run`, correct |
+| one byte changed | runs |
+| all zeros | loads, then `Node 0 halted unexpectedly at tag:pc TensorCoreSequencer:1:0x188` |
+| record 0 ×4624 | hangs (restart the kernel: `colab restart-kernel -s <s>`) |
+
+## 3. The instruction word (first fields, verified)
+
+Compile `(iota + n) << 13 -> i8`, patch byte 37, run:
+
+| byte 37 | output (n=0, lanes 0..7) | meaning |
+|---|---|---|
+| `0x48` | `00 00 00 00 00 00 00 00` | `(i+n) << 13` |
+| `0x40` | `0d 0c 0f 0e 09 08 0b 0a` | `(i+n) ^ 13` |
+| `0x28` | `00 0d 1a 27 34 41 4e 5b` | `(i+n) * 13` |
+
+| bytes | field | evidence |
+|---|---|---|
+| 34..36 | operand/selector bits | changing `shl %s,%k` to `shl %k,%s` changes them |
+| **37** | **opcode** (packed, not the enum value) | 0x48 shl, 0x40 xor, 0x28 mul, 0x58 sra |
+| 53..54 | immediate `u16 = value << 6` | 13→0x0340, 7→0x01c0 |
+| 63 | constant `0x55` | all records |
+
+The opcode byte is not the enum number (XOR=4 → 0x40, MUL=7 → 0x28,
+SHL=10 → 0x48, SRA=12 → 0x58), so it packs the opcode with other bits; the
+operand bits are not decoded yet.
+
+## 4. The ISA is a proto — use it, do not guess bits
+
+From libtpu's embedded descriptors (`pfdesc.py`):
+
+```
+platforms/deepsea/jellyfish/isa/tensorcore_isa.proto
+
+Program  { repeated Bundle bundles = 1; Annotations annotations = 2; }
+Bundle   { scalar_0=1, scalar_1=2, ttu=3, vector_alu_0=13, vector_alu_1=14,
+           vector_store=15, vector_load=16, vector_extended=17,
+           vector_result=18, misc=19, imm_5..imm_0=20..25, vs2..vs0=26..28 }
+
+VectorAluInstruction {
+  opcode=1 VectorAluOpcode, x_reg=13 VectorRegister,
+  y_encoding=7 VectorAluYEncoding, y_reg=14 VectorRegister,
+  destination=15 VectorRegister, produces_register=12, predication=5 }
+
+ScalarInstruction { opcode=1 ScalarOpcode, branch=106 BranchOperands, ... }
+MiscInstruction   { opcode=1 MiscOpcode, vector_mask=103, vector_delay=105, ... }
+VectorLoadInstruction / VectorStoreInstruction / VectorExtendedInstruction /
+VectorResultInstruction  — all symbolic, all in the descriptor set.
+```
+
+Key enums (full lists are in `work/tpu/core.pb`, regenerate with `pfdesc.py`):
+
+* `VectorAluOpcode`: 0 ADD, 1 SUB, 2 AND, 3 OR, 4 XOR, 7 FLOAT_MUL,
+  10 SHL, 11 SHR, 12 SRA, 16..23 SELECT_VMSK0..7, 31 MOVE, 32..37 int compares,
+  38 ADD_CARRY_OUT.
+* `VectorRegister` VREG_0..31; `ScalarRegister` SREG_0..31; `PredicateRegister`
+  PREG_0..14.
+* `VectorAluYEncoding`: 0 VREG, 1/2 ±1, 3 ZERO, 8..19 imm/ones zero-ext,
+  20..25 sign-ext variants, 26 IMM1_IMM0, 27 IMM3_IMM2, 28 IMM5_IMM4,
+  29..31 VS0..VS2.
+
+Encoder entry points in libtpu 0.0.54:
+
+```
+tpu::EncodeProgram<EncoderDf, Program>  @ 0x12673d70
+tpu::EncodeProgram<EncoderJf, Program>  @ 0x1267ea40
+EncoderDf::EncodeBundle / EncoderJf::DecodeBundle, BundleValidation
+```
+
+(`tpu::EncodeProgram` returns `StatusOr<TpuTypedHostDmaBuffer<u8,32>>`, i.e.
+exactly the 64-byte-word DMA image.)
+
+## 5. Tooling
+
+| file | purpose |
+|---|---|
+| `pf_riegeli.py` | Riegeli/records reader (chunks, records, hashes) |
+| `pf_patch.py` | body patcher: `--list`, `--zero-body`, `--set-body-byte` |
+| `pfasm.c/.h` | **C assembler**: instruction word + Program-proto emitter |
+| `hashx_pjrt.c` | `--mlir FILE` compiles arbitrary StableHLO; `--serialize`, `--load` |
+| `pfdesc.py`, `pf_proto.py` | embedded descriptor extraction / dump |
+| `pf_disasm.py` | pxc bundle disassembler (for the *inner* encoding, not the body) |
+
+## 6. Exact reproduction
+
+On a Colab TPU runtime (libtpu 0.0.50; addresses above are 0.0.54 but the C
+client resolves by `dlsym`):
+
+```bash
+cd anubis-solver/src/google/tpu
+gcc -O2 -I. -I../../hashx -o /tmp/hx2 hashx_pjrt.c ../../hashx/hashx.c -ldl
+
+# compile a tiny program and keep the executable
+/tmp/hx2 --lib .../libtpu.so --mlir /tmp/mini_add.mlir --serialize /tmp/mini_add.bin
+
+# patch opcode -> xor, then run with no compile
+python3 isa/pf_patch.py /tmp/mini_add.bin --set-body-byte $((413*64+37)) 0x40 --out /tmp/x.bin
+/tmp/hx2 --lib .../libtpu.so --load /tmp/x.bin --window 8
+```
+
+`pf_patch.py` needs `highwayhash` (in `pyani/.venv`; not installable on the
+Colab image — patch locally and upload the file).
+
+## 7. Next steps, in order
+
+1. **Operand encoding.** Compile variants that force different vregs at the
+   same op position; diff bytes 34..37. Then `pfasm` can name dest/x/y.
+2. **Full op set.** One compile per op (AND/OR/ADD/SUB/SHL/SHR/SRA/MUL,
+   compares, select) — the diff gives the opcode byte.
+3. **Control flow.** No branch has been seen yet. The scalar slot has
+   `branch_absolute/relative/reg` (ScalarOpcode 8/9/10) and
+   `Predication`; the HashX branch lowering is the main unknown.
+4. **Validate against libtpu's own encoder.** Build a `Program` proto with
+   `pfasm` and call `tpu::EncodeProgram<EncoderDf, Program>`; the output must
+   equal the compiled body of the equivalent module. That closes the loop and
+   lets the assembler emit bodies without any XLA compile.
+5. Only then revisit HashX. The pxc lowering in `gen_hashx_pf.py` is for the
+   *inner* encoding and is not loadable as-is.
+
+## 8. Warnings
+
+* Build the template and load it with the **same** libtpu version (0.0.50
+  template under 0.0.54 → `base ABI version 163 vs runtime 167`).
+* A hung kernel (`record 0 ×4624`) needs `colab restart-kernel`.
+* Do not trust the mnemonic tables in `pfisa_ops.json` for this ISA; they
+  describe the 51-byte pxc bundles.
+
+---
+
+## 9. `pfasm` — the C assembler (works today)
+
+`isa/pfasm.c` + `pfasm.h`, no dependencies.
+
+```bash
+gcc -O2 -Wall -o pfasm isa/pfasm.c
+./pfasm --selftest                      # 11 checks
+printf 'xor 13\n' | ./pfasm --emit      # one 64-byte word on stdout
+printf 'shl 7\nfmul 13\n' | ./pfasm --emit
+./pfasm --emit < ops.txt > words.bin
+```
+
+API:
+
+```c
+pfasm_insn in = { .op = PFASM_XOR, .has_imm = 1, .imm = 13,
+                  .y_enc = PFASM_Y_IMM1_IMM0, .dest = 1, .x = 2, .y_reg = 3 };
+uint8_t word[64];
+pfasm_encode_word(&in, word);          /* 64-byte instruction word */
+pfasm_disasm_word(word, line, sizeof line);
+size_t n = pfasm_program_proto(ins, count, &buf);  /* Program proto bytes */
+```
+
+Validated against real compiler output: the words it emits for `xor 13`,
+`fmul 13`, `shl 13` and `shl 7` are **byte-identical** to the corresponding
+records in the compiled executables.
+
+Known limits, by construction:
+
+* opcode bytes are only known for `shl 0x48`, `xor 0x40`, `fmul 0x28`,
+  `sra 0x58`; anything else keeps the template opcode and `pfasm_opcode_byte()`
+  returns -1.
+* operand bits (bytes 34..36) are not decoded; the template's bits are used
+  unless `.has_operand_bits` / `.operand_bits` is set.
+* the word encoder is for the ALU form only (the captured template). Other
+  slots (load/store/misc/scalar) need their own captured template.
+* `pfasm_program_proto` emits the symbolic `Program` proto for libtpu's
+  `tpu::EncodeProgram<EncoderDf|EncoderJf, Program>`; feeding that output back
+  as the executable body is the next milestone.

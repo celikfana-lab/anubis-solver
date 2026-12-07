@@ -475,3 +475,44 @@ tracks the x register in the simple imm-form (1, 3, 4 for iota / add-result /
 shl-result), but the encoding is not a plain nibble once vector operands are
 involved. Next: compile a **register ladder** (same op, x taken from each SSA
 value in turn) and tabulate the field against a known allocation.
+
+### 10g. Operand bytes found functionally (patch + run, no compiler)
+
+Oracle: `mini_xor.bin` computes `(iota + n) ^ 13` for n=0, so the correct output
+is `0d 0c 0f 0e 09 08 0b 0a`. Patch one byte of record 413 and run `--load:
+only the right operand value reproduces the output.
+
+**byte 34 (high nibble) = x register.** Sweep `0x0f..0x7f`:
+
+| byte 34 | output |
+|---|---|
+| `0f` | `fc 61 56 f9 …` |
+| `1f` | `7f a0 b9 02 …` |
+| `2f` | `aa f3 1a fa …` |
+| **`3f`** | **`0d 0c 0f 0e 09 08 0b 0a`** ← x = add result |
+| `4f` | `e6 55 80 ae …` |
+| `5f` | `5c 08 a7 8a …` |
+| `6f` | `38 6d 4f 83 …` |
+| `7f` | `e7 28 b3 80 …` |
+
+**byte 36 also selects what the program reads** (high nibble sweep, low nibble
+kept at `7`):
+
+| byte 36 | output | reads |
+|---|---|---|
+| `0f` | `0d 0d 0d …` | the constant 13 |
+| `1f` | `00 00 00 …` | zero |
+| `2f` | `0d 0c 0f 0e …` | correct |
+| `3f` | `00 01 02 03 …` | iota |
+| `4f` | `0d 0c 0f 0e …` | correct (= original) |
+| `5f` | `00 01 02 03 …` | iota |
+| `6f` | `06 8b ef 65 …` | other data |
+| `7f` | `be 4a 11 68 …` | other data |
+
+Two values (`2f`, `4f`) give the correct result and two (`3f`, `5f`) give iota,
+so byte 36 is a register selector but not a plain 5-bit dest in the high
+nibble — likely dest with a bank/alias bit, or the y operand. Needs one more
+sweep (low nibble + byte 35) on a program with two distinct live values.
+
+This functional oracle (patch → `--load` → read output) is the fastest way to
+finish the operand encoding; it needs no compiler and no proto round-trip.

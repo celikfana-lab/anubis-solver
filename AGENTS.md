@@ -114,6 +114,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/ms-dos/` | the solver on MS-DOS: 16-bit real mode, VGA mode 13h, the PS1/PS2 320-wide UI (coloured keypad, seven-segment digits, bars), one-block SHA-256, built with Open Watcom 2.0 into `ANUBIS.EXE`; `make hosttest` runs the KATs on the host |
 | `src/espressif/s3/` | the solver on an ESP32-S3: ESP-IDF, UART line protocol, the SHA accelerator in Typical SHA mode, progress logs and a full solved-challenge JSON; `make hosttest` runs the core KATs on the host |
 | `src/malbolge/` | SHA-256 in the Malbolge20 C subset plus `fast20`, an x86-64 Malbolge20 engine; `make check` runs the native known answers, `make bench` compares against the vendored reference interpreter in `3rd_party/malbolge20-interpreter/` |
+| `src/brainfuck/` | SHA-256 as a generated Brainfuck program plus `fastbf`, a run-length engine with an Anubis nonce search; `make check` verifies digests and searches against hashlib |
 | `include/anubis-solver.h` | public C/C++ header — keep in sync with exports |
 | `anubis_solver.py` | Python library, requests client, CLI |
 | `docs/` | user and developer documentation |

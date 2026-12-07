@@ -724,6 +724,11 @@ src/malbolge/              SHA-256 written in the Malbolge20 C subset, the
                            engine for Malbolge20 images; measured, not a
                            runnable tier (the image is 6.6% too big for the
                            address space); see src/malbolge/README.md
+src/brainfuck/             SHA-256 as a generated Brainfuck program (bit cells,
+                           free rotations) and `fastbf`, its run-length engine
+                           with a built-in Anubis nonce search; ~307 MB of BF,
+                           ~38 ms/hash, corrected against hashlib; see
+                           src/brainfuck/README.md
 src/ms-dos/                the solver on MS-DOS: 16-bit real mode, VGA mode 13h,
                            the PS1/PS2 320-wide UI as rectangles and an 8x8
                            font, one-block SHA-256, Open Watcom build; see

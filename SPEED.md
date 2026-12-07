@@ -41,6 +41,7 @@ between algorithms is what matters.
 | `tensor` (pure JS, browser fallback) | ~0.4-0.7 GMAC/s | same GEMM in JavaScript; ~10-13x slower |
 | `fast`, `slow` (pure JS, browser) | ~0.36 M/s |
 | `sha256` (Scratch blocks, TurboWarp) | ~1.7 k/s | the same tier written in Scratch blocks; 410,000x below the TPU kernel — see [SHA-256 in Scratch blocks](#sha-256-in-scratch-blocks-the-slow-end) |
+| `sha256` (Brainfuck, `src/brainfuck`) | **~30 H/s** | 306.9 MB of generated Brainfuck, 9.0M tokens; 30-38 ms per 68-byte hash on the same i7, ~57x slower than the Scratch project — see [SHA-256 in Brainfuck](#sha-256-in-brainfuck-the-other-slow-end) |
 | `sha256` (PlayStation 1, 33 MHz MIPS R3000A) | **3.8 k/s** | real PAL console, 2 MB RAM, one 64-byte block per candidate; see [SHA-256 on a PlayStation 1](#sha256-on-a-playstation-1-the-slow-end-with-a-controller) |
 | `sha256` (DuckStation, software renderer) | 4.6 k/s | the same binary in an emulator: **20% faster than the console**, because the number is host-bound |
 | `sha256` (ESP32-S3, SHA accelerator, H0-only scan) | **372.5 k/s** | 240 MHz LX7 + the S3 SHA block engine, one 64-byte block per candidate; 237.3 k/s when the full digest is read. See [SHA-256 on an ESP32-S3](#sha256-on-an-esp32-s3-the-one-block-hardware-engine) |
@@ -1004,6 +1005,49 @@ The browser figure is a TurboWarp tab running `scratch/build/sha256.sb3`; the
 interpreter figure is `scratch/tools/verify_sha256.py` timing the same project
 through `scratch-vm`. The wasm figure comes from a compiler that is not part of
 this repository, hence the range.
+
+
+## SHA-256 in Brainfuck (the other slow end)
+
+The Scratch section is a language without integers. This is a language without
+anything: `src/brainfuck/` generates a real Brainfuck program that implements
+the `sha256` tier, and `fastbf` runs it on ordinary 8-bit cells. It reads the
+68-byte Anubis message (`randomData` 64 bytes || `uint32` nonce), pads it, runs
+both compressions, and writes the 32 digest bytes.
+
+| measurement | value |
+|---|---:|
+| generated program | 306.9 MB, 9,037,331 tokens, 1,412 tape cells |
+| one 68-byte hash | **30-38 ms** (~26-33 H/s) |
+| expected, difficulty 20 | ~9-11 h |
+| expected, difficulty 21 | ~18-22 h |
+| engine | 5-7 G run-length ops/s (~9M token dispatches per hash) |
+
+A 32-bit word is 32 cells, one bit per cell, so rotations are free and XOR is
+addition modulo two. There is no bitwise NOT: `~e & g` is rewritten as
+`g ^ (e & g)`. Addition is a ripple of full adders over one cell holding the
+three input bits, and the state is rotated by renaming its eight slots instead
+of copying them. The whole program is unrolled, which is where the 307 MB comes
+from; the engine is not the wall, the program is.
+
+This is ~57x slower than the Scratch project's TurboWarp build and ~23 million
+times slower than the TPU `sha256` kernel (700.2 MHash/s). It is not a tier to
+reach for. It exists because the same question as Scratch applies one step
+further down: how much of the cost is the algorithm, and how much is the
+language? Here the answer is entirely the language — the C engine executes ~9M
+tokens per hash at ~250M tokens/s, and the 30 ms is the program, not dispatch.
+
+Verified with five known-answer vectors against `hashlib`, ten random 68-byte
+messages, and three live Anubis-style searches in both nonce byte orders
+(`make check`). The engine's `--anubis` mode finds the nonce and checks the
+leading-zero-bit rule itself.
+
+```bash
+cd src/brainfuck && make            # generates sha256.b (~4 s, 307 MB) + fastbf
+cd src/brainfuck && make check      # hashlib KATs + Anubis searches
+cd src/brainfuck && make bench      # 20 hashes through the engine
+head -c 68 /dev/zero | ./src/brainfuck/fastbf src/brainfuck/sha256.b | xxd -p -c 256
+```
 
 
 ## SHA-256 on a PlayStation 1 (the slow end, with a controller)

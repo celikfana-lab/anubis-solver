@@ -299,3 +299,34 @@ Next experiment: encode a **`BarnaCoreSequencerProgram`**
 `TensorCoreSequencer`, and that is the remaining candidate for format (3).
 If it matches, the assembler path is: build the sequencer proto → encode →
 patch the segment.
+
+### 10b. The sequencer encoder also works (32-byte bundles) — still not the body
+
+`tpu::EncodeProgram<EncoderPfBarnaCoreSequencer, BarnaCoreSequencerProgram>`
+(`0x12680320`) is reachable the same way, with `BarnaCoreSequencerProgram`'s
+ctor at `0x129ab520` and the same `MessageLite::ParseFromArray`.
+
+It requires a multiple of **16 bundles** (`kBundlesPerDmaChunk`). A program of
+16 `scalar_halt` bundles encodes to **512 bytes = 32 bytes/bundle**:
+
+```
+000000000000000000000000e00300000f000000000000000000000000000000
+```
+
+So there are now four known encodings, and the executable's 64-byte words are
+none of the three we can produce:
+
+| # | encoding | size | produced by | in the executable? |
+|---|---|---|---|---|
+| 1 | pxc TensorCoreBundle | 51 B | `EncoderPfTensorCore` | no |
+| 2 | Program DMA image (`EncoderDf/Jf`) | 51.2 B | `tpu::EncodeProgram<Df/Jf>` | no (bytes differ) |
+| 3 | CompactProgramProto | 51+13? | `ToCompactProgramProto` | refused for generic Program |
+| 4 | BarnaCoreSequencer DMA image | **32 B** | `tpu::EncodeProgram<PfBarnaCoreSequencer>` | no (pattern not found) |
+| ? | **the body** | **64 B** | unknown | yes |
+
+The 64-byte body is exactly 2 × 32, which points at a combined sequencer +
+something image (channel program also encodes to 32-byte bundles:
+`tpu::EncodeProgram<EncoderPfBarnaCoreChannel, BarnaCoreChannelProgram>` @
+0x12680440). Next test: encode a 16-bundle channel program, then check whether
+the body is the sequencer and channel images interleaved (32+32 per 64-byte
+record), and whether a `TpuCoreProgramProto` built that way loads.

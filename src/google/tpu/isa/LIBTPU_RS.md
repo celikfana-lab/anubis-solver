@@ -133,6 +133,31 @@ width, the position and the tag scheme are reconstructions that do not hold.
 Reported upstream with the full evidence and a test-vector offer:
 https://github.com/SamuelMarks/libtpu-rs/issues/1
 
+
+## Verification 4 — byte 37 is `((op - 2) << 3) | f3`, not just the opcode
+
+The parity test in `pfasm` (assemble the opcode and immediate back out of a real
+record, require the same 64 bytes) failed on 25 of 33 records until the low three
+bits of byte 37 were treated as a field of their own. Real values:
+
+```
+rec 299 0x00   (not an alu slot)
+rec 303 0x18   add,  f3=0        rec 412 0x18  add,  f3=0
+rec 319 0x41   xor,  f3=1        rec 327 0x42  xor,  f3=2
+rec 318 0x51   shr,  f3=1        rec 338 0x54  shr,  f3=4
+rec 325 0x22   sub,  f3=2        rec 333 0x23  sub,  f3=3
+rec 368 0x39   or,   f3=1        rec 370 0x3a  or,   f3=2
+rec 409 0xb0   floor, f3=0       rec 414 0xf0  convert_f32_to_if8, f3=0
+```
+
+So `op = (byte37 >> 3) + 2` and `f3 = byte37 & 7`. Everything measured on the
+silicon so far happened to have `f3 = 0`, which is why the simpler form looked
+complete. With `f3` supported, all 33 template-shaped records re-encode
+byte-exactly (33/33).
+
+`pfasm` emits it (`shr f3=1`, `--opcodes`, `--selftest --donor BODY`), and the
+finding is in `pfasm.h` and the commit that added it.
+
 ## What *not* to trust
 
 The repo also ships hand-written **binary encoders** (`compiler/isa/codecs.rs`)

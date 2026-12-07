@@ -130,6 +130,9 @@ exactly record 413's operation, so the byte offset really is `record * 64`.
 Their magic *value* `0x55` is correct — it is a real constant of the format. The
 width, the position and the tag scheme are reconstructions that do not hold.
 
+Reported upstream with the full evidence and a test-vector offer:
+https://github.com/SamuelMarks/libtpu-rs/issues/1
+
 ## What *not* to trust
 
 The repo also ships hand-written **binary encoders** (`compiler/isa/codecs.rs`)

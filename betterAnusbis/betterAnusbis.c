@@ -76,8 +76,8 @@
 
 /* ----------------------------------------------------------------- config */
 
-#define VERSION "2.90"
-#define CODENAME "ScottIsAnFuckingCryBabyWhoCrysOverThierParrentsInPiecesWhenTheyScammedMeOutOf16Bucks?2.0"
+#define VERSION "2.95"
+#define CODENAME "IThinkMyParrentsAreAbusiveIFeelHorribleButAtleastIHaveIntelI350T2V2_2.0"
 #define API_PREFIX "/.within.website/x/cmd/anubis/api/"
 #define DEFAULT_COOKIE_PREFIX "techaro.lol-anubis"
 #define MAX_HEADER 32768

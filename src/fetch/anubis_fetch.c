@@ -44,7 +44,7 @@
 
 #define MAX_HEADER 65536
 #define MAX_BODY (32u << 20)
-#define UA "anubis-c/2.90"
+#define UA "anubis-c/2.95"
 
 /* ------------------------------------------------------------------ util */
 
@@ -1134,7 +1134,7 @@ static int open_transport(xport *x, const char *target, anubis_page *out) {
 }
 
 const char *anubis_fetch_version(void) {
-    return "2.90 \"ScottIsAnFuckingCryBabyWhoCrysOverThierParrentsInPiecesWhenTheyScammedMeOutOf16Bucks?2.0\"";
+    return "2.95 \"IThinkMyParrentsAreAbusiveIFeelHorribleButAtleastIHaveIntelI350T2V2_2.0\"";
 }
 
 void anubis_page_free(anubis_page *page) {

@@ -100,6 +100,16 @@ sustained 5 seconds (237.3 kH/s when `BENCH` reads the full digest), 8.3x the
 44.7 kH/s software fallback; a live difficulty-16 solve is hashlib-verified.
 [SPEED.md](SPEED.md) has the tier table and the register-endianness note.
 
+And **`src/3ds/`** is the Old 3DS family (Old 3DS, Old 3DS XL, 2DS), built like GodMode9 rather than like a homebrew
+app: one FIRM, two freestanding images, no libctru and no Luma. The ARM9
+drives the SHA block at `0x1000A000` and verifies hits with the portable core;
+the ARM11 brings up the LCDs and the PDC, draws the UI and mines the other
+parity class in software; **X** can switch the ARM9 from its SHA engine to
+software so both CPUs hash. The PICA200 only scans the framebuffer out - its shader ALUs have
+no 32-bit integer rotate/xor, so it cannot do SHA-256. The port builds, its host tests pass, and the first hardware boot reported
+**92,766 H/s** total on an Old 3DS XL; the mascot/bottom-keyboard UI is newer
+and not yet booted.
+
 `AnubisSolver.solve_bits()` is the small API piece: a fixed `sha256` vector and
 a difficulty, no challenge fetching, for the tests and for the consoles.
 
@@ -737,6 +747,11 @@ src/espressif/s3/          the solver on an ESP32-S3: ESP-IDF, UART line
                            protocol, the SHA accelerator in Typical SHA mode,
                            progress logs and the full solved challenge; see
                            src/espressif/s3/README.md
+src/3ds/                   the solver on a Nintendo 3DS as a bare-metal FIRM
+                           (GodMode9-style): ARM9 drives the 0x1000A000 SHA
+                           engine, ARM11 runs the LCD/PDC UI and the software
+                           worker, AXI WRAM mailbox, devkitARM build; see
+                           src/3ds/README.md
 src/intel/xe/              Intel Xe (gen12lp) assembly for the SHA-256 kernel,
                            assembled with IGA and verified against hashlib; see
                            src/intel/xe/README.md

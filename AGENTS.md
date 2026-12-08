@@ -38,6 +38,8 @@ python3 tests/test_local.py        # needs a local Anubis checkout (ANUBIS_SRC)
 python3 tests/test_crowdsec.py     # CrowdSec PoW/key/submit + optional e2e
 tests/run-crowdsec-gate.sh         # local gate from a CrowdSec checkout (Go)
 python3 tests/test_versions.py
+cd src/3ds && make hosttest                # the 3DS core + SHA-engine model on the host
+cd src/3ds && make                         # build/anubis-solver.firm (devkitARM)
 python3 src/nvidia/ptx/test_ptx.py        # SHA-256 PTX via the simulator
 python3 src/nvidia/ptx/test_hashx_ptx.py  # HashX PTX via the simulator + hashx.c
 python3 src/nvidia/ptx/test_hashx_ptx_jit.py  # the unrolled HashX kernel, 14 checks
@@ -112,6 +114,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/ps2/` | the solver on a PlayStation 2: ps2sdk, libpad input, a PS1-style 640x448 libdraw UI (coloured keypad, seven-segment digits, bars; double buffered), scalar SHA-256 plus a generated four-lane MMI kernel (self-tested against the scalar core at boot), an X+O built-in test vector with a hardcoded known-answer table for difficulties 1..32, builds `anubis-solver.elf`; `make hosttest` / `hosttest-mmi` run the checks on the host |
 | `src/md/` | the solver on a Sega Mega Drive / Genesis: SGDK, a 4x4 pad keypad, four drawn BG_B screens, a ten-digit big-number font, Z80 XGM2 music (MIDI -> VGM -> XGC), one-block SHA-256, `make hosttest` runs the KATs on the host |
 | `src/ms-dos/` | the solver on MS-DOS: 16-bit real mode, VGA mode 13h, the PS1/PS2 320-wide UI (coloured keypad, seven-segment digits, bars), one-block SHA-256, built with Open Watcom 2.0 into `ANUBIS.EXE`; `make hosttest` runs the KATs on the host |
+| `src/3ds/` | the solver on a Nintendo 3DS as a bare-metal FIRM (GodMode9-style, no libctru/Luma): ARM9 drives the `0x1000A000` SHA engine and the odd-nonce worker, ARM11 brings up the LCD/PDC/MCU, draws the UI and runs the even-nonce software worker; AXI WRAM mailbox; devkitARM build, `tools/mkfirm.py`; `make hosttest` runs the core and SHA-engine model on the host; first hardware boot (older UI) reported 92,766 H/s total on an Old 3DS XL, mascot/bottom-keyboard UI newer |
 | `src/espressif/s3/` | the solver on an ESP32-S3: ESP-IDF, UART line protocol, the SHA accelerator in Typical SHA mode, progress logs and a full solved-challenge JSON; `make hosttest` runs the core KATs on the host |
 | `src/malbolge/` | SHA-256 in the Malbolge20 C subset plus `fast20`, an x86-64 Malbolge20 engine; `make check` runs the native known answers, `make bench` compares against the vendored reference interpreter in `3rd_party/malbolge20-interpreter/` |
 | `src/brainfuck/` | SHA-256 as a generated Brainfuck program plus `fastbf`, a run-length engine with an Anubis nonce search; `make check` verifies digests and searches against hashlib |

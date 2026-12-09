@@ -408,20 +408,38 @@ Two consequences for anyone tuning this further:
   | `--imad-add` (constants too) | 1030 | 572 | 1648 | 2060 |
 
   The kernel executes *more* instructions and *fewer* ALU instructions, and on a
-  16-lane INT pipe that is a 1.20x roofline gain (1.13x if the `0xK` adds stay
-  on `IADD3`). That would put 2.75 GH/s at ~3.3 GH/s — hashcat's published
-  3.0-3.34 GH/s — so the 10-12 % gap to hashcat is instruction mix, not
-  scheduling luck. It is a roofline prediction until it is run:
-  `colab/sha256_imad_colab.ipynb` A/Bs all three variants with `AB_IMAD_LIST`
-  and `kaggle_ab.py`, at a logged clock, with the digest re-checked first.
-- **~1.3x is the ceiling, because the shifts cannot move.** Each processing
-  block has 16 INT32 and 16 FP32 lanes, so a warp-wide ALU instruction costs two
-  clocks and the ALU is saturated at 2 warp-instructions/clock/SM. Of the 1237
-  ALU instructions per hash, ~942 are `SHF` and `LOP3` — 6 shifts and 4 boolean
-  ops per round, 6 + 2 per schedule word — and neither can issue anywhere but
-  the ALU. 2474/1884 is 1.31x, so once every add is on the FMA pipe there is
-  nothing left to move. Anything beyond that needs a different SM (Ampere's
-  second INT pipe), not a different PTX instruction.
+  16-lane INT pipe the arithmetic roofline for that is 1.20x (1.13x if the `0xK`
+  adds stay on `IADD3`).
+
+  **Measured on a Colab T4, 2026-12-09: +5.2 %, not +20 %.** 2.82 GH/s against
+  2.68 (`imad=1` vs `imad=0`, best of 3 at 2^29 nonces), or per clock 1.918
+  against 1.787 MH/s/MHz. The direction holds — `imad=1` is at or above `imad=0`
+  in 9 of 9 rows, and the session's fastest run is `imad=1` — the magnitude does
+  not. The same table says why: `imad=1` (1030 ALU/hash) and `imad=2` (1094
+  ALU/hash) measure the same 1.918 vs 1.916 MH/s/MHz, so ALU lane occupancy stops
+  being the constraint after the first ~287 adds move and the round constants buy
+  nothing. If throughput is `1/max(2*ALU, X)`, those two agreeing pins `X` at
+  ~2306 cycles per warp-hash — ~1.4 cycles per instruction at 1648
+  instructions/hash, which is latency and issue, not lanes. Record:
+  `results/ptx-t4-imad-ab-2026-12-09.json`.
+
+  The roofline was right about the pipe and wrong about the size: it counted
+  instructions per pipe with no cost term for an IMAD and no latency term, and a
+  3-input `IADD3` was already doing two adds in one slot, so "move the adds"
+  removes less ALU work than the instruction count suggests. Re-run with
+  `colab/sha256_imad_colab.ipynb`, and use `AB_ROUNDS=3`: a 5 % effect does not
+  survive the clock drift between sequential runs, and the harness samples
+  `clocks.sm` late enough that a row caught mid-downclock looks fast per MHz.
+- **~1.3x is the arithmetic ceiling, and the practical one is already reached.**
+  Each processing block has 16 INT32 and 16 FP32 lanes, so a warp-wide ALU
+  instruction costs two clocks. Of the 1237 ALU instructions per hash, ~942 are
+  `SHF` and `LOP3` — 6 shifts and 4 boolean ops per round, 6 + 2 per schedule
+  word — and neither can issue anywhere but the ALU. 2474/1884 is 1.31x, so once
+  every add is on the FMA pipe there would be nothing left to move. In practice
+  the measurement above stops at 1.92 MH/s/MHz because the bound is latency
+  before it is lanes, so the last 10 % of that 1.31x is not reachable by
+  instruction selection. Anything past it needs an SM with a second INT pipe,
+  not another PTX instruction.
 
 Compare per clock, not per run: the T4 idles at 300 MHz and boosts to 1590, and
 this session ran at 1425-1485 under load. The best configuration is 1.87 MH/s

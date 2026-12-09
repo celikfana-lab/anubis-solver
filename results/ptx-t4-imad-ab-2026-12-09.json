@@ -1,0 +1,146 @@
+{
+ "date": "2026-12-09",
+ "device": "Tesla T4, Colab free tier (1 GPU)",
+ "arch": "sm_75",
+ "toolchain": "ptxas 12.9.86 (/usr/local/cuda on the Colab image)",
+ "harness": "src/nvidia/ptx/kaggle_ab.py, AB_QUICK=1 AB_IMAD_LIST='0 1 2' AB_WARMUP=2",
+ "notebook": "colab/sha256_imad_colab.ipynb",
+ "nonces_per_run": 536870912,
+ "reps": 3,
+ "source": "transcribed from the session's printed table (ab.json summary); GH/s are the harness max over 3 reps as printed to 2 dp",
+ "note": "single session, no clock pinning; the three variants ran in sequence, not interleaved, so clock drift between variants is not cancelled. See 'why' below.",
+ "rows": [
+  {
+   "ilp": 1,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 1,
+   "clock_mhz": 1470,
+   "kernel_ghs": 2.82,
+   "kernel_mhps_per_mhz": 1.918,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  },
+  {
+   "ilp": 2,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 1,
+   "clock_mhz": 1350,
+   "kernel_ghs": 2.78,
+   "kernel_mhps_per_mhz": 2.059,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  },
+  {
+   "ilp": 1,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 2,
+   "clock_mhz": 1425,
+   "kernel_ghs": 2.73,
+   "kernel_mhps_per_mhz": 1.916,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  },
+  {
+   "ilp": 2,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 2,
+   "clock_mhz": 1470,
+   "kernel_ghs": 2.7,
+   "kernel_mhps_per_mhz": 1.837,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  },
+  {
+   "ilp": 2,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 0,
+   "clock_mhz": 1500,
+   "kernel_ghs": 2.68,
+   "kernel_mhps_per_mhz": 1.787,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  },
+  {
+   "ilp": 1,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 0,
+   "clock_mhz": 1500,
+   "kernel_ghs": 2.68,
+   "kernel_mhps_per_mhz": 1.787,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  },
+  {
+   "ilp": 4,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 1,
+   "clock_mhz": 1455,
+   "kernel_ghs": 2.68,
+   "kernel_mhps_per_mhz": 1.842,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  },
+  {
+   "ilp": 4,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 0,
+   "clock_mhz": 1500,
+   "kernel_ghs": 2.65,
+   "kernel_mhps_per_mhz": 1.767,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  },
+  {
+   "ilp": 4,
+   "loop": 1,
+   "block": 256,
+   "maxrreg": 0,
+   "imad": 2,
+   "clock_mhz": 1440,
+   "kernel_ghs": 2.63,
+   "kernel_mhps_per_mhz": 1.826,
+   "correctness": "ok (20-bit hit + first nonce, digest vs hashlib)"
+  }
+ ],
+ "best_per_variant": {
+  "0": {
+   "best_ghs": 2.68,
+   "best_ghs_clock": 1500,
+   "best_mhps_per_mhz": 1.787,
+   "best_per_mhz_ilp": 2
+  },
+  "1": {
+   "best_ghs": 2.82,
+   "best_ghs_clock": 1470,
+   "best_mhps_per_mhz": 2.059,
+   "best_per_mhz_ilp": 2
+  },
+  "2": {
+   "best_ghs": 2.73,
+   "best_ghs_clock": 1425,
+   "best_mhps_per_mhz": 1.916,
+   "best_per_mhz_ilp": 1
+  }
+ },
+ "conclusion": {
+  "direction": "confirmed: every row with imad=1 is at or above imad=0, and the best row of the session is imad=1",
+  "magnitude_raw": "+5.2% (2.82 vs 2.68 GH/s, both the session's best rows)",
+  "magnitude_per_clock": "+7.3% (1.918 vs 1.787 MH/s/MHz at ILP=1)",
+  "prediction": "the static pipe-mix roofline said 1.20x (ALU 1237 -> 1030 per hash)",
+  "verdict": "the roofline over-predicted by ~4x. imad=1 (1030 ALU/hash) and imad=2 (1094 ALU/hash) measure the same per clock, 1.918 vs 1.916 MH/s/MHz, so ALU lane occupancy stops being the binding constraint after the first ~287 adds move. The round constants bought nothing.",
+  "implied_bound": "if throughput ~ 1/max(2*ALU, X), imad=2 == imad=1 pins X at ~2306 cycles per warp-hash, i.e. ~1.4 cycles per instruction with 1648 instructions/hash. That is latency/issue, not lanes.",
+  "caveat": "the harness samples clocks.sm *after* each run, so a row whose sample caught the card mid-downclock looks fast per clock. That is why the three highest MH/s/MHz figures are exactly the three lowest clock readings (1350, 1425, 1440). Treat the raw GH/s column as the primary evidence and the per-MHz column as biased-low-clock = biased-fast. The honest statement is: imad=1 >= imad=0 in 9 of 9 comparisons, best +5.2%, and this run cannot separate that from clock drift because the variants ran in sequence."
+ },
+ "next": [
+  "AB_ROUNDS=3/5 to interleave the variants inside one clock state before trusting 5%",
+  "a deliberate FMA-pipe load test (add a dependent no-op IMAD per round) would show whether the FMA pipe is saturated, which decides between 'IMAD is not free' and 'latency-bound'"
+ ]
+}

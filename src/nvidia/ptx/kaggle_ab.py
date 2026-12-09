@@ -37,6 +37,10 @@ PTX = Path(__file__).resolve().parent
 ARCH = os.environ.get("AB_ARCH", "sm_75")
 TOTAL = int(os.environ.get("AB_TOTAL", 1 << 29))   # nonces per throughput run
 REPS = int(os.environ.get("AB_REPS", 3))
+# How many times to sweep the whole variant list. Each round re-runs every
+# variant back to back, so the comparison samples one clock state instead of
+# "variant A when the card was cold, variant B after it boosted".
+AB_ROUNDS = int(os.environ.get("AB_ROUNDS", 1))
 
 IV = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
       0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
@@ -194,11 +198,16 @@ def child(cubin_dir, ilp, loop, block):
         out["clock_warm"] = sm_clock()
 
     for rep in range(REPS):
+        # sample either side of the timed run: the T4 drops to 300 MHz the
+        # moment it goes idle, so a single after-the-fact sample can read a
+        # downclocked card and make that row look fast per MHz
+        clk_pre = sm_clock()
         rc, nonce, hexd, ms, km = L.solve(255, 1, TOTAL - 1)
         wall = TOTAL / (ms / 1000.0) / 1e6 if ms > 0 else 0.0
         kern = TOTAL / (km / 1000.0) / 1e6 if km > 0 else 0.0
         out["bench"].append({"rep": rep, "ms": ms, "kernel_ms": km,
                              "mhps": wall, "kernel_mhps": kern,
+                             "clock_pre": clk_pre,
                              "clock": sm_clock()})
     out["clock_before"] = clock0
     out["clock_after"] = sm_clock()
@@ -238,45 +247,64 @@ def driver():
             results["rows"].append({"ilp": ilp, "loop": loop, "block": block,
                                     "maxrreg": mr, "error": err})
             continue
-        for imad in imads:
-            r = sh([sys.executable, __file__, "--one", d, str(ilp), str(loop),
-                    str(block)], cwd=PTX, env={"AB_IMAD": str(imad)}, check=False)
-            row = {"ilp": ilp, "loop": loop, "block": block, "maxrreg": mr,
-                   "imad": imad}
-            line = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
-            if r.returncode != 0 or not line:
-                row["error"] = (r.stdout + r.stderr)[-1500:]
-            else:
-                row.update(json.loads(line[-1][7:]))
-                row["maxrreg"] = mr
-                row["imad"] = imad
-                best = max((b["kernel_mhps"] for b in row["bench"]), default=0.0)
-                row["best_kernel_mhps"] = best
-            results["rows"].append(row)
-            print("  ilp=%d loop=%-2d block=%-4d r=%d imad=%d  %s" %
-                  (ilp, loop, block, mr, imad,
-                   row.get("error", "%.1f GH/s" %
-                           (row.get("best_kernel_mhps", 0) / 1000.0))),
-                  file=sys.stderr, flush=True)
+        # Rounds interleave the variants inside one temperature/clock state
+        # instead of running each variant to completion, so a 5% difference
+        # cannot come from the card boosting differently for the second half.
+        for rnd in range(AB_ROUNDS):
+            for imad in imads:
+                r = sh([sys.executable, __file__, "--one", d, str(ilp), str(loop),
+                        str(block)], cwd=PTX, env={"AB_IMAD": str(imad)}, check=False)
+                row = {"ilp": ilp, "loop": loop, "block": block, "maxrreg": mr,
+                       "imad": imad, "round": rnd}
+                line = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
+                if r.returncode != 0 or not line:
+                    row["error"] = (r.stdout + r.stderr)[-1500:]
+                else:
+                    row.update(json.loads(line[-1][7:]))
+                    row["maxrreg"] = mr
+                    row["imad"] = imad
+                    row["round"] = rnd
+                    best = max((b["kernel_mhps"] for b in row["bench"]), default=0.0)
+                    row["best_kernel_mhps"] = best
+                results["rows"].append(row)
+                print("  ilp=%d loop=%-2d block=%-4d r=%d imad=%d round=%d  %s" %
+                      (ilp, loop, block, mr, imad, rnd,
+                       row.get("error", "%.1f GH/s" %
+                               (row.get("best_kernel_mhps", 0) / 1000.0))),
+                      file=sys.stderr, flush=True)
 
     results["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     (PTX / "ab.json").write_text(json.dumps(results, indent=1))
     rows = [r for r in results["rows"] if "best_kernel_mhps" in r]
     rows.sort(key=lambda r: -r["best_kernel_mhps"])
-    print("\n%-4s %-5s %-6s %-8s %-5s %-7s %10s" %
-          ("ilp", "loop", "block", "maxrreg", "imad", "clock", "kernel GH/s"))
+    print("\n%-4s %-5s %-6s %-8s %-5s %-6s %10s %12s" %
+          ("ilp", "loop", "block", "maxrreg", "imad", "clock", "kernel GH/s",
+           "MH/s/MHz"))
     for r in rows[:20]:
         clk = (r.get("clock_after") or [0])[0]
-        print("%-4d %-5d %-6d %-8d %-5d %-7s %10.2f" %
+        gh = r["best_kernel_mhps"] / 1000.0
+        # per clock is the only fair column when the clock moves between rows
+        pm = (r["best_kernel_mhps"] / clk) if clk else 0.0
+        print("%-4d %-5d %-6d %-8d %-5d %-6s %10.2f %12.3f" %
               (r["ilp"], r["loop"], r["block"], r["maxrreg"], r["imad"], clk,
-               r["best_kernel_mhps"] / 1000.0))
-    # The one row that answers the question: best rate per variant at the same
-    # ILP, so the comparison is not silently an ILP comparison.
+               gh, pm))
+    # The one row that answers the question: best rate per variant, raw and per
+    # clock. If those two disagree, the run was a clock run.
     print("\nbest per imad variant:")
+    print("  %-5s %10s %12s %8s" % ("imad", "GH/s", "MH/s/MHz", "vs 0"))
+    ref_raw = ref_pm = None
     for imad in imads:
-        best = max((r["best_kernel_mhps"] for r in rows if r["imad"] == imad),
-                   default=0.0)
-        print("  imad=%d  %8.2f GH/s" % (imad, best / 1000.0))
+        sub = [r for r in rows if r["imad"] == imad]
+        if not sub:
+            continue
+        best = max(sub, key=lambda r: r["best_kernel_mhps"])
+        clk = (best.get("clock_after") or [0])[0]
+        pm = (best["best_kernel_mhps"] / clk) if clk else 0.0
+        if ref_raw is None:
+            ref_raw, ref_pm = best["best_kernel_mhps"], pm
+        print("  %-5d %10.2f %12.3f %7.2fx" %
+              (imad, best["best_kernel_mhps"] / 1000.0, pm,
+               (best["best_kernel_mhps"] / ref_raw) if ref_raw else 0.0))
     print("\nwrote", PTX / "ab.json")
 
 

@@ -47,13 +47,28 @@ K = [
 STATE = ["a", "b", "c", "d", "e", "f", "g", "h"]
 
 
-# When --imad-add is on, every register+register add is emitted as
-# `mad.lo.u32 d, a, %one, b` with `one` a kernel parameter that is always 1.
-# ptxas cannot fold a runtime multiplier, so the add issues as IMAD on the FMA
-# pipe instead of IADD3 on the ALU pipe. SHA-256 is ALU-bound (shifts and LOP3
-# can only run there), so moving the adds off it is the only way to raise IPC
-# above the 2 warp-instructions/clock the ALU pipe sustains.
+# When --imad-add is on, every add is emitted as `mad.lo.u32 d, a, %one, b`
+# (or `..., %one, 0xK` for the round constant) with `one` a kernel parameter
+# that is always 1. ptxas cannot fold a runtime multiplier, so the add issues
+# as IMAD on the FMA pipe instead of IADD3 on the ALU pipe. SHA-256 is
+# ALU-bound (shifts and LOP3 can only run there), so moving the adds off it is
+# the only way to raise IPC above the 2 warp-instructions/clock the ALU pipe
+# sustains.
+#
+# Measured with ptxas 12.9 / sm_75 and nvdisasm, instructions per hash at
+# ILP=2 (ALU pipe first, because it is the bound):
+#
+#     default            1237 ALU + 110 FMA   1408 total
+#     --imad-add --imad-reg-only   1094 + 508   1648   (register adds only)
+#     --imad-add                   1030 + 572   1648   (K constants too)
+#
+# The K constants matter: the plain round does `add.u32 %t1, %t1, 0xK`, and a
+# 2-input IMAD replacing a 3-input IADD3 costs one extra instruction but takes
+# a cycle off the ALU pipe, which is the binding constraint.
 IMAD_ADD = False
+# --imad-reg-only keeps the old behaviour (constants stay on IADD3); it exists
+# so the three variants can be A/B'd on hardware, not because it is better.
+IMAD_REG_ONLY = False
 
 
 def add(w, dst, a, b):
@@ -61,6 +76,19 @@ def add(w, dst, a, b):
         w(f"    mad.lo.u32 {dst}, {a}, %one, {b};")
     else:
         w(f"    add.u32 {dst}, {a}, {b};")
+
+
+def add_imm(w, dst, a, imm):
+    """dst = a + constant.
+
+    An IMAD can carry the 32-bit addend in the instruction, so this costs the
+    same one instruction as IADD3 -- but it runs on the FMA pipe, and every
+    instruction taken off the ALU pipe is 2 cycles off the critical path.
+    """
+    if IMAD_ADD and not IMAD_REG_ONLY:
+        w(f"    mad.lo.u32 {dst}, {a}, %one, {imm};")
+    else:
+        w(f"    add.u32 {dst}, {a}, {imm};")
 
 
 def generate(ilp: int, loop: bool = False) -> str:
@@ -73,6 +101,9 @@ def generate(ilp: int, loop: bool = False) -> str:
     w(" * GENERATED FILE -- do not edit. Regenerate with:")
     if loop:
         w(f" *     python3 gen_opt_ptx.py --ilp {ilp} --loop > sha256_opt_loop.ptx")
+    elif IMAD_ADD:
+        w(" *     python3 gen_opt_ptx.py --ilp %d --imad-add > "
+          "sha256_opt_imad.ptx" % ilp)
     else:
         w(f" *     python3 gen_opt_ptx.py --ilp {ilp} > sha256_opt.ptx")
     w(" *")
@@ -305,7 +336,7 @@ def emit_round(w, u, i):
     w("    xor.b32 %ch, %ch, %x;")
     add(w, "%t1", f"%h{u}", "%s1")
     add(w, "%t1", "%t1", "%ch")
-    w(f"    add.u32 %t1, %t1, 0x{K[i]:08x};")
+    add_imm(w, "%t1", "%t1", f"0x{K[i]:08x}")
     add(w, "%t1", "%t1", f"%w{u}_{j}")
     w(f"    shf.r.wrap.b32 %s0, %a{u}, %a{u}, 2;")
     w(f"    shf.r.wrap.b32 %x, %a{u}, %a{u}, 13;")
@@ -335,10 +366,17 @@ def main():
                     help="grid-stride loop: one thread hashes many nonce groups")
     ap.add_argument("--imad-add", action="store_true",
                     help="emit adds as mad.lo.u32 with a runtime 1 so they "
-                         "issue on the FMA pipe (adds a `one` kernel parameter)")
+                         "issue on the FMA pipe (adds a `one` kernel parameter); "
+                         "covers the round constants too")
+    ap.add_argument("--imad-reg-only", action="store_true",
+                    help="with --imad-add, leave the K constant adds on IADD3 "
+                         "(the previous behaviour, kept for A/B)")
     args = ap.parse_args()
-    global IMAD_ADD
+    global IMAD_ADD, IMAD_REG_ONLY
     IMAD_ADD = bool(args.imad_add)
+    IMAD_REG_ONLY = bool(args.imad_reg_only)
+    if IMAD_REG_ONLY and not IMAD_ADD:
+        ap.error("--imad-reg-only only means something with --imad-add")
     print(generate(args.ilp, args.loop))
 
 

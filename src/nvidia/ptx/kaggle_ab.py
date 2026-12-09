@@ -208,14 +208,24 @@ def child(cubin_dir, ilp, loop, block):
 def driver():
     compile_loader()
     matrix = []
-    for ilp in (1, 2):
-        for loop in (1, 2, 8, 32):
-            for block in (256, 512):
-                matrix.append((ilp, loop, block, 0))
-    matrix += [(1, 8, 128, 0), (1, 8, 1024, 0)]
-    matrix += [(1, 8, 256, 32), (1, 8, 256, 40), (2, 8, 256, 32)]
+    if os.environ.get("AB_QUICK"):
+        # The imad question is an instruction-mix question, so it needs ILP and
+        # almost nothing else: three shapes, three variants, and a matrix that
+        # fits in one Colab session.
+        for ilp in (1, 2, 4):
+            matrix.append((ilp, 1, 256, 0))
+    else:
+        for ilp in (1, 2):
+            for loop in (1, 2, 8, 32):
+                for block in (256, 512):
+                    matrix.append((ilp, loop, block, 0))
+        matrix += [(1, 8, 128, 0), (1, 8, 1024, 0)]
+        matrix += [(1, 8, 256, 32), (1, 8, 256, 40), (2, 8, 256, 32)]
+    # 0 = plain, 1 = every add on the FMA pipe, 2 = register adds only
+    imads = [int(x) for x in os.environ.get("AB_IMAD_LIST", "0").split()] or [0]
 
     results = {"arch": ARCH, "total": TOTAL, "reps": REPS,
+               "imad_list": imads,
                "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                "nvidia_smi": sh(["nvidia-smi", "-L"], check=False).stdout.strip(),
                "rows": []}
@@ -228,34 +238,45 @@ def driver():
             results["rows"].append({"ilp": ilp, "loop": loop, "block": block,
                                     "maxrreg": mr, "error": err})
             continue
-        r = sh([sys.executable, __file__, "--one", d, str(ilp), str(loop),
-                str(block)], cwd=PTX, check=False)
-        row = {"ilp": ilp, "loop": loop, "block": block, "maxrreg": mr}
-        line = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
-        if r.returncode != 0 or not line:
-            row["error"] = (r.stdout + r.stderr)[-1500:]
-        else:
-            row.update(json.loads(line[-1][7:]))
-            row["maxrreg"] = mr
-            best = max((b["kernel_mhps"] for b in row["bench"]), default=0.0)
-            row["best_kernel_mhps"] = best
-        results["rows"].append(row)
-        print("  ilp=%d loop=%-2d block=%-4d r=%d  %s" %
-              (ilp, loop, block, mr, row.get("error", "%.1f GH/s" %
-                                             (row.get("best_kernel_mhps", 0) / 1000.0))),
-              file=sys.stderr, flush=True)
+        for imad in imads:
+            r = sh([sys.executable, __file__, "--one", d, str(ilp), str(loop),
+                    str(block)], cwd=PTX, env={"AB_IMAD": str(imad)}, check=False)
+            row = {"ilp": ilp, "loop": loop, "block": block, "maxrreg": mr,
+                   "imad": imad}
+            line = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
+            if r.returncode != 0 or not line:
+                row["error"] = (r.stdout + r.stderr)[-1500:]
+            else:
+                row.update(json.loads(line[-1][7:]))
+                row["maxrreg"] = mr
+                row["imad"] = imad
+                best = max((b["kernel_mhps"] for b in row["bench"]), default=0.0)
+                row["best_kernel_mhps"] = best
+            results["rows"].append(row)
+            print("  ilp=%d loop=%-2d block=%-4d r=%d imad=%d  %s" %
+                  (ilp, loop, block, mr, imad,
+                   row.get("error", "%.1f GH/s" %
+                           (row.get("best_kernel_mhps", 0) / 1000.0))),
+                  file=sys.stderr, flush=True)
 
     results["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     (PTX / "ab.json").write_text(json.dumps(results, indent=1))
     rows = [r for r in results["rows"] if "best_kernel_mhps" in r]
     rows.sort(key=lambda r: -r["best_kernel_mhps"])
-    print("\n%-4s %-5s %-6s %-8s %-7s %10s" %
-          ("ilp", "loop", "block", "maxrreg", "clock", "kernel GH/s"))
+    print("\n%-4s %-5s %-6s %-8s %-5s %-7s %10s" %
+          ("ilp", "loop", "block", "maxrreg", "imad", "clock", "kernel GH/s"))
     for r in rows[:20]:
         clk = (r.get("clock_after") or [0])[0]
-        print("%-4d %-5d %-6d %-8d %-7s %10.2f" %
-              (r["ilp"], r["loop"], r["block"], r["maxrreg"], clk,
+        print("%-4d %-5d %-6d %-8d %-5d %-7s %10.2f" %
+              (r["ilp"], r["loop"], r["block"], r["maxrreg"], r["imad"], clk,
                r["best_kernel_mhps"] / 1000.0))
+    # The one row that answers the question: best rate per variant at the same
+    # ILP, so the comparison is not silently an ILP comparison.
+    print("\nbest per imad variant:")
+    for imad in imads:
+        best = max((r["best_kernel_mhps"] for r in rows if r["imad"] == imad),
+                   default=0.0)
+        print("  imad=%d  %8.2f GH/s" % (imad, best / 1000.0))
     print("\nwrote", PTX / "ab.json")
 
 

@@ -55,6 +55,15 @@ python3 "$SRC_DIR/gen_opt_ptx.py" --ilp "$ILP" --imad-add > "$TMP"
 "$PTXAS" "${PTXAS_OPTS[@]}" -o "$OUT_DIR/sha256_opt_imad_ilp${ILP}.cubin" "$TMP"
 rm -f "$TMP"
 
+# The previous --imad-add behaviour: register adds move to the FMA pipe, the K
+# constant adds stay on IADD3. Kept so ANUBIS_PTX_IMAD=2 can A/B the two on the
+# same card; the default (name above) is strictly less ALU work.
+echo "Generating and compiling sha256_opt_imadreg_ilp${ILP}.cubin (FMA-pipe register adds only)..."
+TMP="$OUT_DIR/sha256_opt_imadreg_ilp${ILP}.ptx"
+python3 "$SRC_DIR/gen_opt_ptx.py" --ilp "$ILP" --imad-add --imad-reg-only > "$TMP"
+"$PTXAS" "${PTXAS_OPTS[@]}" -o "$OUT_DIR/sha256_opt_imadreg_ilp${ILP}.cubin" "$TMP"
+rm -f "$TMP"
+
 echo "Generating and compiling hashx_interp.ptx..."
 python3 "$SRC_DIR/gen_hashx_ptx.py" > "$OUT_DIR/hashx_interp.ptx"
 "$PTXAS" "${PTXAS_OPTS[@]}" -o "$OUT_DIR/hashx_interp.cubin" "$OUT_DIR/hashx_interp.ptx"

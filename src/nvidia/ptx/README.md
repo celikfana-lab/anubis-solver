@@ -78,13 +78,17 @@ python3 gen_hashx_ptx.py > hashx_interp.ptx
 python3 gen_hashx_ptx_jit.py --seed-hex HEX > hashx_jit.ptx
 ```
 
-`--imad-add` is experimental: it emits every register+register add as
-`mad.lo.u32 d, a, %one, b` with `one` a kernel parameter fixed at 1, so ptxas
-cannot fold it and the add issues as `IMAD` on the FMA pipe instead of `IADD3`
-on the ALU pipe. SHA-256 is ALU-bound (the 637 shifts and 348 `LOP3` can only
-run there), so this is the only lever left on IPC. It changes the kernel
-signature (one extra `u32` before `results_ptr`), so cubins built with it need a
-loader that passes that argument.
+`--imad-add` emits every add as `mad.lo.u32 d, a, %one, b` (or `%one, 0xK` for
+the round constant) with `one` a kernel parameter fixed at 1, so ptxas cannot
+fold it and the add issues as `IMAD` on the FMA pipe instead of `IADD3` on the
+ALU pipe. SHA-256 is ALU-bound (the 637 shifts and 348 `LOP3` can only run
+there), so this is the only lever left on IPC. It changes the kernel signature
+(one extra `u32` before `results_ptr`), so cubins built with it need a loader
+that passes that argument; `ptx_loader.c` does, selected by `ANUBIS_PTX_IMAD`.
+
+`--imad-reg-only` restores the older behaviour (register adds move, the `0xK`
+constants stay on `IADD3`). It exists only so `ANUBIS_PTX_IMAD=2` can A/B the
+two variants on one card.
 
 ## Building
 
@@ -269,6 +273,7 @@ Then set `ANUBIS_PTX_DIR` to the directory holding the cubins and call
 | `ANUBIS_PTX_HASHX_JIT` | `1` | `0` uses the interpreter instead of the specialized kernel |
 | `ANUBIS_PTX_DIR` | `.` | Directory holding cubins; the embedded text is the fallback |
 | `ANUBIS_PTX_ILP` | `2` | Selects `sha256_opt_ilp<N>.cubin` (1, 2 or 4) |
+| `ANUBIS_PTX_IMAD` | `0` | `1` loads `sha256_opt_imad_ilp<N>.cubin` (every add on the FMA pipe); `2` loads `sha256_opt_imadreg_ilp<N>.cubin` (register adds only, for A/B). Falls back to the plain kernel if the cubin is missing |
 | `ANUBIS_PTX_CHUNK` | `1<<22` | Nonces per launch per device (max `1<<24`) |
 | `ANUBIS_PTX_BLOCK` | `256` | Threads per block, clamped to 32..1024 and to a multiple of 32 |
 | `ANUBIS_PTX_LOOP` | `1` | Nonce groups per thread. Above 1 it loads `sha256_opt_loop_ilp<N>.cubin` and sizes the grid to `count/(block*ILP*loop)`; if that cubin is missing it falls back to one group per thread rather than under-covering the range |
@@ -388,8 +393,35 @@ Two consequences for anyone tuning this further:
   so an odd word stops being constant as soon as `j-7 >= 16`). The grid-stride
   loop therefore hoists nothing, and the SASS confirms it: 1448 instructions for
   the loop build against 1440 for one hash per thread.
-- **Forcing adds onto the FMA pipe does not work.** `ptxas` canonicalises
-  `mad.lo.u32 d, a, 1, b` back to `IADD3`, byte-identical SASS.
+- **Forcing adds onto the FMA pipe does work — for ~1.2x, not 2x.** An earlier
+  version of this note said `ptxas` canonicalises `mad.lo.u32 d, a, 1, b` back
+  to `IADD3`, byte-identical SASS, and stopped there. That is true of the
+  *literal* 1. With a runtime multiplier (`%one`, from the parameter block)
+  ptxas cannot fold it, and the code it emits is a different kernel. Counted
+  with ptxas 12.9 + `nvdisasm` on sm_75, per hash at ILP=2 — ALU column first,
+  because the ALU is the binding constraint:
+
+  | variant | ALU | FMA | total | ALU-bound cycles |
+  |---|---:|---:|---:|---:|
+  | plain | 1237 | 110 | 1408 | 2474 |
+  | `--imad-add --imad-reg-only` | 1094 | 508 | 1648 | 2187 |
+  | `--imad-add` (constants too) | 1030 | 572 | 1648 | 2060 |
+
+  The kernel executes *more* instructions and *fewer* ALU instructions, and on a
+  16-lane INT pipe that is a 1.20x roofline gain (1.13x if the `0xK` adds stay
+  on `IADD3`). That would put 2.75 GH/s at ~3.3 GH/s — hashcat's published
+  3.0-3.34 GH/s — so the 10-12 % gap to hashcat is instruction mix, not
+  scheduling luck. It is a roofline prediction until it is run:
+  `colab/sha256_imad_colab.ipynb` A/Bs all three variants with `AB_IMAD_LIST`
+  and `kaggle_ab.py`, at a logged clock, with the digest re-checked first.
+- **~1.3x is the ceiling, because the shifts cannot move.** Each processing
+  block has 16 INT32 and 16 FP32 lanes, so a warp-wide ALU instruction costs two
+  clocks and the ALU is saturated at 2 warp-instructions/clock/SM. Of the 1237
+  ALU instructions per hash, ~942 are `SHF` and `LOP3` — 6 shifts and 4 boolean
+  ops per round, 6 + 2 per schedule word — and neither can issue anywhere but
+  the ALU. 2474/1884 is 1.31x, so once every add is on the FMA pipe there is
+  nothing left to move. Anything beyond that needs a different SM (Ampere's
+  second INT pipe), not a different PTX instruction.
 
 Compare per clock, not per run: the T4 idles at 300 MHz and boosts to 1590, and
 this session ran at 1425-1485 under load. The best configuration is 1.87 MH/s

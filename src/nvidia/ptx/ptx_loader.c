@@ -30,7 +30,9 @@
  *   ANUBIS_PTX_CHUNK  nonces per launch per device (default 1<<22)
  *   ANUBIS_PTX_BLOCK  threads per block (default 256, clamp 32..1024)
  *   ANUBIS_PTX_IMAD   1 = use sha256_opt_imad_ilp<N>.cubin, the variant that
- *                     issues its adds on the FMA pipe (default 0)
+ *                     issues every add on the FMA pipe; 2 = the older variant
+ *                     that moves only the register adds (K constants stay on
+ *                     IADD3), for A/B; 0 = the plain kernel (default)
  *   ANUBIS_PTX_LOOP   nonce groups per thread, using sha256_opt_loop_ilp<N>
  *                     (default 1 = one group per thread; fall back to the
  *                     non-loop cubin if it is missing)
@@ -429,19 +431,27 @@ static int ptx_init(void) {
     if (g_ptx.loop > 4096) {
         g_ptx.loop = 4096;
     }
-    g_ptx.imad = (int)env_u32("ANUBIS_PTX_IMAD", 0) != 0;
+    /* ANUBIS_PTX_IMAD: 0 = plain kernel, 1 = every add on the FMA pipe (the
+     * round constants too), 2 = register adds only, K constants left on IADD3.
+     * 2 is the previous behaviour and exists to A/B the two on one card. */
+    g_ptx.imad = (int)env_u32("ANUBIS_PTX_IMAD", 0);
     if (g_ptx.imad) {
         char iname[64];
-        snprintf(iname, sizeof(iname), "sha256_opt_imad_ilp%d.cubin", g_ptx.ilp);
+        snprintf(iname, sizeof(iname), g_ptx.imad == 2
+                 ? "sha256_opt_imadreg_ilp%d.cubin"
+                 : "sha256_opt_imad_ilp%d.cubin", g_ptx.ilp);
         if (!kernel_exists(iname)) {
             /* asked for the FMA-pipe variant but it was never built: fall back
              * to the plain kernel rather than failing the solve */
             g_ptx.imad = 0;
+        } else if (g_ptx.imad != 2) {
+            g_ptx.imad = 1;
         }
     }
     if (g_ptx.imad) {
-        snprintf(opt_name, sizeof(opt_name), "sha256_opt_imad_ilp%d.cubin",
-                 g_ptx.ilp);
+        snprintf(opt_name, sizeof(opt_name), g_ptx.imad == 2
+                 ? "sha256_opt_imadreg_ilp%d.cubin"
+                 : "sha256_opt_imad_ilp%d.cubin", g_ptx.ilp);
     } else {
         snprintf(opt_name, sizeof(opt_name), "sha256_opt_ilp%d.cubin", g_ptx.ilp);
     }
@@ -533,7 +543,7 @@ static int ptx_init(void) {
              "PTX cubins: %d device(s), %s, ILP=%d, block=%d, loop=%d%s%s%s",
              count, all_opt ? "pow+opt" : "pow only", g_ptx.ilp, g_ptx.block,
              g_ptx.have_loop ? g_ptx.loop : 1,
-             g_ptx.imad ? ", imad-add" : "",
+             g_ptx.imad == 2 ? ", imad-add-reg" : g_ptx.imad ? ", imad-add" : "",
              g_ptx.have_ev ? ", events" : "",
              have_hx ? ", hashx" : "");
     return 1;

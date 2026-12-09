@@ -2,7 +2,7 @@
 """Model the generated EE MMI assembly in Python and check it against hashlib.
 
 This does not replace running on a PS2, but it executes every instruction in
-src/ps2/sha256_mmi.S with 128-bit registers modelled as four 32-bit lanes. It
+src/sony/ps2/sha256_mmi.S with 128-bit registers modelled as four 32-bit lanes. It
 catches schedule/rotation/offset mistakes in the generated code before the
 ELF ever reaches a console.
 
@@ -15,7 +15,7 @@ import re
 import sys
 
 ASM = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                   "..", "src", "ps2", "sha256_mmi.S")
+                   "..", "src", "sony", "ps2", "sha256_mmi.S")
 
 K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,

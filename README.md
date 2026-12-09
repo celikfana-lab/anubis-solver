@@ -78,7 +78,7 @@ truncated. Icarus and Verilator pass all seven protocol jobs; the 512-core
 `hxfarm` build passes 512/512 HashX challenges in 323,137 cycles against
 `src/hashx/hashx.c`, in 15m35s on a 62 GB host.
 
-And **`src/ps2/`**, the Emotion Engine port, in the PS1 port's clothes: the
+And **`src/sony/ps2/`**, the Emotion Engine port, in the PS1 port's clothes: the
 640x448 libdraw UI with the coloured keypad, the seven-segment difficulty
 digits and a live rate, X+O to load a built-in test vector, and a hardcoded
 nonce/response table that checks the result for every difficulty 1..32. It runs at **315 kH/s on a PAL console** with the four-lane MMI kernel (136.5 on
@@ -102,7 +102,7 @@ sustained 5 seconds (237.3 kH/s when `BENCH` reads the full digest), 8.3x the
 44.7 kH/s software fallback; a live difficulty-16 solve is hashlib-verified.
 [SPEED.md](SPEED.md) has the tier table and the register-endianness note.
 
-And **`src/3ds/`** is the Old 3DS family (Old 3DS, Old 3DS XL, 2DS), built like GodMode9 rather than like a homebrew
+And **`src/nintendo/3ds/`** is the Old 3DS family (Old 3DS, Old 3DS XL, 2DS), built like GodMode9 rather than like a homebrew
 app: one FIRM, two freestanding images, no libctru and no Luma. The ARM9
 drives the SHA block at `0x1000A000` and verifies hits with the portable core;
 the ARM11 brings up the LCDs and the PDC, draws the UI and mines the other
@@ -719,18 +719,18 @@ src/vulkan/vulkan.c        Vulkan backends
 src/vulkan/spvasm/*.spvasm hand-written SPIR-V assembly (the checked-in
                            kernel source; *.comp is the original GLSL)
 src/opencl/                portable OpenCL host + its sha256 kernel
-src/ps1/                   the solver on a PlayStation 1: PSn00bSDK, pad and
+src/sony/ps1/              the solver on a PlayStation 1: PSn00bSDK, pad and
                            stick UI (SPI driver), one-block SHA-256, response
-                           on screen; see src/ps1/README.md
-src/ps2/                   the solver on a PlayStation 2: ps2sdk, SHA-256
+                           on screen; see src/sony/ps1/README.md
+src/sony/ps2/              the solver on a PlayStation 2: ps2sdk, SHA-256
                            (scalar C plus a four-lane MMI kernel),
                            PS1-style 640x448 libdraw UI, X+O test vector with
                            a hardcoded known-answer check for every
                            difficulty; `anubis-solver.elf`; see
-                           src/ps2/README.md
-src/md/                    the solver on a Sega Mega Drive / Genesis: SGDK,
+                           src/sony/ps2/README.md
+src/sega/md/               the solver on a Sega Mega Drive / Genesis: SGDK,
                            4x4 pad keypad, drawn BG_B screens, Z80 XGM2 music,
-                           one-block SHA-256; see src/md/README.md
+                           one-block SHA-256; see src/sega/md/README.md
 src/malbolge/              SHA-256 written in the Malbolge20 C subset, the
                            generator that emits it, and `fast20`, an x86-64
                            engine for Malbolge20 images; measured, not a
@@ -749,11 +749,11 @@ src/espressif/s3/          the solver on an ESP32-S3: ESP-IDF, UART line
                            protocol, the SHA accelerator in Typical SHA mode,
                            progress logs and the full solved challenge; see
                            src/espressif/s3/README.md
-src/3ds/                   the solver on a Nintendo 3DS as a bare-metal FIRM
+src/nintendo/3ds/          the solver on a Nintendo 3DS as a bare-metal FIRM
                            (GodMode9-style): ARM9 drives the 0x1000A000 SHA
                            engine, ARM11 runs the LCD/PDC UI and the software
                            worker, AXI WRAM mailbox, devkitARM build; see
-                           src/3ds/README.md
+                           src/nintendo/3ds/README.md
 src/intel/xe/              Intel Xe (gen12lp) assembly for the SHA-256 kernel,
                            assembled with IGA and verified against hashlib; see
                            src/intel/xe/README.md
@@ -1355,6 +1355,40 @@ validates it at `/api/v1/pow/siteverify` with its secret key. The golden vectors
 in `tests/test_mcaptcha.py` came from `mcaptcha_pow_sha256` 0.5.0, so the byte
 layout is checked against the Rust crate, not against our own reading of it.
 See [docs/mcaptcha.md](docs/mcaptcha.md).
+
+## Altcha
+
+Altcha is a fifth gate, and its proof is an iterated key derivation rather than a
+leading-zero test. `/api/challenge` returns signed parameters; the work is
+
+```
+key = SHA256^cost(salt || nonce || counter)     counter: BE u32 (v3)
+                                                decimal text (v1)
+valid when key[0:keyLength] starts with keyPrefix
+```
+
+That is one block per round with only the counter changing, so the same scan
+loop, threads and budget knobs as the rest of the engine apply. The v1 wire
+format folds into the same equation exactly the way the widget converts it:
+`challenge` becomes the prefix, the salt's text bytes become the nonce, cost is 1
+and the counter is decimal.
+
+```python
+import json
+from anubis_solver import AltchaChallenge, AnubisSolver
+
+challenge = AltchaChallenge.from_challenge(json.loads(body))
+solution = challenge.solve(AnubisSolver())
+print(solution.payload_base64())    # the widget's hidden-field value
+```
+
+C: `anubis_altcha_solve()` finds the counter and writes the derived key,
+`anubis_altcha_derive()` derives one counter, and `anubis_altcha_verify()`
+re-checks a `(counter, key)` pair. Only the SHA-256 KDF is implemented;
+`SHA-384`/`SHA-512`, `PBKDF2/*`, `ARGON2ID` and `SCRYPT` challenges raise
+`UnsupportedAlgorithm` instead of being solved wrongly. The golden vectors in
+`tests/test_altcha.py` are altcha 3.8.0's own (and `altcha-lib-cpp`'s),
+cross-checked against hashlib. See [docs/altcha.md](docs/altcha.md).
 
 ## GPU backends
 

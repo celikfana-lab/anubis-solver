@@ -55,7 +55,7 @@ The directory's mascot is a man riding a flying T-bone steak above the clouds.
 
 ## 3. A Sega Mega Drive solver you play with the d-pad, with Z80 music — Cursed 10/10 · Funny 9/10
 
-`src/md/` targets a **7.6 MHz Motorola 68000 with 64 KB of work RAM**. The
+`src/sega/md/` targets a **7.6 MHz Motorola 68000 with 64 KB of work RAM**. The
 challenge is 64 hex digits and there is no keyboard, so the UI is a 4×4 hex
 keypad driven by the controller. The Z80 plays an XGM2 arrangement of Tobu —
 Candyland while the 68000 scans nonces, "which is what the Z80 is for: the music
@@ -166,7 +166,7 @@ benchmark.
 
 ## 12. The PlayStation 1 solver, where the controller is the keyboard — Cursed 9/10 · Funny 8/10
 
-`src/ps1/` runs on a **33.87 MHz MIPS R3000A with 2 MB of RAM**, has no keyboard
+`src/sony/ps1/` runs on a **33.87 MHz MIPS R3000A with 2 MB of RAM**, has no keyboard
 and no network stack. You type the 64-hex-digit challenge with the pad — sixteen
 buttons, sixteen hex digits, one press each — and it scans. The analog sticks are
 read through an SPI driver (`spi_pad.c`, MPL-2.0, lifted from an SDK example).
@@ -219,7 +219,7 @@ it sent `elapsedTime=1200` **because the server did not check**.
 ## 17. MIDI → VGM → XGM2, so the Z80 can play Candyland during a hash — Cursed 9/10 · Funny 8/10
 
 `tools/midi2vgm_md.py` converts a MIDI file into a VGM the Mega Drive's Z80 can
-play, and `src/md/res/music/candyland.vgm` is the result. The generator is listed
+play, and `src/sega/md/res/music/candyland.vgm` is the result. The generator is listed
 in `AGENTS.md` under "Generated files," next to the SPIR-V embedding scripts and
 the AVX-512 assembly generators.
 

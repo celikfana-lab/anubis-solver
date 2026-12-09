@@ -45,7 +45,7 @@ If you distribute a binary that includes `hashx.c`, LGPL-3.0 requires that
 recipients can relink it against a modified version — keep the source and this
 notice alongside the binary.
 
-## PSn00bSDK controller example (`src/ps1/spi_pad.c`, `src/ps1/spi_pad.h`)
+## PSn00bSDK controller example (`src/sony/ps1/spi_pad.c`, `src/sony/ps1/spi_pad.h`)
 
 The PlayStation port's SPI controller driver is adapted from the PSn00bSDK
 controller polling example (`share/psn00bsdk/examples/io/pads/spi.c`), which is

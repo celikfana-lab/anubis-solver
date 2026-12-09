@@ -481,6 +481,45 @@ ANUBIS_API int anubis_mcaptcha_verify(const char *salt, const char *string,
                                       uint32_t difficulty_factor);
 
 /* ------------------------------------------------------------------ *
+ * Altcha
+ *
+ * Altcha (altcha.org, MIT) is a self-hosted CAPTCHA. A v3 challenge
+ * carries {algorithm, nonce, salt, cost, keyLength, keyPrefix} and the
+ * work is
+ *
+ *   key = SHA256^cost(salt || nonce || counter)
+ *
+ * where the counter is a big-endian u32 (decimal text in the v1 wire
+ * format), the key is truncated to keyLength bytes, and a proof is
+ * valid when the key starts with keyPrefix.
+ *
+ * Only SHA-256 is implemented. These entry points do not see the
+ * challenge's `algorithm` field, so a caller must reject SHA-384,
+ * SHA-512, PBKDF2, ARGON2ID and SCRYPT itself; the Python layer raises
+ * UnsupportedAlgorithm for them.
+ *
+ * altcha_solve() searches counters from 0 and writes the first hit and
+ * its key as lowercase hex (65 bytes is always enough). altcha_derive()
+ * derives one counter's key without searching; altcha_verify() re-checks
+ * a (counter, key) pair, or the prefix alone when key_hex is NULL/"".
+ * ------------------------------------------------------------------ */
+#define ANUBIS_ALTCHA_MAX_KEY 32
+ANUBIS_API int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
+                                   uint32_t cost, uint32_t key_length,
+                                   const char *key_prefix, int string_counter,
+                                   int threads, double budget_ms,
+                                   uint64_t *out_counter, char *out_key_hex,
+                                   size_t key_cap, double *out_ms);
+ANUBIS_API int anubis_altcha_derive(const char *nonce_hex, const char *salt_hex,
+                                    uint32_t cost, uint32_t key_length,
+                                    int string_counter, uint64_t counter,
+                                    char *out_key_hex, size_t key_cap);
+ANUBIS_API int anubis_altcha_verify(const char *nonce_hex, const char *salt_hex,
+                                    uint32_t cost, uint32_t key_length,
+                                    const char *key_prefix, int string_counter,
+                                    uint64_t counter, const char *key_hex);
+
+/* ------------------------------------------------------------------ *
  * Anubis PCIe card
  *
  * The kernel driver is card/linux/beyond-anubis-solver.ko and exposes

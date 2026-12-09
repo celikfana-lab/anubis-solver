@@ -38,8 +38,8 @@ python3 tests/test_local.py        # needs a local Anubis checkout (ANUBIS_SRC)
 python3 tests/test_crowdsec.py     # CrowdSec PoW/key/submit + optional e2e
 tests/run-crowdsec-gate.sh         # local gate from a CrowdSec checkout (Go)
 python3 tests/test_versions.py
-cd src/3ds && make hosttest                # the 3DS core + SHA-engine model on the host
-cd src/3ds && make                         # build/anubis-solver.firm (devkitARM)
+cd src/nintendo/3ds && make hosttest                # the 3DS core + SHA-engine model on the host
+cd src/nintendo/3ds && make                         # build/anubis-solver.firm (devkitARM)
 python3 src/nvidia/ptx/test_ptx.py        # SHA-256 PTX via the simulator
 python3 src/nvidia/ptx/test_hashx_ptx.py  # HashX PTX via the simulator + hashx.c
 python3 src/nvidia/ptx/test_hashx_ptx_jit.py  # the unrolled HashX kernel, 14 checks
@@ -110,11 +110,11 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/google/tpu/` | Google TPU through the PJRT C API, `sha256` tier; `libtpu.so` is `dlopen`ed |
 | `src/vulkan/vulkan.c` | Vulkan backends; kernels are raw SPIR-V assembly in `src/vulkan/spvasm/*.spvasm` (the `.comp` files are the original GLSL reference) |
 | `src/opencl/` | portable OpenCL host, wired for SHA-256; its own `sha256_pow.cl` |
-| `src/ps1/` | the solver on a PlayStation 1: PSn00bSDK, pad UI with the analog sticks via an SPI driver (`spi_pad.c` is MPL-2.0, from the SDK example), one-block SHA-256, `make hosttest` runs the KATs on the host |
-| `src/ps2/` | the solver on a PlayStation 2: ps2sdk, libpad input, a PS1-style 640x448 libdraw UI (coloured keypad, seven-segment digits, bars; double buffered), scalar SHA-256 plus a generated four-lane MMI kernel (self-tested against the scalar core at boot), an X+O built-in test vector with a hardcoded known-answer table for difficulties 1..32, builds `anubis-solver.elf`; `make hosttest` / `hosttest-mmi` run the checks on the host |
-| `src/md/` | the solver on a Sega Mega Drive / Genesis: SGDK, a 4x4 pad keypad, four drawn BG_B screens, a ten-digit big-number font, Z80 XGM2 music (MIDI -> VGM -> XGC), one-block SHA-256, `make hosttest` runs the KATs on the host |
+| `src/sony/ps1/` | the solver on a PlayStation 1: PSn00bSDK, pad UI with the analog sticks via an SPI driver (`spi_pad.c` is MPL-2.0, from the SDK example), one-block SHA-256, `make hosttest` runs the KATs on the host |
+| `src/sony/ps2/` | the solver on a PlayStation 2: ps2sdk, libpad input, a PS1-style 640x448 libdraw UI (coloured keypad, seven-segment digits, bars; double buffered), scalar SHA-256 plus a generated four-lane MMI kernel (self-tested against the scalar core at boot), an X+O built-in test vector with a hardcoded known-answer table for difficulties 1..32, builds `anubis-solver.elf`; `make hosttest` / `hosttest-mmi` run the checks on the host |
+| `src/sega/md/` | the solver on a Sega Mega Drive / Genesis: SGDK, a 4x4 pad keypad, four drawn BG_B screens, a ten-digit big-number font, Z80 XGM2 music (MIDI -> VGM -> XGC), one-block SHA-256, `make hosttest` runs the KATs on the host |
 | `src/ms-dos/` | the solver on MS-DOS: 16-bit real mode, VGA mode 13h, the PS1/PS2 320-wide UI (coloured keypad, seven-segment digits, bars), one-block SHA-256, built with Open Watcom 2.0 into `ANUBIS.EXE`; `make hosttest` runs the KATs on the host |
-| `src/3ds/` | the solver on a Nintendo 3DS as a bare-metal FIRM (GodMode9-style, no libctru/Luma): ARM9 drives the `0x1000A000` SHA engine and the odd-nonce worker, ARM11 brings up the LCD/PDC/MCU, draws the UI and runs the even-nonce software worker; AXI WRAM mailbox; devkitARM build, `tools/mkfirm.py`; `make hosttest` runs the core and SHA-engine model on the host; first hardware boot (older UI) reported 92,766 H/s total on an Old 3DS XL, mascot/bottom-keyboard UI newer |
+| `src/nintendo/3ds/` | the solver on a Nintendo 3DS as a bare-metal FIRM (GodMode9-style, no libctru/Luma): ARM9 drives the `0x1000A000` SHA engine and the odd-nonce worker, ARM11 brings up the LCD/PDC/MCU, draws the UI and runs the even-nonce software worker; AXI WRAM mailbox; devkitARM build, `tools/mkfirm.py`; `make hosttest` runs the core and SHA-engine model on the host; first hardware boot (older UI) reported 92,766 H/s total on an Old 3DS XL, mascot/bottom-keyboard UI newer |
 | `src/espressif/s3/` | the solver on an ESP32-S3: ESP-IDF, UART line protocol, the SHA accelerator in Typical SHA mode, progress logs and a full solved-challenge JSON; `make hosttest` runs the core KATs on the host |
 | `src/malbolge/` | SHA-256 in the Malbolge20 C subset plus `fast20`, an x86-64 Malbolge20 engine; `make check` runs the native known answers, `make bench` compares against the vendored reference interpreter in `3rd_party/malbolge20-interpreter/` |
 | `src/brainfuck/` | SHA-256 as a generated Brainfuck program plus `fastbf`, a run-length engine with an Anubis nonce search; `make check` verifies digests and searches against hashlib |
@@ -183,11 +183,11 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `beyond/rtl/periph/deepseek_egg.v`, `beyond/vectors/deepseek_egg.txt`, `beyond/vectors/deepseek_egg_alt.txt` | `python3 beyond/tools/gen_deepseek_egg.py` (both messages are in the generator) |
 | `mascot/deepseek-maid-bubble.png` | `python3 tools/make_maid_bubble.py` (see `MAID.md`) |
 | `src/nvidia/ptx/hashx_interp.ptx` | `python3 src/nvidia/ptx/gen_hashx_ptx.py` |
-| `src/ps1/sha256_ps1_rounds.h` | `python3 tools/gen_ps1_sha256.py` |
-| `src/ps2/sha256_mmi.S` | `python3 tools/gen_ps2_sha256_mmi.py` |
+| `src/sony/ps1/sha256_ps1_rounds.h` | `python3 tools/gen_ps1_sha256.py` |
+| `src/sony/ps2/sha256_mmi.S` | `python3 tools/gen_ps2_sha256_mmi.py` |
 | `src/ms-dos/font8x8.h` | `python3 tools/gen_dos_font.py` (from a Linux console PSF font) |
-| `src/md/res/ui/*.png` | `python3 tools/gen_md_ui.py` |
-| `src/md/res/music/candyland.vgm` | `python3 tools/midi2vgm_md.py <midi> src/md/res/music/candyland.vgm` |
+| `src/sega/md/res/ui/*.png` | `python3 tools/gen_md_ui.py` |
+| `src/sega/md/res/music/candyland.vgm` | `python3 tools/midi2vgm_md.py <midi> src/sega/md/res/music/candyland.vgm` |
 | (none yet) | `sassasm/` is a partial SASS assembler, checked by `python3 sassasm/selftest.py` against ptxas |
 
 ## Pitfalls we hit

@@ -10,6 +10,7 @@ Start with [BEGINNER.md](../BEGINNER.md) if this is your first run.
 | [anubis-browser-extensions.md](anubis-browser-extensions.md) | the draft Anubis PR 2156 browser extensions, and why they are a speed bump rather than a browser check |
 | [crowdsec.md](crowdsec.md) | CrowdSec AppSec challenge: PoW, K_epoch via QuickJS, submit signing |
 | [mcaptcha.md](mcaptcha.md) | mCaptcha: bincode String prefix, 128-bit score target, token flow |
+| [altcha.md](altcha.md) | Altcha: iterated SHA-256 key prefix, v3 and v1 wire formats, payload |
 | [bench-card.md](bench-card.md) | CrowdSec PoW: RTL cycles, 1 GHz/200 MHz rates, CPU and QEMU comparisons |
 | [bindings.md](bindings.md) | Node (koffi FFI) and Go (cgo) bindings over the same .so |
 | [mcp.md](mcp.md) | the C MCP server: tools, browser TLS impersonation, registering it with a client |

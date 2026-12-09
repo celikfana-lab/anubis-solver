@@ -40,6 +40,7 @@ server sets.
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import ipaddress
 import json
@@ -100,6 +101,9 @@ __all__ = [
     "MCAPTCHA_CONFIG_PATH",
     "MCAPTCHA_VERIFY_PATH",
     "MCAPTCHA_TOKEN_FIELD",
+    "AltchaChallenge",
+    "AltchaSolution",
+    "ALTCHA_CHALLENGE_PATH",
 ]
 
 # ---------------------------------------------------------------------------
@@ -493,6 +497,30 @@ class _Native:
                 ctypes.c_char_p, ctypes.c_uint32,
             ]
 
+        # Altcha SHA-256 PoW. Optional: an older .so lacks it.
+        self._has_altcha = hasattr(lib, "anubis_altcha_solve")
+        if self._has_altcha:
+            lib.anubis_altcha_solve.restype = ctypes.c_int
+            lib.anubis_altcha_solve.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
+                ctypes.c_int, ctypes.c_double,
+                ctypes.POINTER(ctypes.c_uint64), ctypes.c_char_p,
+                ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.anubis_altcha_derive.restype = ctypes.c_int
+            lib.anubis_altcha_derive.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                ctypes.c_uint32, ctypes.c_int, ctypes.c_uint64,
+                ctypes.c_char_p, ctypes.c_size_t,
+            ]
+            lib.anubis_altcha_verify.restype = ctypes.c_int
+            lib.anubis_altcha_verify.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
+                ctypes.c_uint64, ctypes.c_char_p,
+            ]
+
     # -- provider detection ----------------------------------------------
     def detect_provider_mask(self, body: str | bytes) -> int:
         if not self._has_detect:
@@ -560,6 +588,57 @@ class _Native:
         )
         if rc not in (ANUBIS_OK, ANUBIS_ERR_UNSOLVED):
             raise SolverError(f"mCaptcha verify failed: {_RC_TEXT.get(rc, rc)}")
+        return rc == ANUBIS_OK
+
+    # -- Altcha SHA-256 PoW ----------------------------------------------
+    def altcha_solve(self, nonce_hex: str, salt_hex: str, cost: int,
+                     key_length: int, key_prefix: str,
+                     string_counter: bool = False, threads: int = 0,
+                     budget_ms: float = 0.0) -> tuple[int, str, float]:
+        """SHA256^cost(salt||nonce||counter) with ``key_prefix`` on the key."""
+        if not self._has_altcha:
+            raise SolverError("this libanubis_solver.so has no Altcha support")
+        counter = ctypes.c_uint64(0)
+        key = ctypes.create_string_buffer(65)
+        elapsed = ctypes.c_double(0.0)
+        rc = self.lib.anubis_altcha_solve(
+            nonce_hex.encode(), salt_hex.encode(), int(cost), int(key_length),
+            key_prefix.encode(), 1 if string_counter else 0, int(threads),
+            float(budget_ms), ctypes.byref(counter), key, len(key),
+            ctypes.byref(elapsed),
+        )
+        if rc != ANUBIS_OK:
+            raise SolverError(f"Altcha pow failed: {_RC_TEXT.get(rc, rc)}")
+        return int(counter.value), key.value.decode(), float(elapsed.value)
+
+    def altcha_derive(self, nonce_hex: str, salt_hex: str, cost: int,
+                      key_length: int, counter: int,
+                      string_counter: bool = False) -> str:
+        """One counter's derived key, as lowercase hex, without searching."""
+        if not self._has_altcha:
+            raise SolverError("this libanubis_solver.so has no Altcha support")
+        key = ctypes.create_string_buffer(65)
+        rc = self.lib.anubis_altcha_derive(
+            nonce_hex.encode(), salt_hex.encode(), int(cost), int(key_length),
+            1 if string_counter else 0, int(counter), key, len(key),
+        )
+        if rc != ANUBIS_OK:
+            raise SolverError(f"Altcha derive failed: {_RC_TEXT.get(rc, rc)}")
+        return key.value.decode()
+
+    def altcha_verify(self, nonce_hex: str, salt_hex: str, cost: int,
+                      key_length: int, key_prefix: str, counter: int,
+                      key_hex: str | None = None,
+                      string_counter: bool = False) -> bool:
+        if not self._has_altcha:
+            raise SolverError("this libanubis_solver.so has no Altcha support")
+        rc = self.lib.anubis_altcha_verify(
+            nonce_hex.encode(), salt_hex.encode(), int(cost), int(key_length),
+            key_prefix.encode(), 1 if string_counter else 0, int(counter),
+            None if key_hex is None else str(key_hex).encode(),
+        )
+        if rc not in (ANUBIS_OK, ANUBIS_ERR_UNSOLVED):
+            raise SolverError(f"Altcha verify failed: {_RC_TEXT.get(rc, rc)}")
         return rc == ANUBIS_OK
 
     # -- CrowdSec AppSec challenge ---------------------------------------
@@ -1481,6 +1560,46 @@ class AnubisSolver:
                         difficulty_factor: int) -> bool:
         return self._native.mcaptcha_verify(
             salt, string, int(nonce), result, int(difficulty_factor)
+        )
+
+    # -- Altcha SHA-256 PoW ----------------------------------------------
+    def altcha_solve(self, nonce_hex: str, salt_hex: str, cost: int,
+                     key_length: int, key_prefix: str,
+                     string_counter: bool = False,
+                     threads: int | None = None,
+                     budget_ms: float | None = None) -> tuple[int, str, float]:
+        """Mine SHA256^cost(salt||nonce||counter) for a key with the prefix.
+
+        Returns ``(counter, derived_key_hex, elapsed_ms)``. Use
+        :class:`AltchaChallenge` to parse the server's JSON and
+        :class:`AltchaSolution` to build the submitted payload.
+        """
+        return self._native.altcha_solve(
+            nonce_hex,
+            salt_hex,
+            int(cost),
+            int(key_length),
+            key_prefix,
+            bool(string_counter),
+            self.threads if threads is None else int(threads),
+            self.budget_ms if budget_ms is None else float(budget_ms),
+        )
+
+    def altcha_derive(self, nonce_hex: str, salt_hex: str, cost: int,
+                      key_length: int, counter: int,
+                      string_counter: bool = False) -> str:
+        return self._native.altcha_derive(
+            nonce_hex, salt_hex, int(cost), int(key_length), int(counter),
+            bool(string_counter),
+        )
+
+    def altcha_verify(self, nonce_hex: str, salt_hex: str, cost: int,
+                      key_length: int, key_prefix: str, counter: int,
+                      key_hex: str | None = None,
+                      string_counter: bool = False) -> bool:
+        return self._native.altcha_verify(
+            nonce_hex, salt_hex, int(cost), int(key_length), key_prefix,
+            int(counter), key_hex, bool(string_counter),
         )
 
     # -- CrowdSec AppSec challenge ---------------------------------------
@@ -2554,6 +2673,228 @@ class MCaptchaClient:
 
 
 # ---------------------------------------------------------------------------
+# Altcha
+# ---------------------------------------------------------------------------
+
+# The widget fetches its challenge from the server's own endpoint; the path
+# below is the one every Altcha server library documents.
+ALTCHA_CHALLENGE_PATH = "/api/challenge"
+# SHA-256's digest is the longest key this engine can report.
+ALTCHA_MAX_KEY = 32
+
+# The KDFs altcha.org ships that need a primitive this tree does not have
+# (SHA-384/512 compression, PBKDF2-HMAC, scrypt) or a different one entirely
+# (Argon2id). They are named so the error says why, not just "unsupported".
+_ALTCHA_UNPORTED = {
+    "sha-384",
+    "sha-512",
+    "pbkdf2/sha-256",
+    "pbkdf2/sha-384",
+    "pbkdf2/sha-512",
+    "argon2id",
+    "scrypt",
+}
+
+
+@dataclass
+class AltchaChallenge:
+    """One Altcha (altcha.org) proof-of-work challenge.
+
+    The v3 shape is::
+
+        {"parameters": {"algorithm": "SHA-256", "nonce": "...", "salt": "...",
+                        "cost": 5000, "keyLength": 32, "keyPrefix": "00"},
+         "signature": "..."}
+
+    and the work is ``SHA256^cost(salt || nonce || counter)``, truncated to
+    ``keyLength`` bytes; a proof is valid when the key starts with
+    ``keyPrefix``. The counter is a big-endian u32 in v3 and decimal text in
+    the v1 format.
+
+    A v1 challenge (``{algorithm, challenge, salt, signature}``) is converted
+    exactly the way the widget itself converts it: ``challenge`` becomes the
+    prefix, the old salt's bytes become the nonce, the salt is empty, ``cost``
+    is 1 and the counter is decimal.
+
+    Only SHA-256 is implemented here; SHA-384, SHA-512, PBKDF2, Argon2id and
+    Scrypt raise :class:`UnsupportedAlgorithm`.
+    """
+
+    algorithm: str
+    nonce_hex: str
+    salt_hex: str
+    cost: int
+    key_length: int
+    key_prefix: str
+    counter_mode: str = "uint32"
+    version: int = 3
+    signature: str | None = None
+    expires_at: float | None = None
+    parameters: dict[str, Any] = field(default_factory=dict)
+    salt_text: str | None = None
+
+    @staticmethod
+    def _check_algorithm(algorithm: str) -> None:
+        if algorithm.strip().lower() == "sha-256":
+            return
+        why = (
+            "; this port implements SHA-256 only"
+            if algorithm.strip().lower() in _ALTCHA_UNPORTED
+            else ""
+        )
+        raise UnsupportedAlgorithm(f"unsupported Altcha algorithm {algorithm!r}{why}")
+
+    @classmethod
+    def from_challenge(cls, payload: dict[str, Any]) -> "AltchaChallenge":
+        """Parse a v3 challenge (or a wrapped widget payload, or a v1 one)."""
+        if not isinstance(payload, dict):
+            raise ChallengeError(
+                f"Altcha challenge must be a JSON object, got {type(payload).__name__}"
+            )
+
+        # A recorded widget payload is {"challenge": {...}, "solution": {...}}.
+        obj = payload
+        if isinstance(obj.get("challenge"), dict):
+            obj = obj["challenge"]
+
+        params = obj.get("parameters")
+        if isinstance(params, dict):
+            algorithm = str(params.get("algorithm", "SHA-256"))
+            cls._check_algorithm(algorithm)
+            try:
+                nonce = str(params["nonce"])
+                salt = str(params["salt"])
+                prefix = str(params["keyPrefix"])
+            except KeyError as exc:
+                raise ChallengeError(
+                    f"Altcha challenge is missing {exc.args[0]!r}"
+                ) from exc
+            expires = params.get("expiresAt")
+            return cls(
+                algorithm=algorithm,
+                nonce_hex=nonce,
+                salt_hex=salt,
+                cost=int(params.get("cost", 1)),
+                key_length=int(params.get("keyLength", 32)),
+                key_prefix=prefix,
+                signature=obj.get("signature"),
+                expires_at=float(expires) if expires is not None else None,
+                # Keep the issued parameters byte-for-byte: the server's HMAC
+                # covers this object, so a normalised copy would fail it.
+                parameters=dict(params),
+            )
+
+        if "challenge" in obj and "salt" in obj:
+            algorithm = str(obj.get("algorithm", "SHA-256"))
+            cls._check_algorithm(algorithm)
+            salt_text = str(obj["salt"])
+            prefix = str(obj["challenge"])
+            nonce_hex = salt_text.encode("utf-8").hex()
+            return cls(
+                algorithm=algorithm,
+                nonce_hex=nonce_hex,
+                salt_hex="",
+                cost=1,
+                key_length=ALTCHA_MAX_KEY,
+                key_prefix=prefix,
+                counter_mode="string",
+                version=1,
+                signature=obj.get("signature"),
+                salt_text=salt_text,
+                parameters={
+                    "algorithm": algorithm,
+                    "nonce": nonce_hex,
+                    "salt": "",
+                    "cost": 1,
+                    "keyLength": ALTCHA_MAX_KEY,
+                    "keyPrefix": prefix,
+                },
+            )
+
+        raise ChallengeError(f"unrecognised Altcha challenge: {payload!r}")
+
+    def solve(
+        self,
+        solver: AnubisSolver,
+        *,
+        threads: int | None = None,
+        budget_ms: float | None = None,
+    ) -> "AltchaSolution":
+        counter, key, elapsed_ms = solver.altcha_solve(
+            self.nonce_hex,
+            self.salt_hex,
+            self.cost,
+            self.key_length,
+            self.key_prefix,
+            self.counter_mode == "string",
+            threads=threads,
+            budget_ms=budget_ms,
+        )
+        return AltchaSolution(
+            challenge=self,
+            counter=counter,
+            derived_key=key,
+            elapsed_ms=elapsed_ms,
+        )
+
+
+@dataclass
+class AltchaSolution:
+    """A solved Altcha challenge, ready to submit as the widget payload."""
+
+    challenge: AltchaChallenge
+    counter: int
+    derived_key: str
+    elapsed_ms: float
+
+    def verify(self, solver: AnubisSolver) -> bool:
+        """Re-check this proof the way a server would (prefix + derived key)."""
+        return solver.altcha_verify(
+            self.challenge.nonce_hex,
+            self.challenge.salt_hex,
+            self.challenge.cost,
+            self.challenge.key_length,
+            self.challenge.key_prefix,
+            int(self.counter),
+            self.derived_key,
+            self.challenge.counter_mode == "string",
+        )
+
+    def payload(self) -> dict[str, Any]:
+        """The JSON body the widget submits (and the server verifies)."""
+        if self.challenge.version == 1:
+            body: dict[str, Any] = {
+                "algorithm": self.challenge.algorithm,
+                "challenge": self.challenge.key_prefix,
+                "number": int(self.counter),
+                "salt": self.challenge.salt_text or "",
+                "took": float(self.elapsed_ms),
+            }
+            if self.challenge.signature is not None:
+                body["signature"] = self.challenge.signature
+            return body
+
+        challenge: dict[str, Any] = {
+            "parameters": dict(self.challenge.parameters),
+        }
+        if self.challenge.signature is not None:
+            challenge["signature"] = self.challenge.signature
+        return {
+            "challenge": challenge,
+            "solution": {
+                "counter": int(self.counter),
+                "derivedKey": self.derived_key,
+                "time": float(self.elapsed_ms),
+            },
+        }
+
+    def payload_base64(self) -> str:
+        """The payload as the base64 string the widget puts in its hidden field."""
+        raw = json.dumps(self.payload(), separators=(",", ":")).encode("utf-8")
+        return base64.b64encode(raw).decode("ascii")
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -2620,6 +2961,12 @@ def _main(argv: list[str]) -> int:
         default=None,
         help="solve an mCaptcha config for SITEKEY at the given origin and print the token",
     )
+    parser.add_argument(
+        "--altcha",
+        metavar="FILE",
+        default=None,
+        help='solve an Altcha challenge JSON from FILE ("-" reads stdin) and print the payload',
+    )
     args = parser.parse_args(argv)
 
     if args.affinity is not None:
@@ -2648,8 +2995,25 @@ def _main(argv: list[str]) -> int:
         print(json.dumps(solver.get_backends(), indent=2, sort_keys=True))
         if args.url is None:
             return 0
-    if args.url is None:
-        parser.error("the url argument is required unless --backends/--benchmark/--autotune/--set-backend is used")
+    if args.url is None and args.altcha is None:
+        parser.error(
+            "the url argument is required unless --backends/--benchmark/"
+            "--autotune/--set-backend/--altcha is used"
+        )
+
+    if args.altcha is not None:
+        try:
+            raw = sys.stdin.read() if args.altcha == "-" else Path(args.altcha).read_text()
+            payload = json.loads(raw)
+        except (OSError, ValueError) as exc:
+            parser.error(f"cannot read the Altcha challenge: {exc}")
+        challenge = AltchaChallenge.from_challenge(payload)
+        solution = challenge.solve(
+            AnubisSolver(lib_path=args.lib, threads=args.threads)
+        )
+        print(json.dumps(solution.payload(), indent=2, sort_keys=True))
+        print(solution.payload_base64())
+        return 0
 
     if args.mcaptcha is not None:
         client = MCaptchaClient(

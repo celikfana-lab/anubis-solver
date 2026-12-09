@@ -20,12 +20,12 @@ Run from the repository root:
 
     python3 tools/gen_ps1_sha256.py
 
-It rewrites src/ps1/sha256_ps1_rounds.h, which is checked in.
+It rewrites src/sony/ps1/sha256_ps1_rounds.h, which is checked in.
 """
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "src" / "ps1" / "sha256_ps1_rounds.h"
+OUT = ROOT / "src" / "sony" / "ps1" / "sha256_ps1_rounds.h"
 
 STATE = ["a", "b", "c", "d", "e", "f", "g", "h"]
 

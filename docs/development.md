@@ -46,6 +46,7 @@ Zero, `vulkan/vulkan.h` for Vulkan.
 
 ```bash
 python3 tests/test_core.py          # hashing, solve+verify for every algorithm
+python3 tests/test_altcha.py        # Altcha v3/v1: altcha's vectors + hashlib
 python3 tests/test_local.py         # against a local Anubis instance
 python3 tests/test_versions.py      # every known Anubis git tag
 python3 tests/test_cve_2026_62314.py

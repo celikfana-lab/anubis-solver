@@ -1519,7 +1519,8 @@ static int batch_meatrider(const batch_ctx *c, uint64_t nonce, uint32_t stride,
 enum solve_mode {
     MODE_NIBBLES = 0,
     MODE_BITS = 1,
-    MODE_TARGET = 2       /* digest[0..16] as u128 >= job->target */
+    MODE_TARGET = 2,      /* digest[0..16] as u128 >= job->target */
+    MODE_PREFIX = 3       /* digest starts with job->prefix (Altcha) */
 };
 
 typedef struct {
@@ -1529,7 +1530,11 @@ typedef struct {
     int difficulty;
     int threads;
     uint64_t nonce_start;   /* first candidate per worker (mCaptcha uses 1) */
+    uint64_t nonce_limit;   /* 0 = 2^32-1; Altcha string counters go higher */
     uint8_t target[16];     /* MODE_TARGET: big-endian u128 floor, inclusive */
+    uint8_t prefix[32];     /* MODE_PREFIX: digest prefix, whole bytes */
+    int prefix_len;
+    int prefix_nibble;      /* 0..15 when the hex prefix is odd, else -1 */
     unsigned check_mask;    /* deadline check cadence: 0 = every iteration */
     int batch_kind;         /* BATCH_* fast path, 0 = scalar only */
     int batch_lanes;        /* 8 (AVX2) or 16 (AVX-512) */
@@ -1551,10 +1556,23 @@ typedef struct {
 
 /* A hit test for one digest. MODE_BITS counts leading zero bits; MODE_TARGET
  * compares the first 16 bytes, read as a big-endian u128, against the target.
- * The comparison is inclusive: mCaptcha accepts score >= target. */
+ * The comparison is inclusive: mCaptcha accepts score >= target. MODE_PREFIX
+ * compares the first prefix_len digest bytes, plus one nibble when the
+ * challenge's hex prefix has an odd length. */
 static inline int digest_ok(const solve_job *job, const uint8_t digest[32]) {
     if (job->mode == MODE_TARGET) {
         return memcmp(digest, job->target, 16) >= 0;
+    }
+    if (job->mode == MODE_PREFIX) {
+        if (job->prefix_len > 0 &&
+            memcmp(digest, job->prefix, (size_t)job->prefix_len) != 0) {
+            return 0;
+        }
+        if (job->prefix_nibble >= 0 &&
+            (digest[job->prefix_len] >> 4) != job->prefix_nibble) {
+            return 0;
+        }
+        return 1;
     }
     return bits_ok(digest, job->difficulty);
 }
@@ -1626,6 +1644,7 @@ static void worker_loop(solve_job *job, int tid) {
         }
     } else {
         uint64_t nonce = (uint64_t)tid + job->nonce_start;
+        uint64_t limit = job->nonce_limit ? job->nonce_limit : 0xffffffffull;
 
         for (;;) {
             if (job->stop) {
@@ -1689,7 +1708,7 @@ static void worker_loop(solve_job *job, int tid) {
                 }
             }
 
-            if (nonce > 0xffffffffull) {
+            if (nonce > limit) {
                 return;
             }
             if (job->hash(job->hash_ctx, nonce, digest) != 0) {
@@ -1709,7 +1728,7 @@ static void worker_loop(solve_job *job, int tid) {
             }
 
             nonce += (uint64_t)job->threads;
-            if (nonce > 0xffffffffull) {
+            if (nonce > limit) {
                 return;
             }
 
@@ -5504,6 +5523,302 @@ int anubis_mcaptcha_verify(const char *salt, const char *string,
     u128_to_dec_be(digest, score);
     return strcmp(score, result) == 0 ? ANUBIS_OK : ANUBIS_ERR_UNSOLVED;
 }
+
+/* ------------------------------------------------------------------ */
+/* Altcha SHA-256 proof of work                                        */
+/*                                                                     */
+/* Altcha (altcha.org, MIT) is a self-hosted CAPTCHA. Its v3 challenge  */
+/* is a set of parameters plus an HMAC signature:                       */
+/*                                                                     */
+/*   password = nonce || counter        (counter: big-endian u32, or    */
+/*   key      = SHA256^k(salt || password)   decimal text in v1 mode)   */
+/*   valid    = key starts with keyPrefix                               */
+/*                                                                     */
+/* `cost` is the number of hash rounds, and the derived key is          */
+/* truncated to keyLength bytes (32 at most with SHA-256). Only         */
+/* SHA-256 is implemented; a caller must reject SHA-384/512, PBKDF2,    */
+/* Argon2id and Scrypt challenges before calling (the Python layer      */
+/* raises UnsupportedAlgorithm for them).                               */
+/*                                                                     */
+/* The v1 wire format folds into the same equation: the old             */
+/* `challenge` is the keyPrefix, `salt?query` is the nonce (its bytes   */
+/* as text), the salt is empty, cost is 1 and the counter is decimal.   */
+/* That is how the widget itself converts a v1 challenge, so a v1       */
+/* issue is solved by the same search with string_counter=1.            */
+/* ------------------------------------------------------------------ */
+
+#define ALTCHA_MAX_PART 256                 /* nonce or salt bytes */
+#define ALTCHA_MAX_BUF  (ALTCHA_MAX_PART * 2)
+
+typedef struct {
+    uint8_t base[ALTCHA_MAX_BUF];   /* salt || nonce */
+    size_t base_len;
+    uint32_t cost;
+    int string_counter;
+    uint8_t prefix[32];
+    int prefix_len;                 /* whole prefix bytes */
+    int prefix_nibble;              /* odd hex digit, or -1 */
+} altcha_ctx;
+
+static int altcha_hex_value(int ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
+}
+
+/* keyPrefix is hex of any length up to the digest size; an odd length means
+ * the last nibble is the high half of the next digest byte. */
+static int altcha_prefix(altcha_ctx *ctx, const char *key_prefix,
+                         uint32_t key_length) {
+    size_t n = key_prefix ? strlen(key_prefix) : 0;
+    size_t i;
+
+    ctx->prefix_len = 0;
+    ctx->prefix_nibble = -1;
+    if (key_prefix == NULL) {
+        return ANUBIS_OK;
+    }
+    if (n == 0 || n > 64 || n > (size_t)key_length * 2) {
+        return ANUBIS_ERR_ARG;
+    }
+    memset(ctx->prefix, 0, sizeof(ctx->prefix));
+    for (i = 0; i < n / 2; i++) {
+        int hi = altcha_hex_value((unsigned char)key_prefix[2 * i]);
+        int lo = altcha_hex_value((unsigned char)key_prefix[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            return ANUBIS_ERR_ARG;
+        }
+        ctx->prefix[i] = (uint8_t)((hi << 4) | lo);
+    }
+    ctx->prefix_len = (int)(n / 2);
+    ctx->prefix_nibble = -1;
+    if (n & 1) {
+        int hi = altcha_hex_value((unsigned char)key_prefix[n - 1]);
+        if (hi < 0) {
+            return ANUBIS_ERR_ARG;
+        }
+        ctx->prefix_nibble = hi;
+    }
+    return ANUBIS_OK;
+}
+
+static int altcha_init(altcha_ctx *ctx, const char *nonce_hex,
+                       const char *salt_hex, uint32_t cost,
+                       int string_counter, const char *key_prefix,
+                       uint32_t key_length) {
+    uint8_t nonce[ALTCHA_MAX_PART];
+    uint8_t salt[ALTCHA_MAX_PART];
+    size_t nlen = 0;
+    size_t slen = 0;
+    int rc;
+
+    if (!nonce_hex || !salt_hex) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (key_length == 0) {
+        key_length = 32;
+    }
+    memset(ctx, 0, sizeof(*ctx));
+    rc = hex_decode(nonce_hex, nonce, sizeof(nonce), &nlen);
+    if (rc != ANUBIS_OK) {
+        return ANUBIS_ERR_ARG;
+    }
+    rc = hex_decode(salt_hex, salt, sizeof(salt), &slen);
+    if (rc != ANUBIS_OK) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (slen + nlen > sizeof(ctx->base)) {
+        return ANUBIS_ERR_ARG;
+    }
+    memcpy(ctx->base, salt, slen);
+    memcpy(ctx->base + slen, nonce, nlen);
+    ctx->base_len = slen + nlen;
+    ctx->cost = cost == 0 ? 1 : cost;
+    ctx->string_counter = string_counter != 0;
+    return altcha_prefix(ctx, key_prefix, key_length);
+}
+
+/* One candidate's derived key: SHA256^k(salt || nonce || counter). */
+static int altcha_hash(void *vctx, uint64_t counter, uint8_t out[32]) {
+    altcha_ctx *c = (altcha_ctx *)vctx;
+    uint8_t msg[ALTCHA_MAX_BUF + 24];
+    sha256_ctx s;
+    size_t len = c->base_len;
+    uint32_t i;
+
+    memcpy(msg, c->base, c->base_len);
+    if (c->string_counter) {
+        char num[24];
+        int n = u64_to_dec(counter, num);
+        memcpy(msg + len, num, (size_t)n);
+        len += (size_t)n;
+    } else {
+        uint32_t v = (uint32_t)counter;
+        msg[len++] = (uint8_t)(v >> 24);
+        msg[len++] = (uint8_t)(v >> 16);
+        msg[len++] = (uint8_t)(v >> 8);
+        msg[len++] = (uint8_t)v;
+    }
+
+    sha256_init(&s);
+    sha256_update(&s, msg, len);
+    sha256_final(&s, out);
+    for (i = 1; i < c->cost; i++) {
+        sha256_init(&s);
+        sha256_update(&s, out, 32);
+        sha256_final(&s, out);
+    }
+    return 0;
+}
+
+/* Bytes of the reported key: SHA-256 gives 32, keyLength may ask for fewer. */
+static size_t altcha_key_bytes(uint32_t key_length) {
+    return key_length == 0 || key_length > 32 ? 32 : (size_t)key_length;
+}
+
+/* Derive one counter's key without searching. out_key_hex needs 65 bytes. */
+ANUBIS_EXPORT
+int anubis_altcha_derive(const char *nonce_hex, const char *salt_hex,
+                         uint32_t cost, uint32_t key_length,
+                         int string_counter, uint64_t counter,
+                         char *out_key_hex, size_t key_cap) {
+    altcha_ctx ctx;
+    uint8_t digest[32];
+    size_t key_len = altcha_key_bytes(key_length);
+    int rc;
+
+    if (!out_key_hex || key_cap < key_len * 2 + 1) {
+        return ANUBIS_ERR_ARG;
+    }
+    rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
+                     NULL, key_length);
+    if (rc != ANUBIS_OK) {
+        return rc;
+    }
+    if (altcha_hash(&ctx, counter, digest) != 0) {
+        return ANUBIS_ERR_INTERNAL;
+    }
+    to_hex(digest, key_len, out_key_hex);
+    return ANUBIS_OK;
+}
+
+/* Search counters from 0 for one whose key starts with keyPrefix. */
+ANUBIS_EXPORT
+int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
+                        uint32_t cost, uint32_t key_length,
+                        const char *key_prefix, int string_counter,
+                        int threads, double budget_ms,
+                        uint64_t *out_counter, char *out_key_hex,
+                        size_t key_cap, double *out_ms) {
+    solve_job job;
+    altcha_ctx ctx;
+    size_t key_len = altcha_key_bytes(key_length);
+    uint64_t counter = 0;
+    char full[65];
+    int rc;
+
+    if (!out_counter || !out_key_hex || key_cap < key_len * 2 + 1) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (!key_prefix || key_prefix[0] == '\0') {
+        return ANUBIS_ERR_ARG;
+    }
+    rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
+                     key_prefix, key_length);
+    if (rc != ANUBIS_OK) {
+        return rc;
+    }
+
+    memset(&job, 0, sizeof(job));
+    job.mode = MODE_PREFIX;
+    job.hash = altcha_hash;
+    job.hash_ctx = &ctx;
+    job.check_mask = 0x3ff;
+    job.threads = threads;
+    if (job.threads < 1) {
+        job.threads = 1;
+    }
+    if (job.threads > 256) {
+        job.threads = 256;
+    }
+    job.nonce_start = 0;
+    /* v3 counts in a u32; v1 counts in decimal text up to 2^53-1, the
+     * largest integer a JavaScript number encodes exactly. */
+    job.nonce_limit = string_counter ? 9007199254740991ull : 0xffffffffull;
+    job.prefix_len = ctx.prefix_len;
+    job.prefix_nibble = ctx.prefix_nibble;
+    memcpy(job.prefix, ctx.prefix, sizeof(job.prefix));
+    if (budget_ms > 0.0) {
+        job.deadline = now_seconds() + budget_ms / 1000.0;
+    }
+
+    rc = run_search(&job, &counter, full, out_ms);
+    if (rc != ANUBIS_OK) {
+        return rc;
+    }
+    if (!digest_ok(&job, job.digest)) {
+        return ANUBIS_ERR_INTERNAL;
+    }
+    to_hex(job.digest, key_len, out_key_hex);
+    *out_counter = counter;
+    return ANUBIS_OK;
+}
+
+/* Re-check a (counter, key) pair: the key must be the derived one and must
+ * satisfy the prefix. A NULL/empty key checks the prefix alone. */
+ANUBIS_EXPORT
+int anubis_altcha_verify(const char *nonce_hex, const char *salt_hex,
+                         uint32_t cost, uint32_t key_length,
+                         const char *key_prefix, int string_counter,
+                         uint64_t counter, const char *key_hex) {
+    altcha_ctx ctx;
+    solve_job check;
+    uint8_t digest[32];
+    size_t key_len = altcha_key_bytes(key_length);
+    size_t i;
+    int rc;
+
+    if (!key_prefix || key_prefix[0] == '\0') {
+        return ANUBIS_ERR_ARG;
+    }
+    rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
+                     key_prefix, key_length);
+    if (rc != ANUBIS_OK) {
+        return rc;
+    }
+    if (altcha_hash(&ctx, counter, digest) != 0) {
+        return ANUBIS_ERR_INTERNAL;
+    }
+
+    memset(&check, 0, sizeof(check));
+    check.mode = MODE_PREFIX;
+    check.prefix_len = ctx.prefix_len;
+    check.prefix_nibble = ctx.prefix_nibble;
+    memcpy(check.prefix, ctx.prefix, sizeof(check.prefix));
+    if (!digest_ok(&check, digest)) {
+        return ANUBIS_ERR_UNSOLVED;
+    }
+
+    if (key_hex != NULL && key_hex[0] != '\0') {
+        char expected[65];
+        if (strlen(key_hex) != key_len * 2) {
+            return ANUBIS_ERR_UNSOLVED;
+        }
+        to_hex(digest, key_len, expected);
+        for (i = 0; i < key_len * 2; i++) {
+            int a = key_hex[i];
+            if (a >= 'A' && a <= 'F') {
+                a = a - 'A' + 'a';
+            }
+            if (a != expected[i]) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
+        }
+    }
+    return ANUBIS_OK;
+}
+
 
 /* ------------------------------------------------------------------ */
 /* Provider detection: Anubis or CrowdSec?                            */

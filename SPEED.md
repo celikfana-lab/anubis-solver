@@ -1055,7 +1055,7 @@ head -c 68 /dev/zero | ./src/brainfuck/fastbf src/brainfuck/sha256.b | xxd -p -c
 The Scratch section above is the slow end of *software*. This is the slow end of
 *hardware that shipped*: a retail PlayStation 1, a MIPS R3000A at 33.8688 MHz with
 2 MB of RAM and a 4 KB instruction cache, booting the solver from a CD-R. The port
-lives in [`src/ps1/`](src/ps1/).
+lives in [`src/sony/ps1/`](src/sony/ps1/).
 
 | | |
 |---|---:|
@@ -1111,7 +1111,7 @@ draw (3.7%), not a bug. The display now says `more (past avg)` instead of sittin
 Verify the console's arithmetic on a PC, with no SDK and no console:
 
 ```bash
-cd src/ps1 && make hosttest   # 8 known-answer vectors, a scan at every difficulty, the response formatter
+cd src/sony/ps1 && make hosttest   # 8 known-answer vectors, a scan at every difficulty, the response formatter
 ```
 
 The console runs the same self-test at boot and refuses to mine if any vector
@@ -1120,7 +1120,7 @@ somebody's proof of work.
 
 ## SHA-256 on a PlayStation 2 (the same slow end, one generation later)
 
-The PS1 port's successor lives in [`src/ps2/`](src/ps2/): a retail PAL console,
+The PS1 port's successor lives in [`src/sony/ps2/`](src/sony/ps2/): a retail PAL console,
 the Emotion Engine (MIPS R5900 at 294.912 MHz) running ps2sdk, a PS1-style
 640x448 UI on libdraw, and the same one-block solver.
 
@@ -1203,8 +1203,8 @@ vector, and the solve screen compares the result against a hardcoded nonce and
 response table for difficulties 1..32, refusing to report a pass it did not earn.
 
 ```bash
-cd src/ps2 && make hosttest       # the scalar core's known-answer vectors, on this machine
-cd src/ps2 && make hosttest-mmi   # the MMI wrapper + the generated asm in a 128-bit model
+cd src/sony/ps2 && make hosttest       # the scalar core's known-answer vectors, on this machine
+cd src/sony/ps2 && make hosttest-mmi   # the MMI wrapper + the generated asm in a 128-bit model
 ```
 
 ## SHA-256 on an ESP32-S3 (the one-block hardware engine)

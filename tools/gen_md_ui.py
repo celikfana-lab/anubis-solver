@@ -3,12 +3,12 @@
 
 Outputs (all checked in, all indexed to a 16-colour palette):
 
-    src/md/res/ui/bg_entry.png     320x224
-    src/md/res/ui/bg_diff.png      320x224
-    src/md/res/ui/bg_solve.png     320x224
-    src/md/res/ui/bg_done.png      320x224
-    src/md/res/ui/bigdigits.png    240x32   (ten 24x32 digits, 3x4 tiles)
-    src/md/res/ui/ui_tiles.png     16x8     (solid gold / dark amber tiles)
+    src/sega/md/res/ui/bg_entry.png     320x224
+    src/sega/md/res/ui/bg_diff.png      320x224
+    src/sega/md/res/ui/bg_solve.png     320x224
+    src/sega/md/res/ui/bg_done.png      320x224
+    src/sega/md/res/ui/bigdigits.png    240x32   (ten 24x32 digits, 3x4 tiles)
+    src/sega/md/res/ui/ui_tiles.png     16x8     (solid gold / dark amber tiles)
 
 The code overlays the SGDK 8x8 font on BG_A; these images are BG_B. Keeping
 the layout here means the C file only has to draw values, not chrome.
@@ -26,7 +26,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "src" / "md" / "res" / "ui"
+OUT = ROOT / "src" / "sega" / "md" / "res" / "ui"
 
 W, H = 320, 224
 

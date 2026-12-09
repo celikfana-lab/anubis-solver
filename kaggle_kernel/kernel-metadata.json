@@ -1,0 +1,13 @@
+{
+  "id": "monktelv31/anubis-solver-t4-benchmark",
+  "title": "Anubis Solver T4 Benchmark",
+  "code_file": "benchmark.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": []
+}

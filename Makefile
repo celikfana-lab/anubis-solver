@@ -449,6 +449,7 @@ test: $(LIB) test-tpu
 	python3 tests/test_crowdsec.py
 	python3 tests/test_goaway.py
 	python3 tests/test_mcaptcha.py
+	python3 tests/test_altcha.py
 
 # First contact with an Intel VPU/NPU ("Versatile Processing Unit", the
 # Meteor Lake+ neural accelerator): does Level Zero see one, and does its

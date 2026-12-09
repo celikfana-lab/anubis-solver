@@ -41,6 +41,8 @@ bindings/rust/target/
 # vendored trees from upstream checkouts; not part of this repository
 /3rd_party/curl_cffi/
 /3rd_party/quickjs/
+# Altcha JS reference checkout, not part of this tree
+/altcha/
 /betterAnusbis/3rd_party/
 
 # standalone TPU backend self-test binary (src/google/tpu/Makefile)
@@ -58,7 +60,7 @@ blog/public/
 web/blog/
 
 # ps2 port output
-src/ps2/anubis-solver.elf
-src/ps2/anubis-solver-scalar.elf
-src/ps2/anubis-solver-test.elf
+src/sony/ps2/anubis-solver.elf
+src/sony/ps2/anubis-solver-scalar.elf
+src/sony/ps2/anubis-solver-test.elf
 3rd_party/malbolge20-interpreter/malbolge20

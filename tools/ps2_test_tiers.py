@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Print the first nonce and digest for the PS2 test vector at every difficulty.
 
-The PS2 port hardcodes this table (src/ps2/main.c, TEST_ANSWERS), so it can
+The PS2 port hardcodes this table (src/sony/ps2/main.c, TEST_ANSWERS), so it can
 check a solve without asking a human to compare 64 hex digits on a TV. This
 script is how those values were produced; it takes a while at the top tiers.
 
     python3 tools/ps2_test_tiers.py [--c]
 
-The `--c` form prints the C initializer for src/ps2/main.c.
+The `--c` form prints the C initializer for src/sony/ps2/main.c.
 """
 
 import os

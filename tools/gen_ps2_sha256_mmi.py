@@ -6,7 +6,7 @@ SHA-256 is a natural fit when four nonces are hashed at once: the state,
 the message schedule and the round function are identical in every lane,
 and `paddw` gives the mod-2^32 adds for free.
 
-This emits src/ps2/sha256_mmi.S. The generated function is
+This emits src/sony/ps2/sha256_mmi.S. The generated function is
 
     void ps2_sha4_mmi(const uint32_t wvec[16][4],   // a0, block words, 4 lanes
                       uint32_t out[4][8],            // a1, 8 digest words x 4
@@ -225,8 +225,8 @@ emit("\t.set reorder")
 emit("\t.end ps2_sha4_mmi")
 emit("")
 
-with open("src/ps2/sha256_mmi.S", "w") as f:
+with open("src/sony/ps2/sha256_mmi.S", "w") as f:
     f.write("\n".join(lines))
 
-print(f"wrote src/ps2/sha256_mmi.S ({len(lines)} lines)")
+print(f"wrote src/sony/ps2/sha256_mmi.S ({len(lines)} lines)")
 print("K vectors are in sha256_ps2_mmi.c; this file only reads them through $gp.")

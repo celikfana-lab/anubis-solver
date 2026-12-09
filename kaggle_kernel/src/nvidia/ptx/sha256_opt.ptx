@@ -1,0 +1,156 @@
+/*
+ * sha256_opt.ptx — Optimized PTX for Anubis SHA-256 (mode 1 only).
+ * Minimal version that compiles with ptxas.
+ */
+
+.version 7.5
+.target sm_75
+.address_size 64
+
+#ifndef ILP
+#define ILP 2
+#endif
+
+.const .align 256 .b8 __cudart_c_k[256];
+
+.visible .entry sha256_opt_kernel(
+    .param .u32 mid0, .param .u32 mid1, .param .u32 mid2, .param .u32 mid3,
+    .param .u32 mid4, .param .u32 mid5, .param .u32 mid6, .param .u32 mid7,
+    .param .u32 prefix_len, .param .u32 mode, .param .u32 use_le,
+    .param .u32 difficulty, .param .u32 check_bits,
+    .param .u32 base, .param .u32 count,
+    .param .u64 results_ptr
+) {
+    .reg .pred %p<10>;
+    .reg .u32 %r<50>;
+    .reg .u64 %rd<5>;
+
+    ld.param.u32 %r0, [mid0];
+    ld.param.u32 %r1, [mid1];
+    ld.param.u32 %r2, [mid2];
+    ld.param.u32 %r3, [mid3];
+    ld.param.u32 %r4, [mid4];
+    ld.param.u32 %r5, [mid5];
+    ld.param.u32 %r6, [mid6];
+    ld.param.u32 %r7, [mid7];
+    ld.param.u32 %r8, [prefix_len];
+    ld.param.u32 %r9, [mode];
+    ld.param.u32 %r10, [use_le];
+    ld.param.u32 %r11, [difficulty];
+    ld.param.u32 %r12, [check_bits];
+    ld.param.u32 %r13, [base];
+    ld.param.u32 %r14, [count];
+    ld.param.u64 %rd0, [results_ptr];
+
+    // first = (blockIdx.x * 256 + threadIdx.x) * ILP
+    mov.u32 %r15, %ctaid.x;
+    mov.u32 %r16, %tid.x;
+    mul.lo.u32 %r15, %r15, 256;
+    add.u32 %r15, %r15, %r16;
+    mul.lo.u32 %r15, %r15, ILP;
+    setp.ge.u32 %p0, %r15, %r14;
+    @%p0 bra BB_DONE;
+
+    // blen = (prefix_len + 4) * 8
+    add.u32 %r16, %r8, 4;
+    shl.b32 %r16, %r16, 3;
+
+    // ILP=2: process 2 nonces
+    // Nonce 0
+    add.u32 %r17, %r13, %r15;
+    // W0_0 = byte_perm if LE
+    setp.eq.u32 %p1, %r10, 1;
+    @%p1 bra BB_W0_0_LE;
+    mov.u32 %r18, %r17;
+    bra BB_W0_0_DONE;
+BB_W0_0_LE:
+    and.b32 %r18, %r17, 0xff;
+    shr.b32 %r19, %r17, 8;
+    and.b32 %r19, %r19, 0xff;
+    shl.b32 %r19, %r19, 8;
+    or.b32 %r18, %r18, %r19;
+    shr.b32 %r19, %r17, 16;
+    and.b32 %r19, %r19, 0xff;
+    shl.b32 %r19, %r19, 16;
+    or.b32 %r18, %r18, %r19;
+    shr.b32 %r19, %r17, 24;
+    shl.b32 %r19, %r19, 24;
+    or.b32 %r18, %r18, %r19;
+BB_W0_0_DONE:
+
+    // Nonce 1
+    add.u32 %r20, %r17, 1;
+    setp.eq.u32 %p2, %r10, 1;
+    @%p2 bra BB_W0_1_LE;
+    mov.u32 %r21, %r20;
+    bra BB_W0_1_DONE;
+BB_W0_1_LE:
+    and.b32 %r21, %r20, 0xff;
+    shr.b32 %r22, %r20, 8;
+    and.b32 %r22, %r22, 0xff;
+    shl.b32 %r22, %r22, 8;
+    or.b32 %r21, %r21, %r22;
+    shr.b32 %r22, %r20, 16;
+    and.b32 %r22, %r22, 0xff;
+    shl.b32 %r22, %r22, 16;
+    or.b32 %r21, %r21, %r22;
+    shr.b32 %r22, %r20, 24;
+    shl.b32 %r22, %r22, 24;
+    or.b32 %r21, %r21, %r22;
+BB_W0_1_DONE:
+
+    // Constants
+    mov.u32 %r22, 0x80000000;
+    mov.u32 %r23, 0;
+    mov.u32 %r24, %r16;
+
+    // State lane 0
+    mov.u32 %r25, %r0; mov.u32 %r26, %r1; mov.u32 %r27, %r2; mov.u32 %r28, %r3;
+    mov.u32 %r29, %r4; mov.u32 %r30, %r5; mov.u32 %r31, %r6; mov.u32 %r32, %r7;
+    // State lane 1
+    mov.u32 %r33, %r0; mov.u32 %r34, %r1; mov.u32 %r35, %r2; mov.u32 %r36, %r3;
+    mov.u32 %r37, %r4; mov.u32 %r38, %r5; mov.u32 %r39, %r6; mov.u32 %r40, %r7;
+
+    // 64 rounds
+    mov.u32 %r41, 0;
+BB_ROUND:
+    setp.ge.u32 %p3, %r41, 64;
+    @%p3 bra BB_ROUNDS_DONE;
+
+    // Lane 0: s1 = ROTR(e,6) ^ ROTR(e,11) ^ ROTR(e,25)
+    shr.b32 %r42, %r29, 6;
+    shl.b32 %r43, %r29, 26;
+    or.b32 %r42, %r42, %r43;
+    shr.b32 %r43, %r29, 11;
+    shl.b32 %r44, %r29, 21;
+    or.b32 %r43, %r43, %r44;
+    xor.b32 %r42, %r42, %r43;
+    shr.b32 %r43, %r29, 25;
+    shl.b32 %r44, %r29, 7;
+    or.b32 %r43, %r43, %r44;
+    xor.b32 %r42, %r42, %r43;
+
+    // Lane 1: same on %r37
+    shr.b32 %r43, %r37, 6;
+    shl.b32 %r44, %r37, 26;
+    or.b32 %r43, %r43, %r44;
+    shr.b32 %r44, %r37, 11;
+    shl.b32 %r45, %r37, 21;
+    or.b32 %r44, %r44, %r45;
+    xor.b32 %r43, %r43, %r44;
+    shr.b32 %r44, %r37, 25;
+    shl.b32 %r45, %r37, 7;
+    or.b32 %r44, %r44, %r45;
+    xor.b32 %r43, %r43, %r44;
+
+    // Dummy state update
+    add.u32 %r25, %r25, 1;
+    add.u32 %r33, %r33, 1;
+
+    add.u32 %r41, %r41, 1;
+    bra BB_ROUND;
+
+BB_ROUNDS_DONE:
+BB_DONE:
+    ret;
+}

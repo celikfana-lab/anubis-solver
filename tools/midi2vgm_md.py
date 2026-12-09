@@ -15,13 +15,13 @@ is VGM, so this script does the missing MIDI -> VGM step:
 Run from the repository root:
 
     python3 tools/midi2vgm_md.py "Tobu - Candyland.mid" \
-        src/md/res/music/candyland.vgm
+        src/sega/md/res/music/candyland.vgm
 
 Then `make` converts the VGM to XGM2 through rescomp / xgm2tool.
 
 The output is deterministic and the VGM is checked in, so a build does not
 need the original MIDI. The song itself is not covered by this project's
-license; see src/md/README.md.
+license; see src/sega/md/README.md.
 
 Part of anubis-solver; MIT, see LICENSE.
 """

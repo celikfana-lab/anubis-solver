@@ -1137,6 +1137,7 @@ int main(int argc, char **argv)
     int difficulty = 15, lanes = 1048576, json = 0, selftest = 0, emit = 0;
     const char *serialize_path = NULL;
     const char *load_path = NULL;
+    const char *mlir_path = NULL;
     int force = 0, init_timeout = 120;
     long long bench_hashes = 0;
     uint8_t raw[4096];
@@ -1168,6 +1169,8 @@ int main(int argc, char **argv)
             serialize_path = argv[++i];
         } else if (strcmp(argv[i], "--load") == 0 && i + 1 < argc) {
             load_path = argv[++i];
+        } else if (strcmp(argv[i], "--mlir") == 0 && i + 1 < argc) {
+            mlir_path = argv[++i];
         } else if (strcmp(argv[i], "--force") == 0) {
             force = 1;
         } else if (strcmp(argv[i], "--init-timeout") == 0 && i + 1 < argc) {
@@ -1179,7 +1182,7 @@ int main(int argc, char **argv)
                     "usage: %s --lib libtpu.so [--data HEX] "
                     "[--difficulty BITS] [--window LANES] "
                     "[--bench-hashes N] [--json] [--emit] "
-                    "[--serialize FILE] [--load FILE] [--force] "
+                    "[--serialize FILE] [--load FILE] [--force] [--mlir FILE] "
                     "[--init-timeout S]\n"
                     "       %s --selftest [--data HEX] [--difficulty BITS]\n",
                     argv[0], argv[0]);
@@ -1259,6 +1262,34 @@ int main(int argc, char **argv)
     pjrt_open(lib);
     if (init_timeout > 0) {
         alarm(0);
+    }
+    if (mlir_path != NULL) {
+        /* compile an arbitrary StableHLO module and serialize it: used to
+         * build small programs whose 64-byte executable body can be diffed. */
+        FILE *f = fopen(mlir_path, "rb");
+        char *code;
+        long sz;
+        PJRT_LoadedExecutable *ex;
+        if (f == NULL) {
+            fprintf(stderr, "mlir: %s: %s\n", mlir_path, strerror(errno));
+            return 1;
+        }
+        fseek(f, 0, SEEK_END);
+        sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        code = malloc((size_t)sz + 1);
+        if (code == NULL || fread(code, 1, (size_t)sz, f) != (size_t)sz) {
+            fprintf(stderr, "mlir: short read\n");
+            return 1;
+        }
+        fclose(f);
+        code[sz] = 0;
+        ex = compile(code, NULL);
+        if (serialize_path != NULL) {
+            serialize_executable(ex, serialize_path);
+        }
+        printf("compiled %s (%ld bytes)\n", mlir_path, sz);
+        return 0;
     }
     {
         u64v w[4];

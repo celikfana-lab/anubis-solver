@@ -66,6 +66,12 @@ STATE = ["a", "b", "c", "d", "e", "f", "g", "h"]
 # 2-input IMAD replacing a 3-input IADD3 costs one extra instruction but takes
 # a cycle off the ALU pipe, which is the binding constraint.
 IMAD_ADD = False
+# Target arch. The PTX version has to be new enough for the target: ptxas
+# rejects .version 7.5 with .target sm_120. sm_75 stays the default so the
+# checked-in kernels do not change.
+ARCH = "sm_75"
+PTX_VERSION = {"sm_75": "7.5", "sm_80": "7.8", "sm_86": "7.8",
+               "sm_90": "8.0", "sm_100": "8.7", "sm_120": "8.7"}
 # --imad-reg-only keeps the old behaviour (constants stay on IADD3); it exists
 # so the three variants can be A/B'd on hardware, not because it is better.
 IMAD_REG_ONLY = False
@@ -120,8 +126,8 @@ def generate(ilp: int, loop: bool = False) -> str:
         w(" * hoisted out of the loop.")
     w(" */")
     w("")
-    w(".version 7.5")
-    w(".target sm_75")
+    w(f".version {PTX_VERSION.get(ARCH, '7.5')}")
+    w(f".target {ARCH}")
     w(".address_size 64")
     w("")
     w(".visible .entry sha256_opt_kernel(")
@@ -368,11 +374,14 @@ def main():
                     help="emit adds as mad.lo.u32 with a runtime 1 so they "
                          "issue on the FMA pipe (adds a `one` kernel parameter); "
                          "covers the round constants too")
+    ap.add_argument("--arch", default="sm_75",
+                    help="PTX target: sm_75 (Turing) .. sm_120 (Blackwell)")
     ap.add_argument("--imad-reg-only", action="store_true",
                     help="with --imad-add, leave the K constant adds on IADD3 "
                          "(the previous behaviour, kept for A/B)")
     args = ap.parse_args()
-    global IMAD_ADD, IMAD_REG_ONLY
+    global IMAD_ADD, IMAD_REG_ONLY, ARCH
+    ARCH = args.arch
     IMAD_ADD = bool(args.imad_add)
     IMAD_REG_ONLY = bool(args.imad_reg_only)
     if IMAD_REG_ONLY and not IMAD_ADD:

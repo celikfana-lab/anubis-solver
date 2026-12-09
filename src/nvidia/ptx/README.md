@@ -430,6 +430,17 @@ Two consequences for anyone tuning this further:
   `colab/sha256_imad_colab.ipynb`, and use `AB_ROUNDS=3`: a 5 % effect does not
   survive the clock drift between sequential runs, and the harness samples
   `clocks.sm` late enough that a row caught mid-downclock looks fast per MHz.
+- **On Blackwell the same trick inverts, so do not ship it there.** ptxas 12.9
+  targeting `sm_120` produces 1392 instructions per hash at ILP=4 plain, 1416 at
+  ILP=2, and **1652** for the `--imad-add` variant — the trick adds 19%
+  instructions, which was worth paying only while the ALU was a separate,
+  saturated 16-lane pipe. Blackwell unifies FP32/INT32 into 128 lanes per SM
+  (32 per partition), so a warp integer instruction retires in one clock and the
+  kernel becomes issue- and latency-bound: the right knob moves from "which pipe"
+  to ILP and occupancy, which is exactly what a T4 showed to be flat. Build for
+  Blackwell with `--arch sm_120` and *without* `--imad-add`:
+  `gen_opt_ptx.py --ilp 4 --arch sm_120`. Untested on silicon as of 2026-12-09
+  (ZeroGPU hosting needs a paid plan; `colab/zerogpu-sha256/` is the ready app).
 - **~1.3x is the arithmetic ceiling, and the practical one is already reached.**
   Each processing block has 16 INT32 and 16 FP32 lanes, so a warp-wide ALU
   instruction costs two clocks. Of the 1237 ALU instructions per hash, ~942 are

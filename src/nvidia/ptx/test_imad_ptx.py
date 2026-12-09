@@ -101,6 +101,14 @@ def main():
     plain = generate(["--ilp", "2"])
     check("%one" not in plain and "--imad-add" not in plain,
           "default output has no `one` parameter")
+
+    # Blackwell: the same emitter has to be able to target sm_120, and the PTX
+    # version has to be new enough for ptxas to accept that target
+    bw = generate(["--ilp", "4", "--arch", "sm_120"])
+    check(".target sm_120" in bw and ".version 8.7" in bw,
+          "--arch sm_120 emits a sm_120 target with PTX 8.7")
+    check(bw.count("%one") == 0, "sm_120 plain build still has no `one` parameter")
+    check(bw.count("%w{u}_") == 0, "sm_120 build is fully unrolled (no loop placeholders)")
     print()
     if fails:
         print("%d CHECK(S) FAILED" % fails)

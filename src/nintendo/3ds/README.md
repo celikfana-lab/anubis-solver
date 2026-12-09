@@ -176,8 +176,9 @@ vector the PS2 port uses). The result screen prints the nonce and the
 
 * The images build; `make hosttest` passes all 28 checks on this PC.
 * The first hardware boot reported **92,766 H/s** in the UI (total over both
-  cores on an Old 3DS XL). The mascot/bottom-screen/keyboard build is newer
-  than that run and has not been booted yet.
+  cores on an Old 3DS XL). The current build reports **181,001 H/s** on the
+  same console, 1.95x that first run. The mascot/bottom-screen/keyboard build
+  is newer than the first run.
 * `X` on the menu switches the ARM9 between the SHA engine and CPU-only; the
   CPU-only path runs with the ARM9 MPU and D/I caches enabled.
 * Old 3DS, Old 3DS XL/LL and 2DS share the SoC, PDC timing and LCD/MCU power
@@ -186,9 +187,9 @@ vector the PS2 port uses). The result screen prints the nonce and the
   804 MHz clock or the extra cores, so treat them as untested.
 * The FIRM header, hashes and entrypoints are verified by the packer, not by
   booting a console.
-* The 92,766 H/s above is one first-boot report, not a benchmarked tier.
-  SPEED.md does not get a 3DS row until the rate is reproduced with the
-  per-core readout on a second boot. The first bring-up should check, in this order: the LCDs
+* Both rates above are UI reports, not a benchmarked tier. SPEED.md does not
+  get a 3DS row until the rate is reproduced with the per-core readout on a
+  second boot. The first bring-up should check, in this order: the LCDs
   come up; the ARM9 line says `PASS` for the SHA engine; the ARM11 software
   benchmark prints a plausible rate; the built-in vector finds nonce 1206; the
   response matches the table above.

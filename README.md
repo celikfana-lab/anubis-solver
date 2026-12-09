@@ -108,9 +108,10 @@ drives the SHA block at `0x1000A000` and verifies hits with the portable core;
 the ARM11 brings up the LCDs and the PDC, draws the UI and mines the other
 parity class in software; **X** can switch the ARM9 from its SHA engine to
 software so both CPUs hash. The PICA200 only scans the framebuffer out - its shader ALUs have
-no 32-bit integer rotate/xor, so it cannot do SHA-256. The port builds, its host tests pass, and the first hardware boot reported
-**92,766 H/s** total on an Old 3DS XL; the mascot/bottom-keyboard UI is newer
-and not yet booted.
+no 32-bit integer rotate/xor, so it cannot do SHA-256. The port builds, its
+host tests pass, and the first hardware boot reported **92,766 H/s** total on
+an Old 3DS XL. The current build reports **181,001 H/s** on the same console;
+the mascot/bottom-keyboard UI is newer than the first boot.
 
 `AnubisSolver.solve_bits()` is the small API piece: a fixed `sha256` vector and
 a difficulty, no challenge fetching, for the tests and for the consoles.

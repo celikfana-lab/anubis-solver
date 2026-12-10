@@ -43,6 +43,7 @@ KERNELS = [
 CUBINS = [
     ("sha256_pow.cubin", "sha256_pow.cubin", "sha256_pow.ptx"),
     ("sha256_opt.cubin", "sha256_opt_ilp2.cubin", "sha256_opt.ptx"),
+    ("sha256_opt_imad.cubin", "sha256_opt_imad_ilp2.cubin", "sha256_opt_imad.ptx"),
     ("sha256_opt_loop.cubin", "sha256_opt_loop_ilp2.cubin", "sha256_opt_loop.ptx"),
     ("hashx_interp.cubin", "hashx_interp.cubin", "hashx_interp.ptx"),
 ]

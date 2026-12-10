@@ -273,7 +273,7 @@ Then set `ANUBIS_PTX_DIR` to the directory holding the cubins and call
 | `ANUBIS_PTX_HASHX_JIT` | `1` | `0` uses the interpreter instead of the specialized kernel |
 | `ANUBIS_PTX_DIR` | `.` | Directory holding cubins; the embedded text is the fallback |
 | `ANUBIS_PTX_ILP` | `2` | Selects `sha256_opt_ilp<N>.cubin` (1, 2 or 4) |
-| `ANUBIS_PTX_IMAD` | `0` | `1` loads `sha256_opt_imad_ilp<N>.cubin` (every add on the FMA pipe); `2` loads `sha256_opt_imadreg_ilp<N>.cubin` (register adds only, for A/B). Falls back to the plain kernel if the cubin is missing |
+| `ANUBIS_PTX_IMAD` | `1` if cc < 10, else `0` | `1` loads `sha256_opt_imad_ilp<N>.cubin` (every add on the FMA pipe); `2` loads `sha256_opt_imadreg_ilp<N>.cubin` (register adds only, for A/B); `0` forces the plain kernel. On by default only where the integer pipe is still a separate 16-lane unit — on Blackwell (cc 10+) the same variant costs 19% more instructions, so the default flips to `0` there. Falls back to the plain kernel if the cubin is missing |
 | `ANUBIS_PTX_CHUNK` | `1<<22` | Nonces per launch per device (max `1<<24`) |
 | `ANUBIS_PTX_BLOCK` | `256` | Threads per block, clamped to 32..1024 and to a multiple of 32 |
 | `ANUBIS_PTX_LOOP` | `1` | Nonce groups per thread. Above 1 it loads `sha256_opt_loop_ilp<N>.cubin` and sizes the grid to `count/(block*ILP*loop)`; if that cubin is missing it falls back to one group per thread rather than under-covering the range |

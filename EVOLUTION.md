@@ -377,6 +377,82 @@ than a parameter nobody had built.
 
 Commit `5bcc839`.
 
+## 16. The wall, measured (`12-09` → `12-10`)
+
+Twenty-one configurations had landed inside 7% of each other, so the question
+was no longer "which knob" but "is 2.75 GH/s this kernel's ceiling or the card's".
+Both can be answered from the checked-in SASS, so no GPU was needed to ask.
+
+`nvidiaT4_sha256_opt.sass` is 2,872 instructions for two nonces: **86.6% of them
+are ALU-pipe** (`SHF` 1,229, `LOP3` 684, `IADD3` 494). The whitepaper's page 12
+explains why that is the whole story — each processing block has 16 INT32 lanes,
+so a warp-wide integer instruction occupies the ALU for two clocks. 1,237 ALU
+instructions per hash × 2 clocks = 2,474 cycles per warp-hash, which models
+2.98 GH/s at 1.44 GHz. The kernel measures 2.75. It was already 92% of the
+roofline; the plateau was not a tuning failure.
+
+That leaves exactly one lever: move work off the ALU. The README had already
+declared it dead — "`ptxas` canonicalises `mad.lo.u32 d, a, 1, b` back to
+`IADD3`, byte-identical SASS" — and that sentence is true of the literal `1`
+and false of the kernel. With `%one` read from a kernel parameter ptxas cannot
+fold anything: 993 `IMAD`, 287 fewer `IADD3`, 3,296 instructions against 2,816.
+The round constants were the missing half (`add.u32 %t1, %t1, 0xK` had been
+hard-coded past the add helper), which moved the prediction from 1.13x to 1.20x.
+
+Measured on a Colab T4: **2.82 GH/s against 2.68**, or +5.2% at ILP 1, +3.7% at
+ILP 2, +1.1% at ILP 4. `imad=1` is at or above `imad=0` in 9 of 9 rows. So the
+direction held and the magnitude did not — the roofline was wrong by 4x. The
+table says why: `imad=1` (1,030 ALU/hash) and `imad=2` (1,094) measure the same
+1.918 vs 1.916 MH/s/MHz, so the lanes stop binding after the first ~287 adds
+move; ~2,306 cycles per warp-hash is ~1.4 cycles per instruction, which is
+latency and issue, not lanes. The model counted instructions per pipe with no
+cost term for an `IMAD` and no latency term, and a 3-input `IADD3` had been doing
+two adds in one slot all along.
+
+Then the ISA hunt, because "the pipes are balanced" is not the same as "there is
+nothing left". `nvdisasm` does not carry plaintext mnemonics (`IMAD`, `LOP3`,
+`IADD3` are all absent from the binary), but it decodes raw instruction streams,
+which is enough to locate the opcode: flipping the low 9 bits of an `IMAD.MOV`
+template from `0x024` to `0x019` yields `SHF.L.S64`, so bits 0-8 are the opcode
+and a unit field above them must agree — which is why brute-forcing all 512
+values decodes nothing. Compiling `wmma` for sm_75 enumerates the exotic part
+instead: `IMMA.8816.S8.S8`, `IMMA.8832.S4.S4`, `BMMA.88128.XOR.POPC`,
+`LDSM.16.M88.4`, `MOVM.16.MT88`. All matrix units. `dp4a` emits **no** `IDP` on
+sm_75 — Turing dropped the integer-dot pipe Pascal had. PTX ISA 9.5 contains no
+`sha256`, `sha1` or `aes` at all.
+
+Hashcat's source settles the last question. It uses `bitselect` for Ch and Maj
+(one op), `hc_add3` for the 3-input adds, rotates the register names at the call
+site so a round needs no moves, and keeps K as literals. This kernel already
+does all four. What hashcat has that a proof-of-work cannot is
+`SHA256_STEP_REV`: it inverts the tail of the hash from the **known target
+digest** so the comparison happens at an intermediate state. A PoW has a
+property (N leading zero bits), not a target value, so there is nothing to
+invert from. That, plus per-hash setup, is the 10-12% that looked like a
+scheduling gap.
+
+The same census on HashX finds the opposite kernel: 3,064 instructions,
+**1,495 ALU / 1,473 FMA** — a 50/50 split, both pipes at ~97%, issue-bound at
+3,064 cycles. 48% of it is 64-bit multiply machinery, and no GPU has a 64-bit
+multiplier, so that cannot shrink either. It measures 58-75% of its roofline
+(1.512 GH/s, clock-dependent) which means its headroom is latency, and its lever
+is ILP — one nonce per thread, no `--ilp` option, not built yet.
+
+What the wall means concretely: 1,237 ALU instructions × 2 clocks is 3.29 GH/s
+at the T4's 1.59 GHz maximum, and the kernel measures 2.75. Nothing in the
+instruction set removes those instructions, because the algorithm is rotations,
+3-input booleans and 3-input adds, and each already has a one-instruction
+primitive. The remaining levers are not ISA: ~3% from baking the challenge into
+the kernel, ~0.5% from launch amortisation, HashX ILP, and more lanes — which is
+Blackwell, where the `IMAD` variant inverts to a 19% loss and this chapter's
+optimisation becomes a capability check rather than a win.
+
+Three things in this chapter are unproven and stay labelled as such: the +5.2%
+is one unpinned session and the interleaved confirmation (`AB_ROUNDS`) was never
+run; the "1.20x" prediction above was wrong and is kept as the wrong number; and
+the exhaustive opcode enumeration was started and abandoned, so the claim is
+"the reachable ISA has nothing", not "every opcode has been listed".
+
 ## What it is now
 
 - A TPU tensor-core path that authors Pufferfish packets directly: no XLA at

@@ -71,6 +71,7 @@
 static CUresult (*p_cuInit)(unsigned int);
 static CUresult (*p_cuDeviceGetCount)(int *);
 static CUresult (*p_cuDeviceGet)(CUdevice *, int);
+static CUresult (*p_cuDeviceGetAttribute)(int *, int, CUdevice);
 static CUresult (*p_cuDevicePrimaryCtxRetain)(CUcontext *, CUdevice);
 static CUresult (*p_cuCtxSetCurrent)(CUcontext);
 static CUresult (*p_cuCtxSynchronize)(void);
@@ -98,6 +99,7 @@ static CUresult (*p_cuEventDestroy_v2)(CUevent);
 #define cuInit p_cuInit
 #define cuDeviceGetCount p_cuDeviceGetCount
 #define cuDeviceGet p_cuDeviceGet
+#define cuDeviceGetAttribute p_cuDeviceGetAttribute
 #define cuDevicePrimaryCtxRetain p_cuDevicePrimaryCtxRetain
 #define cuCtxSetCurrent p_cuCtxSetCurrent
 #define cuCtxSynchronize p_cuCtxSynchronize
@@ -133,6 +135,7 @@ static int load_libcuda(void)
         {"cuInit", (void **)(void *)&p_cuInit},
         {"cuDeviceGetCount", (void **)(void *)&p_cuDeviceGetCount},
         {"cuDeviceGet", (void **)(void *)&p_cuDeviceGet},
+        {"cuDeviceGetAttribute", (void **)(void *)&p_cuDeviceGetAttribute},
         {"cuDevicePrimaryCtxRetain", (void **)(void *)&p_cuDevicePrimaryCtxRetain},
         {"cuCtxSetCurrent", (void **)(void *)&p_cuCtxSetCurrent},
         {"cuCtxSynchronize", (void **)(void *)&p_cuCtxSynchronize},
@@ -432,27 +435,55 @@ static int ptx_init(void) {
         g_ptx.loop = 4096;
     }
     /* ANUBIS_PTX_IMAD: 0 = plain kernel, 1 = every add on the FMA pipe (the
-     * round constants too), 2 = register adds only, K constants left on IADD3.
-     * 2 is the previous behaviour and exists to A/B the two on one card. */
-    g_ptx.imad = (int)env_u32("ANUBIS_PTX_IMAD", 0);
+     * round constants too), 2 = register adds only, K constants left on IADD3
+     * (the behaviour before the round constants were folded in; kept so the
+     * two can be A/B'd on one card).
+     *
+     * The default is on, but only where the integer pipe is still its own
+     * 16-lane unit: Turing through Hopper. Blackwell (cc 10+) unifies FP32 and
+     * INT32 into 128 lanes per SM, so an integer instruction retires in one
+     * clock instead of two and this variant's extra instructions are pure loss
+     * -- ptxas 12.9 emits 1652 per hash against 1392 for the plain kernel.
+     * ANUBIS_PTX_IMAD=1 forces it on anywhere, =0 turns it off. */
+    {
+        int cc_major = 0;
+        CUdevice dev0;
+        if (count > 0 && cuDeviceGet(&dev0, 0) == CUDA_SUCCESS) {
+            (void)cuDeviceGetAttribute(&cc_major,
+                                       CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                                       dev0);
+        }
+        g_ptx.imad = (int)env_u32("ANUBIS_PTX_IMAD", cc_major >= 10 ? 0u : 1u);
+    }
     if (g_ptx.imad) {
         char iname[64];
         snprintf(iname, sizeof(iname), g_ptx.imad == 2
                  ? "sha256_opt_imadreg_ilp%d.cubin"
                  : "sha256_opt_imad_ilp%d.cubin", g_ptx.ilp);
-        if (!kernel_exists(iname)) {
-            /* asked for the FMA-pipe variant but it was never built: fall back
-             * to the plain kernel rather than failing the solve */
-            g_ptx.imad = 0;
-        } else if (g_ptx.imad != 2) {
-            g_ptx.imad = 1;
+        if (kernel_exists(iname)) {
+            snprintf(opt_name, sizeof(opt_name), "%s", iname);
+            if (g_ptx.imad != 2) {
+                g_ptx.imad = 1;
+            }
+        } else {
+#if defined(ANUBIS_PTX_EMBEDDED)
+            /* the embedded build carries the ILP=2 variant under the no-ILP
+             * name, the same way it carries sha256_opt.cubin */
+            if (g_ptx.imad != 2 &&
+                anubis_ptx_embedded_has("sha256_opt_imad.cubin")) {
+                g_ptx.ilp = 2;
+                snprintf(opt_name, sizeof(opt_name), "sha256_opt_imad.cubin");
+                g_ptx.imad = 1;
+            } else
+#endif
+            {
+                /* the variant was never built: fall back to the plain kernel
+                 * rather than failing the solve */
+                g_ptx.imad = 0;
+            }
         }
     }
-    if (g_ptx.imad) {
-        snprintf(opt_name, sizeof(opt_name), g_ptx.imad == 2
-                 ? "sha256_opt_imadreg_ilp%d.cubin"
-                 : "sha256_opt_imad_ilp%d.cubin", g_ptx.ilp);
-    } else {
+    if (!g_ptx.imad) {
         snprintf(opt_name, sizeof(opt_name), "sha256_opt_ilp%d.cubin", g_ptx.ilp);
     }
     if (g_ptx.loop > 1) {

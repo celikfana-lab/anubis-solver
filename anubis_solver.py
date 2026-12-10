@@ -497,8 +497,10 @@ class _Native:
                 ctypes.c_char_p, ctypes.c_uint32,
             ]
 
-        # Altcha SHA-256 PoW. Optional: an older .so lacks it.
+        # Altcha PoW. Optional: an older .so lacks it, and the SHA-384/512
+        # entry points only exist in builds from the multi-algorithm port.
         self._has_altcha = hasattr(lib, "anubis_altcha_solve")
+        self._has_altcha_alg = hasattr(lib, "anubis_altcha_solve_alg")
         if self._has_altcha:
             lib.anubis_altcha_solve.restype = ctypes.c_int
             lib.anubis_altcha_solve.argtypes = [
@@ -520,6 +522,27 @@ class _Native:
                 ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
                 ctypes.c_uint64, ctypes.c_char_p,
             ]
+            if self._has_altcha_alg:
+                lib.anubis_altcha_solve_alg.restype = ctypes.c_int
+                lib.anubis_altcha_solve_alg.argtypes = [
+                    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                    ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_uint64), ctypes.c_char_p,
+                    ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+                ]
+                lib.anubis_altcha_derive_alg.restype = ctypes.c_int
+                lib.anubis_altcha_derive_alg.argtypes = [
+                    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                    ctypes.c_uint32, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t,
+                ]
+                lib.anubis_altcha_verify_alg.restype = ctypes.c_int
+                lib.anubis_altcha_verify_alg.argtypes = [
+                    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                    ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
+                    ctypes.c_int, ctypes.c_uint64, ctypes.c_char_p,
+                ]
 
     # -- provider detection ----------------------------------------------
     def detect_provider_mask(self, body: str | bytes) -> int:
@@ -590,38 +613,69 @@ class _Native:
             raise SolverError(f"mCaptcha verify failed: {_RC_TEXT.get(rc, rc)}")
         return rc == ANUBIS_OK
 
-    # -- Altcha SHA-256 PoW ----------------------------------------------
+    # -- Altcha PoW ------------------------------------------------------
+    def _altcha_alg_ok(self, algorithm: int) -> bool:
+        if self._has_altcha_alg:
+            return True
+        if algorithm == 256:
+            return True
+        raise SolverError(
+            "this libanubis_solver.so only has Altcha SHA-256; rebuild for "
+            "SHA-384/512"
+        )
+
     def altcha_solve(self, nonce_hex: str, salt_hex: str, cost: int,
                      key_length: int, key_prefix: str,
                      string_counter: bool = False, threads: int = 0,
-                     budget_ms: float = 0.0) -> tuple[int, str, float]:
-        """SHA256^cost(salt||nonce||counter) with ``key_prefix`` on the key."""
+                     budget_ms: float = 0.0,
+                     algorithm: int = 256) -> tuple[int, str, float]:
+        """SHA^cost(salt||nonce||counter) with ``key_prefix`` on the key."""
         if not self._has_altcha:
             raise SolverError("this libanubis_solver.so has no Altcha support")
+        self._altcha_alg_ok(algorithm)
         counter = ctypes.c_uint64(0)
-        key = ctypes.create_string_buffer(65)
+        key = ctypes.create_string_buffer(129)
         elapsed = ctypes.c_double(0.0)
-        rc = self.lib.anubis_altcha_solve(
-            nonce_hex.encode(), salt_hex.encode(), int(cost), int(key_length),
-            key_prefix.encode(), 1 if string_counter else 0, int(threads),
-            float(budget_ms), ctypes.byref(counter), key, len(key),
-            ctypes.byref(elapsed),
-        )
+        if self._has_altcha_alg:
+            rc = self.lib.anubis_altcha_solve_alg(
+                nonce_hex.encode(), salt_hex.encode(), int(cost),
+                int(key_length), key_prefix.encode(),
+                1 if string_counter else 0, int(algorithm), int(threads),
+                float(budget_ms), ctypes.byref(counter), key, len(key),
+                ctypes.byref(elapsed),
+            )
+        else:
+            rc = self.lib.anubis_altcha_solve(
+                nonce_hex.encode(), salt_hex.encode(), int(cost),
+                int(key_length), key_prefix.encode(),
+                1 if string_counter else 0, int(threads), float(budget_ms),
+                ctypes.byref(counter), key, len(key), ctypes.byref(elapsed),
+            )
         if rc != ANUBIS_OK:
             raise SolverError(f"Altcha pow failed: {_RC_TEXT.get(rc, rc)}")
         return int(counter.value), key.value.decode(), float(elapsed.value)
 
     def altcha_derive(self, nonce_hex: str, salt_hex: str, cost: int,
                       key_length: int, counter: int,
-                      string_counter: bool = False) -> str:
+                      string_counter: bool = False,
+                      algorithm: int = 256) -> str:
         """One counter's derived key, as lowercase hex, without searching."""
         if not self._has_altcha:
             raise SolverError("this libanubis_solver.so has no Altcha support")
-        key = ctypes.create_string_buffer(65)
-        rc = self.lib.anubis_altcha_derive(
-            nonce_hex.encode(), salt_hex.encode(), int(cost), int(key_length),
-            1 if string_counter else 0, int(counter), key, len(key),
-        )
+        self._altcha_alg_ok(algorithm)
+        key = ctypes.create_string_buffer(129)
+        if self._has_altcha_alg:
+            rc = self.lib.anubis_altcha_derive_alg(
+                nonce_hex.encode(), salt_hex.encode(), int(cost),
+                int(key_length), 1 if string_counter else 0, int(algorithm),
+                int(counter), key, len(key),
+            )
+        else:
+            rc = self.lib.anubis_altcha_derive(
+                nonce_hex.encode(), salt_hex.encode(), int(cost),
+                int(key_length), 1 if string_counter else 0, int(counter),
+                key, len(key),
+            )
         if rc != ANUBIS_OK:
             raise SolverError(f"Altcha derive failed: {_RC_TEXT.get(rc, rc)}")
         return key.value.decode()
@@ -629,14 +683,20 @@ class _Native:
     def altcha_verify(self, nonce_hex: str, salt_hex: str, cost: int,
                       key_length: int, key_prefix: str, counter: int,
                       key_hex: str | None = None,
-                      string_counter: bool = False) -> bool:
+                      string_counter: bool = False,
+                      algorithm: int = 256) -> bool:
         if not self._has_altcha:
             raise SolverError("this libanubis_solver.so has no Altcha support")
-        rc = self.lib.anubis_altcha_verify(
-            nonce_hex.encode(), salt_hex.encode(), int(cost), int(key_length),
-            key_prefix.encode(), 1 if string_counter else 0, int(counter),
-            None if key_hex is None else str(key_hex).encode(),
-        )
+        self._altcha_alg_ok(algorithm)
+        args = (nonce_hex.encode(), salt_hex.encode(), int(cost),
+                int(key_length), key_prefix.encode(),
+                1 if string_counter else 0)
+        tail = (int(counter),
+                None if key_hex is None else str(key_hex).encode())
+        if self._has_altcha_alg:
+            rc = self.lib.anubis_altcha_verify_alg(*args, int(algorithm), *tail)
+        else:
+            rc = self.lib.anubis_altcha_verify(*args, *tail)
         if rc not in (ANUBIS_OK, ANUBIS_ERR_UNSOLVED):
             raise SolverError(f"Altcha verify failed: {_RC_TEXT.get(rc, rc)}")
         return rc == ANUBIS_OK
@@ -1562,14 +1622,16 @@ class AnubisSolver:
             salt, string, int(nonce), result, int(difficulty_factor)
         )
 
-    # -- Altcha SHA-256 PoW ----------------------------------------------
+    # -- Altcha PoW ------------------------------------------------------
     def altcha_solve(self, nonce_hex: str, salt_hex: str, cost: int,
                      key_length: int, key_prefix: str,
                      string_counter: bool = False,
                      threads: int | None = None,
-                     budget_ms: float | None = None) -> tuple[int, str, float]:
-        """Mine SHA256^cost(salt||nonce||counter) for a key with the prefix.
+                     budget_ms: float | None = None,
+                     algorithm: int = 256) -> tuple[int, str, float]:
+        """Mine SHA^cost(salt||nonce||counter) for a key with the prefix.
 
+        ``algorithm`` is 256, 384 or 512 (the digest size in bits).
         Returns ``(counter, derived_key_hex, elapsed_ms)``. Use
         :class:`AltchaChallenge` to parse the server's JSON and
         :class:`AltchaSolution` to build the submitted payload.
@@ -1583,23 +1645,26 @@ class AnubisSolver:
             bool(string_counter),
             self.threads if threads is None else int(threads),
             self.budget_ms if budget_ms is None else float(budget_ms),
+            int(algorithm),
         )
 
     def altcha_derive(self, nonce_hex: str, salt_hex: str, cost: int,
                       key_length: int, counter: int,
-                      string_counter: bool = False) -> str:
+                      string_counter: bool = False,
+                      algorithm: int = 256) -> str:
         return self._native.altcha_derive(
             nonce_hex, salt_hex, int(cost), int(key_length), int(counter),
-            bool(string_counter),
+            bool(string_counter), int(algorithm),
         )
 
     def altcha_verify(self, nonce_hex: str, salt_hex: str, cost: int,
                       key_length: int, key_prefix: str, counter: int,
                       key_hex: str | None = None,
-                      string_counter: bool = False) -> bool:
+                      string_counter: bool = False,
+                      algorithm: int = 256) -> bool:
         return self._native.altcha_verify(
             nonce_hex, salt_hex, int(cost), int(key_length), key_prefix,
-            int(counter), key_hex, bool(string_counter),
+            int(counter), key_hex, bool(string_counter), int(algorithm),
         )
 
     # -- CrowdSec AppSec challenge ---------------------------------------
@@ -2679,15 +2744,17 @@ class MCaptchaClient:
 # The widget fetches its challenge from the server's own endpoint; the path
 # below is the one every Altcha server library documents.
 ALTCHA_CHALLENGE_PATH = "/api/challenge"
-# SHA-256's digest is the longest key this engine can report.
-ALTCHA_MAX_KEY = 32
+# SHA-512's digest is the longest key this engine can report.
+ALTCHA_MAX_KEY = 64
 
-# The KDFs altcha.org ships that need a primitive this tree does not have
-# (SHA-384/512 compression, PBKDF2-HMAC, scrypt) or a different one entirely
-# (Argon2id). They are named so the error says why, not just "unsupported".
+# The digest each algorithm produces, in bytes. keyLength may shorten the
+# reported key but never lengthen it past this.
+ALTCHA_DIGEST_BYTES = {"sha-256": 32, "sha-384": 48, "sha-512": 64}
+
+# The KDFs altcha.org ships that are a different construction from the
+# SHA-family hash: PBKDF2-HMAC, scrypt and Argon2id. They are named so the
+# error says why, not just "unsupported".
 _ALTCHA_UNPORTED = {
-    "sha-384",
-    "sha-512",
     "pbkdf2/sha-256",
     "pbkdf2/sha-384",
     "pbkdf2/sha-512",
@@ -2706,18 +2773,19 @@ class AltchaChallenge:
                         "cost": 5000, "keyLength": 32, "keyPrefix": "00"},
          "signature": "..."}
 
-    and the work is ``SHA256^cost(salt || nonce || counter)``, truncated to
+    and the work is ``SHA^cost(salt || nonce || counter)``, truncated to
     ``keyLength`` bytes; a proof is valid when the key starts with
     ``keyPrefix``. The counter is a big-endian u32 in v3 and decimal text in
-    the v1 format.
+    the v1 format. Each round hashes the full previous digest, so a SHA-384
+    or SHA-512 conversation chains 48 or 64 bytes, not 32.
 
     A v1 challenge (``{algorithm, challenge, salt, signature}``) is converted
     exactly the way the widget itself converts it: ``challenge`` becomes the
     prefix, the old salt's bytes become the nonce, the salt is empty, ``cost``
     is 1 and the counter is decimal.
 
-    Only SHA-256 is implemented here; SHA-384, SHA-512, PBKDF2, Argon2id and
-    Scrypt raise :class:`UnsupportedAlgorithm`.
+    SHA-256, SHA-384 and SHA-512 are implemented; PBKDF2, Argon2id and Scrypt
+    raise :class:`UnsupportedAlgorithm`.
     """
 
     algorithm: str
@@ -2735,14 +2803,25 @@ class AltchaChallenge:
 
     @staticmethod
     def _check_algorithm(algorithm: str) -> None:
-        if algorithm.strip().lower() == "sha-256":
+        name = algorithm.strip().lower()
+        if name in ALTCHA_DIGEST_BYTES:
             return
         why = (
-            "; this port implements SHA-256 only"
-            if algorithm.strip().lower() in _ALTCHA_UNPORTED
+            "; this port implements the SHA family only"
+            if name in _ALTCHA_UNPORTED
             else ""
         )
         raise UnsupportedAlgorithm(f"unsupported Altcha algorithm {algorithm!r}{why}")
+
+    @property
+    def digest_bytes(self) -> int:
+        """Digest size in bytes (32, 48 or 64) for this algorithm."""
+        return ALTCHA_DIGEST_BYTES[self.algorithm.strip().lower()]
+
+    @property
+    def digest_bits(self) -> int:
+        """Digest size in bits, which is what the C layer takes."""
+        return self.digest_bytes * 8
 
     @classmethod
     def from_challenge(cls, payload: dict[str, Any]) -> "AltchaChallenge":
@@ -2829,6 +2908,7 @@ class AltchaChallenge:
             self.counter_mode == "string",
             threads=threads,
             budget_ms=budget_ms,
+            algorithm=self.digest_bits,
         )
         return AltchaSolution(
             challenge=self,
@@ -2858,6 +2938,7 @@ class AltchaSolution:
             int(self.counter),
             self.derived_key,
             self.challenge.counter_mode == "string",
+            algorithm=self.challenge.digest_bits,
         )
 
     def payload(self) -> dict[str, Any]:

@@ -811,6 +811,257 @@ double anubis_ptx_last_kernel_ms(void) {
 }
 
 /* ------------------------------------------------------------------ *
+ * Altcha SHA-384 / SHA-512
+ *
+ * One thread per counter. The device buffer holds the results block at 0,
+ * the base bytes (salt || nonce) at 0x1000 and the prefix bytes at 0x2000,
+ * so one cuMemcpyHtoD + one launch answers a range of counters.
+ * ------------------------------------------------------------------ */
+
+#define ALTCHA_RESULT_BYTES 592u    /* 16 + 8 * (4 + 4 + 64) */
+#define ALTCHA_BASE_OFF     0x1000u
+#define ALTCHA_PREFIX_OFF   0x2000u
+#define ALTCHA_BUF_BYTES    0x3000u
+
+static struct {
+    int inited;
+    int ok;
+    CUmodule mod[PTX_MAX_DEV];
+    CUfunction fn[PTX_MAX_DEV];
+    CUdeviceptr dbuf[PTX_MAX_DEV];
+    uint8_t hbuf[ALTCHA_BUF_BYTES];
+} g_alt = { 0 };
+
+static int altcha_init(void) {
+    if (g_alt.inited) {
+        return g_alt.ok;
+    }
+    g_alt.inited = 1;
+    if (!ptx_init()) {
+        return 0;
+    }
+    for (int d = 0; d < g_ptx.ndev; d++) {
+        CUmodule mod = NULL;
+        CUfunction fn = NULL;
+        CUdeviceptr buf = 0;
+        if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS) {
+            return 0;
+        }
+        if (load_one("altcha_sha512.ptx", &mod, "altcha_kernel", &fn) != 0) {
+            return 0;
+        }
+        if (cuMemAlloc_v2(&buf, ALTCHA_BUF_BYTES) != CUDA_SUCCESS) {
+            cuModuleUnload(mod);
+            return 0;
+        }
+        g_alt.mod[d] = mod;
+        g_alt.fn[d] = fn;
+        g_alt.dbuf[d] = buf;
+    }
+    g_alt.ok = 1;
+    return 1;
+}
+
+int anubis_ptx_altcha_available(void) {
+    return altcha_init() ? 1 : 0;
+}
+
+/*
+ * Returns 0 on a hit (the core re-derives the key before accepting it), 1 if
+ * the counter range or the budget ran out, -1 on backend failure.
+ *
+ * `start`/`count` are the counters to try. The v3 wire format counts in a
+ * u32, so anything past 2^32-1 is clamped, like the CPU path.
+ */
+int anubis_ptx_altcha_solve(const uint8_t *base, uint32_t base_len,
+                            int is384, uint32_t cost, uint32_t key_len,
+                            const uint8_t *prefix, uint32_t prefix_len,
+                            int prefix_nibble, uint64_t start,
+                            uint64_t count, double budget_ms,
+                            uint64_t *out_counter, char out_hex[129],
+                            double *out_ms) {
+    double t0;
+    uint64_t done = 0;
+    uint64_t chunk = 0;
+    int rc = 1;
+
+    if (base == NULL || out_counter == NULL || out_hex == NULL) {
+        return -1;
+    }
+    /* The kernel's local message area is 640 bytes, which fits the largest
+     * base the CPU path accepts (512 bytes of salt || nonce) padded to five
+     * 128-byte blocks; anything past that would write past it. */
+    if (base_len > 512u || prefix_len > 64u ||
+        key_len > 64u || prefix_len > key_len) {
+        return -1;
+    }
+    if (!altcha_init()) {
+        return -1;
+    }
+    chunk = env_u32("ANUBIS_PTX_ALTCHA_CHUNK", 1u << 20);
+    if (chunk < 1024u) {
+        chunk = 1024u;
+    }
+    if (chunk > (1u << 24)) {
+        chunk = 1u << 24;
+    }
+
+    t0 = ptx_now();
+    pthread_mutex_lock(&g_ptx.mu);
+
+    while (done < count) {
+        uint64_t first = start + done;
+        uint64_t remaining = count - done;
+        uint32_t total;
+        uint32_t per;
+        int found = 0;
+        int launched = 0;
+
+        if (first > 0xffffffffull) {
+            break;
+        }
+        if (remaining > 0x100000000ull - first) {
+            remaining = 0x100000000ull - first;
+        }
+        total = (uint32_t)(remaining < chunk ? remaining : chunk);
+        if (total == 0) {
+            break;
+        }
+        per = (uint32_t)((total + (uint32_t)g_ptx.ndev - 1) /
+                         (uint32_t)g_ptx.ndev);
+        if (per == 0) {
+            per = 1;
+        }
+
+        for (int d = 0; d < g_ptx.ndev; d++) {
+            uint64_t dev_off = (uint64_t)d * (uint64_t)per;
+            uint32_t dnum;
+            uint32_t dbase;
+            unsigned blocks;
+            void *args[11];
+            uint64_t resptr, baseptr, prefixptr;
+            uint32_t fan, nib, blen = base_len, plen = prefix_len;
+
+            if (dev_off >= total) {
+                break;
+            }
+            dnum = (uint32_t)((total - dev_off) < per ? (total - dev_off)
+                                                      : per);
+            dbase = (uint32_t)(first + dev_off);
+
+            if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS ||
+                cuMemsetD8_v2(g_alt.dbuf[d], 0, ALTCHA_RESULT_BYTES) !=
+                    CUDA_SUCCESS) {
+                rc = -1;
+                goto done;
+            }
+            memset(g_alt.hbuf, 0, sizeof(g_alt.hbuf));
+            memcpy(g_alt.hbuf + ALTCHA_BASE_OFF, base, base_len);
+            if (prefix_len > 0) {
+                memcpy(g_alt.hbuf + ALTCHA_PREFIX_OFF, prefix, prefix_len);
+            }
+            if (cuMemcpyHtoD_v2(g_alt.dbuf[d], g_alt.hbuf,
+                                ALTCHA_BUF_BYTES) != CUDA_SUCCESS) {
+                rc = -1;
+                goto done;
+            }
+
+            resptr = (uint64_t)g_alt.dbuf[d];
+            baseptr = (uint64_t)g_alt.dbuf[d] + ALTCHA_BASE_OFF;
+            prefixptr = (uint64_t)g_alt.dbuf[d] + ALTCHA_PREFIX_OFF;
+            fan = (uint32_t)(is384 ? 1 : 0);
+            nib = prefix_nibble >= 0 ? (uint32_t)prefix_nibble : 16u;
+
+            args[0] = &baseptr;
+            args[1] = &blen;
+            args[2] = &fan;
+            args[3] = &cost;
+            args[4] = &key_len;
+            args[5] = &prefixptr;
+            args[6] = &plen;
+            args[7] = &nib;
+            args[8] = &dbase;
+            args[9] = &dnum;
+            args[10] = &resptr;
+
+            blocks = (dnum + (uint32_t)g_ptx.block - 1u) /
+                     (uint32_t)g_ptx.block;
+            if (blocks == 0) {
+                blocks = 1;
+            }
+            if (cuLaunchKernel(g_alt.fn[d], blocks, 1, 1,
+                               (unsigned)g_ptx.block, 1, 1, 0, NULL, args,
+                               NULL) != CUDA_SUCCESS) {
+                rc = -1;
+                goto done;
+            }
+            launched++;
+        }
+        if (launched == 0) {
+            break;
+        }
+
+        for (int d = 0; d < launched; d++) {
+            uint32_t hits;
+            if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS ||
+                cuCtxSynchronize() != CUDA_SUCCESS ||
+                cuMemcpyDtoH_v2(g_alt.hbuf, g_alt.dbuf[d],
+                                ALTCHA_RESULT_BYTES) != CUDA_SUCCESS) {
+                rc = -1;
+                goto done;
+            }
+            hits = (uint32_t)g_alt.hbuf[0] | ((uint32_t)g_alt.hbuf[1] << 8) |
+                   ((uint32_t)g_alt.hbuf[2] << 16) |
+                   ((uint32_t)g_alt.hbuf[3] << 24);
+            if (hits > 8u) {
+                hits = 8u;
+            }
+            for (uint32_t h = 0; h < hits; h++) {
+                static const char hexd[] = "0123456789abcdef";
+                const uint8_t *hit = g_alt.hbuf + 16u + (size_t)h * 72u;
+                uint32_t counter = (uint32_t)hit[0] |
+                                   ((uint32_t)hit[1] << 8) |
+                                   ((uint32_t)hit[2] << 16) |
+                                   ((uint32_t)hit[3] << 24);
+                for (uint32_t k = 0; k < key_len; k++) {
+                    out_hex[2 * k] = hexd[hit[8 + k] >> 4];
+                    out_hex[2 * k + 1] = hexd[hit[8 + k] & 0x0f];
+                }
+                out_hex[2 * key_len] = '\0';
+                *out_counter = counter;
+                found = 1;
+                break;
+            }
+            if (found) {
+                break;
+            }
+        }
+
+        if (found) {
+            rc = 0;
+            goto done;
+        }
+
+        done += (uint64_t)total;
+        if (budget_ms > 0.0 &&
+            (ptx_now() - t0) * 1000.0 > budget_ms) {
+            rc = 1;
+            goto done;
+        }
+    }
+
+done:
+    if (out_ms != NULL) {
+        *out_ms = (ptx_now() - t0) * 1000.0;
+    }
+    for (int d = 0; d < g_ptx.ndev; d++) {
+        (void)cuCtxSetCurrent(g_ptx.ctx[d]);
+    }
+    pthread_mutex_unlock(&g_ptx.mu);
+    return rc;
+}
+
+/* ------------------------------------------------------------------ *
  * HashX
  * ------------------------------------------------------------------ */
 

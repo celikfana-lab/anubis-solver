@@ -44,6 +44,9 @@ python3 src/nvidia/ptx/test_ptx.py        # SHA-256 PTX via the simulator
 python3 src/nvidia/ptx/test_hashx_ptx.py  # HashX PTX via the simulator + hashx.c
 python3 src/nvidia/ptx/test_hashx_ptx_jit.py  # the unrolled HashX kernel, 14 checks
 python3 src/nvidia/ptx/test_hashx_ptx_jit_c.py # C emitter vs the Python generator
+python3 src/nvidia/ptx/test_altcha_ptx.py   # Altcha SHA-384/512 kernel via the simulator
+python3 src/nvidia/ptx/test_altcha_ptx_gpu.py  # the same on a real GPU
+python3 src/nvidia/ptx/altcha_gpu_selftest.py  # clone-only GPU self-test: kernel ABI + digests + rates
 make bench-ptx && ./build/bench_ptx           # the PTX tier, benchmarked in C
 python3 src/nvidia/ptx/bench_ptx_high.py --reps 3  # 2^32-nonce sustained rate
 kaggle kernels push -p src/nvidia/ptx/kaggle_gpu_c   # the same on 2x T4
@@ -183,6 +186,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `beyond/rtl/periph/deepseek_egg.v`, `beyond/vectors/deepseek_egg.txt`, `beyond/vectors/deepseek_egg_alt.txt` | `python3 beyond/tools/gen_deepseek_egg.py` (both messages are in the generator) |
 | `mascot/deepseek-maid-bubble.png` | `python3 tools/make_maid_bubble.py` (see `MAID.md`) |
 | `src/nvidia/ptx/hashx_interp.ptx` | `python3 src/nvidia/ptx/gen_hashx_ptx.py` |
+| `src/nvidia/ptx/altcha_sha512.ptx` | `python3 src/nvidia/ptx/gen_altcha_ptx.py` |
 | `src/sony/ps1/sha256_ps1_rounds.h` | `python3 tools/gen_ps1_sha256.py` |
 | `src/sony/ps2/sha256_mmi.S` | `python3 tools/gen_ps2_sha256_mmi.py` |
 | `src/ms-dos/font8x8.h` | `python3 tools/gen_dos_font.py` (from a Linux console PSF font) |
@@ -204,6 +208,15 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
   the Argon2id kernel; prefer vendor ICDs (Intel NEO, NVIDIA, AMD).
 - Mesa `V3DV` (Raspberry Pi 5) loads but does not produce verified results with
   these kernels — everything falls back to the CPU there.
+- `ptxsim` never checked that a register was declared: a kernel using an
+  undeclared `%rt2` ran fine in the simulator and failed in `ptxas` with
+  "Arguments mismatch for instruction 'shr'". It now rejects undeclared
+  registers, but assemble a new kernel with
+  `ptxas -arch=sm_75 -v kernel.ptx` before believing the simulator.
+- `ld.const` needs the const-space address: `cvta.const.u64 %rd, sym` hands it a
+  generic one, and a Tesla T4 then read all 80 Altcha round constants as zero
+  (wrong digests, green simulator). `mov.u64 %rd, sym` is the correct form;
+  `altcha_sha512.ptx` dumps `K[0..3]` so `altcha_gpu_selftest.py` catches it.
 - The PTX tier embeds the kernel text (`ptx_embedded.h`, ~380 KB of C string).
   Change a `.ptx` and run `tools/embed_ptx.py`; a stale header is a silent
   test against yesterday's kernel. `gen_hashx_ptx_jit.py` and

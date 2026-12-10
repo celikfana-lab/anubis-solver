@@ -5,8 +5,9 @@
 has no tracking and no third-party call: the site's own backend issues a
 challenge and verifies the proof.
 
-This engine speaks the **SHA-256** KDF, which is the one the widget bundles and
-the one `/api/challenge` issues by default.
+This engine speaks the **SHA** KDF family the widget's `sha` algorithm
+implements: SHA-256, SHA-384 or SHA-512 (`/api/challenge` issues SHA-256
+by default).
 
 ## The equation
 
@@ -15,7 +16,7 @@ A v3 challenge is a parameters object plus an HMAC signature:
 ```json
 {
   "parameters": {
-    "algorithm": "SHA-256",
+    "algorithm": "SHA-512",
     "nonce": "39baf91a19d671f8231217f9e28342a6",
     "salt": "5e00d5d152e1a5db7d44fb6404a40a5e",
     "cost": 5000,
@@ -30,17 +31,21 @@ The work is:
 
 ```
 password = nonce_bytes || counter_bytes
-key      = SHA256^cost(salt_bytes || password)
+key      = H^cost(salt_bytes || password)
 valid    = key[0:keyLength] starts with keyPrefix
 ```
 
-* `cost` is the number of hash rounds. Round 2 hashes round 1's *digest*, not
-  the original message; `cost = 0` behaves as `1`.
+* `H` is SHA-256 (32-byte digest), SHA-384 (48) or SHA-512 (64).
+* `cost` is the number of hash rounds. Round 2 hashes round 1's *full digest*,
+  not the original message; `cost = 0` behaves as `1`. For SHA-384/512 that
+  means round 2 feeds 48 or 64 bytes, and the key is truncated to `keyLength`
+  only after the last round. A SHA-512 `cost=10`, `keyLength=32` challenge is
+  therefore nine 64-byte hashes, then a cut.
 * The counter is a **big-endian u32** in v3 and **decimal text** in the v1
   format.
-* `keyLength` shorter than the digest truncates the reported key;
-  longer (the reference allows 64) clamps to 32 bytes, which is also how
-  JavaScript's `slice(0, keyLength)` behaves.
+* `keyLength` shorter than the digest truncates the reported key; longer
+  clamps to the digest size (which is also how JavaScript's
+  `slice(0, keyLength)` behaves).
 * `keyPrefix` is hex and may have an **odd** length: then the last nibble is
   compared against the high half of the next digest byte, exactly like the
   reference's `hex.startsWith(prefix)`.
@@ -57,7 +62,8 @@ The widget converts that to the same equation: `challenge` becomes the
 keyPrefix, the salt's **text bytes** become the nonce, the salt is empty,
 `cost` is 1 and the counter is decimal. That makes v1 a full-digest equality
 search over the server's `maxnumber`, and it is handled here by the same code
-path (`string_counter=1`).
+path (`string_counter=1`). v1 is SHA-256 only in practice; the GPU path leaves
+decimal counters to the CPU.
 
 ## Python
 
@@ -72,37 +78,88 @@ print(solution.counter, solution.derived_key)
 print(solution.payload_base64())   # the widget's hidden-field value
 ```
 
-`from_challenge()` also accepts a recorded widget payload
+The algorithm is carried by the challenge; `challenge.digest_bytes` is 32, 48
+or 64. `from_challenge()` also accepts a recorded widget payload
 (`{"challenge": {"parameters": ...}, "solution": ...}`), so a captured request
 can be replayed offline. `solution.payload()` returns the exact JSON the server
 verifies; the issued `parameters` object is kept byte-for-byte because the
 server's HMAC covers it.
 
-Only SHA-256 is implemented. `SHA-384`, `SHA-512`, `PBKDF2/SHA-*`, `ARGON2ID`
-and `SCRYPT` raise `UnsupportedAlgorithm` with a message that says so.
+PBKDF2/SHA-*, `ARGON2ID` and `SCRYPT` are a different construction and raise
+`UnsupportedAlgorithm`.
 
 ## C
 
 ```c
 uint64_t counter;
-char key[65];
+char key[129];
 double ms;
 
+/* SHA-256 (the original entry points, kept as the default) */
 anubis_altcha_solve(nonce_hex, salt_hex, cost, key_length, key_prefix,
                     /*string_counter=*/0, threads, budget_ms,
                     &counter, key, sizeof key, &ms);
-
 anubis_altcha_verify(nonce_hex, salt_hex, cost, key_length, key_prefix,
                      /*string_counter=*/0, counter, key);
-
 anubis_altcha_derive(nonce_hex, salt_hex, cost, key_length,
                      /*string_counter=*/0, counter, key, sizeof key);
+
+/* SHA-384/512 take the digest size in bits */
+anubis_altcha_solve_alg(nonce_hex, salt_hex, cost, key_length, key_prefix,
+                        /*string_counter=*/0, ANUBIS_ALTCHA_SHA512,
+                        threads, budget_ms, &counter, key, sizeof key, &ms);
+anubis_altcha_verify_alg(..., ANUBIS_ALTCHA_SHA512, counter, key);
+anubis_altcha_derive_alg(..., ANUBIS_ALTCHA_SHA384, counter, key, sizeof key);
 ```
 
 `budget_ms > 0` bounds the search. `anubis_altcha_solve()` returns
 `ANUBIS_ERR_UNSOLVED` when the budget expires or the counter space runs out
 (`2^32` in v3, `2^64-1` in the string mode), and `ANUBIS_ERR_ARG` for a
-malformed challenge (bad hex, empty prefix, oversized fields).
+malformed challenge (bad hex, empty prefix, oversized fields, unknown
+algorithm).
+
+## GPU: the PTX tier
+
+Altcha's SHA-384/512 chains are long enough that the GPU wins, so
+`libanubis_solver.so` carries `altcha_sha512.ptx` (generated by
+`src/nvidia/ptx/gen_altcha_ptx.py`) and JITs it through the CUDA driver the
+same way as the SHA-256 kernels: no nvcc, no cubin, no CUDA toolkit at run
+time. One thread tries one counter; the `cost` rounds are a serial chain
+inside that thread, so counters are the parallelism.
+
+It engages automatically when a device is present and the algorithm is
+SHA-384/512; `ANUBIS_PTX_ALTCHA=0` forces the CPU, and
+`ANUBIS_PTX_ALTCHA_CHUNK` (default 2^20, clamped to 2^10..2^24) is the number
+of counters per launch pair.
+
+Every GPU hit is re-derived by the CPU path before it is accepted, so a kernel
+bug costs one chunk, never a wrong answer; if the re-derivation disagrees the
+search falls back to the CPU.
+
+Measured on a Colab T4 (`results/altcha-sha512-t4-2026-12-10.json`): 94M
+counters/s at `cost=1`, ~100M compressions/s at `cost=10`, and 47k/46k
+counters/s at `cost=1000` — one thread per counter, so high `cost` is a serial
+chain and the kernel becomes latency-bound rather than throughput-bound.
+
+One const-addressing trap, learned the hard way: `ld.const` wants the address
+*in the const state space*, which is what `mov.u64 %rd, c_k512` produces.
+`cvta.const.u64 %rd, c_k512` converts to a generic address, and on a T4 the
+loads came back as zero — every round constant zero, every digest wrong,
+while the simulator was green. The kernel dumps `K[0..3]` and
+`altcha_gpu_selftest.py` checks them first, so a relapse fails loudly.
+
+The C entry point, if you want it directly:
+
+```c
+anubis_ptx_altcha_solve(base, base_len, is384, cost, key_len,
+                        prefix, prefix_len, prefix_nibble,
+                        start, count, budget_ms,
+                        &counter, key_hex, &ms);
+```
+
+It returns `0` hit, `1` range/budget exhausted, `-1` backend failure, like the
+other PTX solvers. The device buffer layout is documented in
+`src/nvidia/ptx/README.md`.
 
 ## CLI
 
@@ -116,22 +173,37 @@ puts in its hidden input.
 
 ## Tests
 
-`tests/test_altcha.py` checks the C KDF against the golden vectors shipped in
-`altcha` 3.8.0's `tests/algorithms/sha.test.ts` (which are themselves the
-`altcha-lib-cpp` fixtures) *and* against an independent hashlib
-implementation of the equation. One note for whoever compares the two: that
-upstream file's two "string mode" fixtures pass the internal `password.buffer`
-to `deriveKey()` instead of the value `setCounter()` returns, so they hash
-`nonce || 00000000`. The widget's real solve path (and this port) uses the
-return value; those two vectors are therefore regenerated here rather than
-copied.
+* `tests/test_altcha.py` checks the C KDF against the golden vectors shipped in
+  `altcha` 3.8.0's `tests/algorithms/sha.test.ts` (which are themselves the
+  `altcha-lib-cpp` fixtures) for all three algorithms, *and* against an
+  independent hashlib implementation of the equation, over message lengths
+  across the 128-byte block and padding edges.
+* `src/nvidia/ptx/test_altcha_ptx.py` runs the checked-in PTX in the offline
+  simulator (`ptxsim.py`) and compares every hit and key with hashlib, for both
+  algorithms and both even-byte and odd-nibble prefixes.
+* `src/nvidia/ptx/test_altcha_ptx_gpu.py` runs the kernel through the library
+  on a real CUDA device and prints counters/s and compressions/s (needs a
+  build).
+* `src/nvidia/ptx/altcha_gpu_selftest.py` is the clone-only version: it drives
+  the checked-in PTX through the CUDA driver with ctypes, checks K[0..3] (the
+  constant table), 8 digest rows, the hit path and throughput, and also runs
+  the C loader test when `libanubis_solver.so` exists. No build, no notebook:
 
-The reference checkout is not part of this repository; `altcha/` is ignored.
+  ```bash
+  python3 src/nvidia/ptx/altcha_gpu_selftest.py
+  ```
+
+One note for whoever compares the string-mode vectors: upstream's two
+fixtures pass the internal `password.buffer` to `deriveKey()` instead of the
+value `setCounter()` returns, so they hash `nonce || 00000000`. The widget's
+real solve path (and this port) uses the return value; those two vectors are
+therefore regenerated here rather than copied.
 
 ## What is not ported
 
-* SHA-384/SHA-512 (this tree has no SHA-512 compression), PBKDF2-HMAC,
-  scrypt and Argon2id Altcha KDFs.
+* PBKDF2-HMAC (SHA-256/384/512), scrypt and Argon2id Altcha KDFs.
 * Server-side challenge creation and HMAC signing: that needs the site's
   secret, and is the server library's job.
 * The code challenge (image/audio) and the widget UI.
+* The GPU kernel handles the v3 u32 counter only; v1 decimal counters are
+  solved on the CPU.

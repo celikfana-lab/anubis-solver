@@ -39,6 +39,11 @@ the core's HashX dispatch, so the 24x kernel no longer needs Python either.
 | `sha256_opt.ptx` | Mode 1 only, register-only message schedule, `ILP=2` by default. **Generated** -- see below. |
 | `sha256_opt_loop.ptx` | The same kernel wrapped in a grid-stride loop, so a thread hashes many nonce groups. **Generated**. |
 | `hashx_interp.ptx` | The HashX interpreter: SipHash expansion, the 11 opcodes, finalisation, leading-zero-bit test. **Generated**. |
+| `altcha_sha512.ptx` | Altcha SHA-384/SHA-512: one thread per counter, `cost` chained rounds, prefix check, hit reporting. **Generated**. |
+| `gen_altcha_ptx.py` | Generates `altcha_sha512.ptx`. |
+| `test_altcha_ptx.py` | Runs the Altcha kernel in `ptxsim` against hashlib (both algorithms, block/padding edges, odd-nibble prefixes). |
+| `test_altcha_ptx_gpu.py` | The same kernel through the library on a real GPU, with counters/s and compressions/s (needs `make`). |
+| `altcha_gpu_selftest.py` | Clone-only GPU self-test: drives the checked-in PTX with ctypes, checks K[0..3], 8 digest rows, the hit path and rates; runs the C loader test when the `.so` exists. |
 | `gen_hashx_ptx_jit.py` | Generates a program-specialized HashX kernel from the exported program: the 512 instructions unrolled, `r[0..7]` in real registers. |
 | `gen_opt_ptx.py` | Generates `sha256_opt.ptx` for `--ilp 1|2|4`. |
 | `gen_hashx_ptx.py` | Generates `hashx_interp.ptx`. |
@@ -74,6 +79,7 @@ otherwise):
 python3 gen_opt_ptx.py --ilp 2 > sha256_opt.ptx
 python3 gen_opt_ptx.py --ilp 2 --loop > sha256_opt_loop.ptx
 python3 gen_hashx_ptx.py > hashx_interp.ptx
+python3 gen_altcha_ptx.py > altcha_sha512.ptx
 # the JIT is generated per challenge, at run time:
 python3 gen_hashx_ptx_jit.py --seed-hex HEX > hashx_jit.ptx
 ```
@@ -163,6 +169,55 @@ int anubis_ptx_hashx_set_program(const uint64_t keys[4], const uint32_t *prog,
 int anubis_ptx_hashx_solve(int difficulty, uint64_t start, uint64_t max_nonce,
                            uint32_t *out_nonce, char out_hex[65], double *out_ms);
 ```
+
+### Altcha SHA-384 / SHA-512
+
+Altcha's proof is `key = SHA^cost(salt || nonce || counter)` with the counter a
+big-endian u32, and every round hashes the previous digest in full (48 bytes
+for SHA-384, 64 for SHA-512). The kernel is one thread per counter: the
+`cost` rounds are a serial chain inside that thread, so the grid supplies the
+parallelism and `cost` only lengthens each thread.
+
+```
+altcha_kernel(
+    u64 base_ptr, u32 base_len, u32 is384, u32 cost, u32 key_len,
+    u64 prefix_ptr, u32 prefix_len, u32 prefix_nibble,
+    u32 base, u32 count, u64 results_ptr)
+```
+
+`prefix_nibble` is the odd hex digit (`0..15`) or `16` for none. The device
+buffer is one allocation: results at 0, `salt || nonce` at 0x1000, the prefix
+bytes at 0x2000.
+
+```
+struct altcha_results {
+    u32 count; u32 pad[3];
+    struct { u32 counter; u32 zero; u8 key[64]; } hits[8];   /* at offset 16 */
+};
+```
+
+The loader entry point is
+
+```c
+int anubis_ptx_altcha_solve(const uint8_t *base, uint32_t base_len,
+                            int is384, uint32_t cost, uint32_t key_len,
+                            const uint8_t *prefix, uint32_t prefix_len,
+                            int prefix_nibble, uint64_t start,
+                            uint64_t count, double budget_ms,
+                            uint64_t *out_counter, char out_hex[129],
+                            double *out_ms);
+```
+
+and the core re-derives every reported key before accepting it. Only the v3
+u32 counter is done here; v1's decimal-text counter stays on the CPU.
+
+The round constants must be addressed with `mov.u64 %rk, c_k512`, not
+`cvta.const`: `ld.const` takes the const-space address, and the generic one
+`cvta.const` produces read back as zero on a T4. The kernel dumps `K[0..3]`
+at `results+0x800` and `altcha_gpu_selftest.py` checks it before anything else.
+
+Measured on a Colab T4 (`results/altcha-sha512-t4-2026-12-10.json`): 94M
+counters/s at cost 1 and ~100M compressions/s at cost 10.
 
 ### Program-specialized HashX (the JIT)
 

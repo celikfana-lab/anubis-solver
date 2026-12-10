@@ -1,0 +1,549 @@
+/*
+ * altcha_sha512.ptx -- Altcha SHA-384/SHA-512 proof of work.
+ *
+ * GENERATED FILE -- do not edit. Regenerate with:
+ *     python3 gen_altcha_ptx.py > altcha_sha512.ptx
+ *
+ * One thread tries one counter: it builds salt||nonce||counter, then
+ * hashes the message `cost` times, each round over the full previous
+ * digest (48 bytes for SHA-384, 64 for SHA-512). The last digest is
+ * checked against the hex keyPrefix (whole bytes plus an optional odd
+ * nibble) and the hit is claimed with an atomic add.
+ *
+ * results (little-endian):
+ *     u32 count; u32 pad[3];
+ *     u32 counter; u32 zero; u32 key[16];   x 8 hits at offset 16
+ */
+
+.version 7.5
+.target sm_75
+.address_size 64
+
+/* SHA-512 round constants. */
+.const .align 8 .u64 c_k512[80] = {
+    0x428a2f98d728ae22, 0x7137449123ef65cd,
+    0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019,
+    0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe,
+    0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1,
+    0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3,
+    0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483,
+    0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210,
+    0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725,
+    0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926,
+    0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8,
+    0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001,
+    0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910,
+    0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53,
+    0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb,
+    0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60,
+    0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9,
+    0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207,
+    0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6,
+    0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493,
+    0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a,
+    0x5fcb6fab3ad6faec, 0x6c44198c4a475817
+};
+
+.visible .entry altcha_kernel(
+    .param .u64 base_ptr, .param .u32 base_len, .param .u32 is384,
+    .param .u32 cost, .param .u32 key_len, .param .u64 prefix_ptr,
+    .param .u32 prefix_len, .param .u32 prefix_nibble,
+    .param .u32 base, .param .u32 count, .param .u64 results_ptr
+) {
+    .reg .pred %p, %pd;
+    .reg .u32 %idx, %nt, %ct, %tx, %counter, %base, %count;
+    .reg .u32 %blen, %msglen, %dlen, %is384, %klen, %plen, %pnib;
+    .reg .u32 %cost, %round, %nblk, %i, %t, %t1, %t2, %lo, %hi;
+    .reg .u32 %slot, %off, %blk, %total, %zero;
+    .reg .u64 %a, %b, %c, %dd, %e, %f, %g, %h;
+    .reg .u64 %h0, %h1, %h2, %h3, %h4, %h5, %h6, %h7;
+    .reg .u64 %s0, %s1, %x, %y, %wv, %kc, %m1, %bits, %rt1, %rt2, %rd2;
+    .reg .u64 %rb_msg, %rb_dig, %rb_w, %rk, %rres, %rbase, %rpref;
+    .reg .u64 %rd;
+
+    .local .align 8 .b8 lmem[1408];
+
+    ld.param.u64 %rbase, [base_ptr];
+    ld.param.u32 %blen, [base_len];
+    ld.param.u32 %is384, [is384];
+    ld.param.u32 %cost, [cost];
+    ld.param.u32 %klen, [key_len];
+    ld.param.u64 %rpref, [prefix_ptr];
+    ld.param.u32 %plen, [prefix_len];
+    ld.param.u32 %pnib, [prefix_nibble];
+    ld.param.u32 %base, [base];
+    ld.param.u32 %count, [count];
+    ld.param.u64 %rres, [results_ptr];
+
+    mov.u32 %nt, %ntid.x;
+    mov.u32 %ct, %ctaid.x;
+    mov.u32 %tx, %tid.x;
+    mad.lo.u32 %idx, %ct, %nt, %tx;
+    setp.ge.u32 %p, %idx, %count;
+    @%p bra L_DONE;
+    add.u32 %counter, %base, %idx;
+
+    mov.u64 %rb_msg, lmem;
+    add.u64 %rb_dig, %rb_msg, 640;
+    add.u64 %rb_w, %rb_msg, 704;
+    mov.u64 %rk, c_k512;
+    mov.u32 %zero, 0;
+    mov.u64 %m1, 0xffffffffffffffff;
+
+    /* K[0..3] at results+0x800: proves the const reads did not come
+     * back as zero (cvta.const + ld.const did exactly that on a T4). */
+    setp.ne.u32 %p, %idx, 0;
+    @%p bra L_NO_KD;
+    mov.u32 %i, 0;
+L_KD:
+    setp.ge.u32 %p, %i, 4;
+    @%p bra L_NO_KD;
+    mul.wide.u32 %rd, %i, 8;
+    add.u64 %rd2, %rk, %rd;
+    ld.const.u64 %kc, [%rd2];
+    add.u64 %rd, %rd, 2048;
+    add.u64 %rd, %rres, %rd;
+    cvt.u32.u64 %t, %kc;
+    st.global.u32 [%rd], %t;
+    shr.u64 %rd2, %kc, 32;
+    cvt.u32.u64 %t, %rd2;
+    st.global.u32 [%rd+4], %t;
+    add.u32 %i, %i, 1;
+    bra L_KD;
+L_NO_KD:
+
+    /* msg[0..blen) = the base bytes (salt || nonce) */
+    mov.u32 %i, 0;
+L_COPY:
+    setp.ge.u32 %p, %i, %blen;
+    @%p bra L_COPY_DONE;
+    cvt.u64.u32 %rd, %i;
+    add.u64 %rd, %rbase, %rd;
+    ld.global.u8 %t, [%rd];
+    cvt.u64.u32 %rd2, %i;
+    add.u64 %rd2, %rb_msg, %rd2;
+    st.local.u8 [%rd2], %t;
+    add.u32 %i, %i, 1;
+    bra L_COPY;
+L_COPY_DONE:
+
+    /* append the big-endian u32 counter */
+    cvt.u64.u32 %rd, %blen;
+    add.u64 %rd, %rb_msg, %rd;
+    shr.b32 %t, %counter, 24;
+    st.local.u8 [%rd], %t;
+    shr.b32 %t, %counter, 16;
+    st.local.u8 [%rd+1], %t;
+    shr.b32 %t, %counter, 8;
+    st.local.u8 [%rd+2], %t;
+    st.local.u8 [%rd+3], %counter;
+    add.u32 %msglen, %blen, 4;
+
+    mov.u32 %dlen, 64;
+    setp.eq.u32 %p, %is384, 1;
+    @%p mov.u32 %dlen, 48;
+
+    /* ---------------- the cost rounds ---------------- */
+    mov.u32 %round, 0;
+L_ROUND:
+    setp.ge.u32 %p, %round, %cost;
+    @%p bra L_KEYS;
+    setp.eq.u32 %p, %round, 0;
+    @%p bra L_HAVE_MSG;
+    /* later rounds hash the previous digest itself */
+    mov.u32 %i, 0;
+L_CPDIG:
+    setp.ge.u32 %p, %i, %dlen;
+    @%p bra L_CPDIG_DONE;
+    cvt.u64.u32 %rd, %i;
+    add.u64 %rd, %rb_dig, %rd;
+    ld.local.u8 %t, [%rd];
+    cvt.u64.u32 %rd2, %i;
+    add.u64 %rd2, %rb_msg, %rd2;
+    st.local.u8 [%rd2], %t;
+    add.u32 %i, %i, 1;
+    bra L_CPDIG;
+L_CPDIG_DONE:
+    mov.u32 %msglen, %dlen;
+L_HAVE_MSG:
+
+    /* nblk = (msglen + 1 + 16 + 127) / 128 */
+    add.u32 %t, %msglen, 144;
+    shr.b32 %nblk, %t, 7;
+    shl.b32 %total, %nblk, 7;
+
+    /* zero msg[msglen .. total), then set the 0x80 pad byte */
+    mov.u32 %i, %msglen;
+L_ZERO:
+    setp.ge.u32 %p, %i, %total;
+    @%p bra L_ZERO_DONE;
+    cvt.u64.u32 %rd, %i;
+    add.u64 %rd, %rb_msg, %rd;
+    st.local.u8 [%rd], 0;
+    add.u32 %i, %i, 1;
+    bra L_ZERO;
+L_ZERO_DONE:
+    cvt.u64.u32 %rd, %msglen;
+    add.u64 %rd, %rb_msg, %rd;
+    mov.u32 %t, 0x80;
+    st.local.u8 [%rd], %t;
+
+    /* 128-bit big-endian bit count at total-16; the high half stays 0 */
+    cvt.u64.u32 %bits, %msglen;
+    shl.b64 %bits, %bits, 3;
+    shr.u64 %rd2, %bits, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %bits;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    sub.u32 %off, %total, 8;
+    cvt.u64.u32 %rd, %off;
+    add.u64 %rd, %rb_msg, %rd;
+    st.local.u32 [%rd], %t1;
+    st.local.u32 [%rd+4], %t2;
+
+    /* state = IV (SHA-512 or SHA-384) */
+    setp.eq.u32 %p, %is384, 1;
+    mov.u64 %h0, 0x6a09e667f3bcc908;
+    mov.u64 %h1, 0xbb67ae8584caa73b;
+    mov.u64 %h2, 0x3c6ef372fe94f82b;
+    mov.u64 %h3, 0xa54ff53a5f1d36f1;
+    mov.u64 %h4, 0x510e527fade682d1;
+    mov.u64 %h5, 0x9b05688c2b3e6c1f;
+    mov.u64 %h6, 0x1f83d9abfb41bd6b;
+    mov.u64 %h7, 0x5be0cd19137e2179;
+    @%p mov.u64 %h0, 0xcbbb9d5dc1059ed8;
+    @%p mov.u64 %h1, 0x629a292a367cd507;
+    @%p mov.u64 %h2, 0x9159015a3070dd17;
+    @%p mov.u64 %h3, 0x152fecd8f70e5939;
+    @%p mov.u64 %h4, 0x67332667ffc00b31;
+    @%p mov.u64 %h5, 0x8eb44a8768581511;
+    @%p mov.u64 %h6, 0xdb0c2e0d64f98fa7;
+    @%p mov.u64 %h7, 0x47b5481dbefa4fa4;
+
+    mov.u32 %blk, 0;
+L_BLOCK:
+    setp.ge.u32 %p, %blk, %nblk;
+    @%p bra L_BLOCKS_DONE;
+
+    mov.u64 %a, %h0;
+    mov.u64 %b, %h1;
+    mov.u64 %c, %h2;
+    mov.u64 %dd, %h3;
+    mov.u64 %e, %h4;
+    mov.u64 %f, %h5;
+    mov.u64 %g, %h6;
+    mov.u64 %h, %h7;
+
+    /* w[0..15] = the block's big-endian words */
+    mov.u32 %i, 0;
+L_LDW:
+    setp.ge.u32 %p, %i, 16;
+    @%p bra L_LDW_DONE;
+    mul.wide.u32 %rd, %blk, 128;
+    add.u64 %rd, %rb_msg, %rd;
+    mul.wide.u32 %rd2, %i, 8;
+    add.u64 %rd, %rd, %rd2;
+    ld.local.u32 %lo, [%rd];
+    ld.local.u32 %hi, [%rd+4];
+    prmt.b32 %t1, %lo, %zero, 0x0123;
+    prmt.b32 %t2, %hi, %zero, 0x0123;
+    mov.b64 %wv, {%t2, %t1};
+    add.u64 %rd2, %rb_w, %rd2;
+    st.local.u64 [%rd2], %wv;
+    add.u32 %i, %i, 1;
+    bra L_LDW;
+L_LDW_DONE:
+
+    /* schedule w[16..79] */
+    mov.u32 %i, 16;
+L_SCH:
+    setp.ge.u32 %p, %i, 80;
+    @%p bra L_SCH_DONE;
+    sub.u32 %t, %i, 15;
+    cvt.u64.u32 %rd, %t;
+    shl.b64 %rd, %rd, 3;
+    add.u64 %rd, %rb_w, %rd;
+    ld.local.u64 %x, [%rd];
+    sub.u32 %t, %i, 2;
+    cvt.u64.u32 %rd, %t;
+    shl.b64 %rd, %rd, 3;
+    add.u64 %rd, %rb_w, %rd;
+    ld.local.u64 %y, [%rd];
+
+    /* s0 = rotr(x,1) ^ rotr(x,8) ^ (x>>7) */
+    shr.u64 %s0, %x, 1;
+    shl.b64 %rt1, %x, 63;
+    or.b64 %s0, %s0, %rt1;
+    shr.u64 %rt2, %x, 8;
+    shl.b64 %rt1, %x, 56;
+    or.b64 %rt2, %rt2, %rt1;
+    xor.b64 %s0, %s0, %rt2;
+    shr.u64 %rt2, %x, 7;
+    xor.b64 %s0, %s0, %rt2;
+    /* s1 = rotr(y,19) ^ rotr(y,61) ^ (y>>6) */
+    shr.u64 %s1, %y, 19;
+    shl.b64 %rt1, %y, 45;
+    or.b64 %s1, %s1, %rt1;
+    shr.u64 %rt2, %y, 61;
+    shl.b64 %rt1, %y, 3;
+    or.b64 %rt2, %rt2, %rt1;
+    xor.b64 %s1, %s1, %rt2;
+    shr.u64 %rt2, %y, 6;
+    xor.b64 %s1, %s1, %rt2;
+
+    /* w[i] = w[i-16] + s0 + w[i-7] + s1 */
+    sub.u32 %t, %i, 16;
+    cvt.u64.u32 %rd, %t;
+    shl.b64 %rd, %rd, 3;
+    add.u64 %rd, %rb_w, %rd;
+    ld.local.u64 %wv, [%rd];
+    add.u64 %wv, %wv, %s0;
+    sub.u32 %t, %i, 7;
+    cvt.u64.u32 %rd, %t;
+    shl.b64 %rd, %rd, 3;
+    add.u64 %rd, %rb_w, %rd;
+    ld.local.u64 %kc, [%rd];
+    add.u64 %wv, %wv, %kc;
+    add.u64 %wv, %wv, %s1;
+    cvt.u64.u32 %rd, %i;
+    shl.b64 %rd, %rd, 3;
+    add.u64 %rd, %rb_w, %rd;
+    st.local.u64 [%rd], %wv;
+    add.u32 %i, %i, 1;
+    bra L_SCH;
+L_SCH_DONE:
+
+    /* 80 rounds */
+    mov.u32 %i, 0;
+L_RD:
+    setp.ge.u32 %p, %i, 80;
+    @%p bra L_RD_DONE;
+    /* S1 = rotr(e,14) ^ rotr(e,18) ^ rotr(e,41) */
+    shr.u64 %s0, %e, 14;
+    shl.b64 %rt1, %e, 50;
+    or.b64 %s0, %s0, %rt1;
+    shr.u64 %rt2, %e, 18;
+    shl.b64 %rt1, %e, 46;
+    or.b64 %rt2, %rt2, %rt1;
+    xor.b64 %s0, %s0, %rt2;
+    shr.u64 %rt2, %e, 41;
+    shl.b64 %rt1, %e, 23;
+    or.b64 %rt2, %rt2, %rt1;
+    xor.b64 %s0, %s0, %rt2;
+    /* ch = (e & f) ^ (~e & g) */
+    and.b64 %s1, %e, %f;
+    xor.b64 %rt2, %e, %m1;
+    and.b64 %rt2, %rt2, %g;
+    xor.b64 %s1, %s1, %rt2;
+    /* t1 = h + S1 + ch + K[i] + w[i] */
+    add.u64 %x, %h, %s0;
+    add.u64 %x, %x, %s1;
+    mul.wide.u32 %rd, %i, 8;
+    add.u64 %rd2, %rk, %rd;
+    ld.const.u64 %kc, [%rd2];
+    add.u64 %x, %x, %kc;
+    add.u64 %rd2, %rb_w, %rd;
+    ld.local.u64 %wv, [%rd2];
+    add.u64 %x, %x, %wv;
+    /* t2 = S0(a) + maj(a,b,c) */
+    shr.u64 %y, %a, 28;
+    shl.b64 %rt1, %a, 36;
+    or.b64 %y, %y, %rt1;
+    shr.u64 %rt2, %a, 34;
+    shl.b64 %rt1, %a, 30;
+    or.b64 %rt2, %rt2, %rt1;
+    xor.b64 %y, %y, %rt2;
+    shr.u64 %rt2, %a, 39;
+    shl.b64 %rt1, %a, 25;
+    or.b64 %rt2, %rt2, %rt1;
+    xor.b64 %y, %y, %rt2;
+    and.b64 %s1, %a, %b;
+    and.b64 %rt2, %a, %c;
+    xor.b64 %s1, %s1, %rt2;
+    and.b64 %rt2, %b, %c;
+    xor.b64 %s1, %s1, %rt2;
+    add.u64 %y, %y, %s1;
+    /* rotate the working set */
+    mov.u64 %h, %g;
+    mov.u64 %g, %f;
+    mov.u64 %f, %e;
+    add.u64 %e, %dd, %x;
+    mov.u64 %dd, %c;
+    mov.u64 %c, %b;
+    mov.u64 %b, %a;
+    add.u64 %a, %x, %y;
+    add.u32 %i, %i, 1;
+    bra L_RD;
+L_RD_DONE:
+
+    add.u64 %h0, %h0, %a;
+    add.u64 %h1, %h1, %b;
+    add.u64 %h2, %h2, %c;
+    add.u64 %h3, %h3, %dd;
+    add.u64 %h4, %h4, %e;
+    add.u64 %h5, %h5, %f;
+    add.u64 %h6, %h6, %g;
+    add.u64 %h7, %h7, %h;
+    add.u32 %blk, %blk, 1;
+    bra L_BLOCK;
+L_BLOCKS_DONE:
+
+    /* dig = state as big-endian bytes */
+    shr.u64 %rd2, %h0, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %h0;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    st.local.u32 [%rb_dig+0], %t1;
+    st.local.u32 [%rb_dig+4], %t2;
+    shr.u64 %rd2, %h1, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %h1;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    st.local.u32 [%rb_dig+8], %t1;
+    st.local.u32 [%rb_dig+12], %t2;
+    shr.u64 %rd2, %h2, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %h2;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    st.local.u32 [%rb_dig+16], %t1;
+    st.local.u32 [%rb_dig+20], %t2;
+    shr.u64 %rd2, %h3, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %h3;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    st.local.u32 [%rb_dig+24], %t1;
+    st.local.u32 [%rb_dig+28], %t2;
+    shr.u64 %rd2, %h4, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %h4;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    st.local.u32 [%rb_dig+32], %t1;
+    st.local.u32 [%rb_dig+36], %t2;
+    shr.u64 %rd2, %h5, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %h5;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    st.local.u32 [%rb_dig+40], %t1;
+    st.local.u32 [%rb_dig+44], %t2;
+    shr.u64 %rd2, %h6, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %h6;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    st.local.u32 [%rb_dig+48], %t1;
+    st.local.u32 [%rb_dig+52], %t2;
+    shr.u64 %rd2, %h7, 32;
+    cvt.u32.u64 %hi, %rd2;
+    cvt.u32.u64 %lo, %h7;
+    prmt.b32 %t1, %hi, %zero, 0x0123;
+    prmt.b32 %t2, %lo, %zero, 0x0123;
+    st.local.u32 [%rb_dig+56], %t1;
+    st.local.u32 [%rb_dig+60], %t2;
+
+    add.u32 %round, %round, 1;
+    bra L_ROUND;
+
+L_KEYS:
+    /* Debug dump: threads 0..15 write their final digest at results+0x400,
+     * 64 bytes each. It is inside the same allocation and costs nothing
+     * when the prefix matches early, so the host can check a digest
+     * directly instead of inferring it from a hit. */
+    setp.lt.u32 %p, %idx, 16;
+    @!%p bra L_NO_DUMP;
+    mov.u32 %i, 0;
+L_DUMP:
+    setp.ge.u32 %p, %i, %dlen;
+    @%p bra L_NO_DUMP;
+    cvt.u64.u32 %rd, %i;
+    add.u64 %rd, %rb_dig, %rd;
+    ld.local.u8 %t, [%rd];
+    mul.wide.u32 %rd2, %idx, 64;
+    add.u64 %rd2, %rd2, 1024;
+    cvt.u64.u32 %rd, %i;
+    add.u64 %rd2, %rd2, %rd;
+    add.u64 %rd2, %rres, %rd2;
+    st.global.u8 [%rd2], %t;
+    add.u32 %i, %i, 1;
+    bra L_DUMP;
+L_NO_DUMP:
+    /* the whole-byte part of keyPrefix */
+    mov.u32 %i, 0;
+L_PB:
+    setp.ge.u32 %p, %i, %plen;
+    @%p bra L_PB_DONE;
+    cvt.u64.u32 %rd, %i;
+    add.u64 %rd, %rb_dig, %rd;
+    ld.local.u8 %t, [%rd];
+    cvt.u64.u32 %rd2, %i;
+    add.u64 %rd2, %rpref, %rd2;
+    ld.global.u8 %t2, [%rd2];
+    setp.ne.u32 %p, %t, %t2;
+    @%p bra L_NEXT;
+    add.u32 %i, %i, 1;
+    bra L_PB;
+L_PB_DONE:
+    /* an odd-length prefix's last nibble */
+    setp.eq.u32 %p, %pnib, 16;
+    @%p bra L_MATCH;
+    cvt.u64.u32 %rd, %plen;
+    add.u64 %rd, %rb_dig, %rd;
+    ld.local.u8 %t, [%rd];
+    shr.b32 %t, %t, 4;
+    setp.ne.u32 %p, %t, %pnib;
+    @%p bra L_NEXT;
+
+L_MATCH:
+    atom.global.add.u32 %slot, [%rres], 1;
+    setp.ge.u32 %p, %slot, 8;
+    @%p bra L_DONE;
+    mul.lo.u32 %off, %slot, 72;
+    add.u32 %off, %off, 16;
+    cvt.u64.u32 %rd, %off;
+    add.u64 %rd, %rres, %rd;
+    /* counter as u32 (+ padding word), then the key bytes */
+    st.global.u32 [%rd], %counter;
+    st.global.u32 [%rd+4], 0;
+    mov.u32 %i, 0;
+L_KEY:
+    setp.ge.u32 %p, %i, %klen;
+    @%p bra L_DONE;
+    cvt.u64.u32 %rd2, %i;
+    add.u64 %rd2, %rb_dig, %rd2;
+    ld.local.u8 %t, [%rd2];
+    cvt.u64.u32 %rd2, %i;
+    add.u64 %rd2, %rd2, 8;
+    add.u64 %rd2, %rd, %rd2;
+    st.global.u8 [%rd2], %t;
+    add.u32 %i, %i, 1;
+    bra L_KEY;
+
+L_NEXT:
+L_DONE:
+    ret;
+}

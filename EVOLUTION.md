@@ -453,6 +453,51 @@ run; the "1.20x" prediction above was wrong and is kept as the wrong number; and
 the exhaustive opcode enumeration was started and abandoned, so the claim is
 "the reachable ISA has nothing", not "every opcode has been listed".
 
+## Altcha learns the other two hashes (2026-12-10)
+
+Altcha arrived as SHA-256 only, and the port said so in every error message:
+`SHA-384`/`SHA-512` raised `UnsupportedAlgorithm` rather than being solved
+wrong. But the widget's `sha` algorithm has all three, and a server is free to
+issue any of them; a challenge the engine cannot parse is the same as a wall.
+
+The CPU side was the honest part of the work. SHA-512 is SHA-256's construction
+with 64-bit words, an 80-round schedule and a 128-byte block, and SHA-384 is the
+same compression with its own IV and a 48-byte cut. The one rule that is easy
+to get wrong is the chaining: each `cost` round hashes the previous digest **in
+full**, so a SHA-512 `cost=10` is nine 64-byte hashes and then a truncation to
+`keyLength`, not ten 32-byte ones. The first attempt wrote the 128-bit length
+field low-half-first; empty messages passed (all zeroes) and every real message
+failed, which is exactly how a padding bug hides. The fix is one line, and the
+golden vectors from `altcha` 3.8.0 plus hashlib across the block/padding edges
+keep it honest.
+
+The GPU side was the interesting part. SHA-512 has no 64-bit rotate in PTX, so
+every `rotr` is shift/shift/or — three instructions, twelve per round where
+SHA-256 needs `shf.r.wrap` once. The kernel therefore does not chase the
+SHA-256 kernels' instruction budget: one thread per counter, the `cost` rounds
+as a serial chain, the message and the 80-word schedule in local memory and
+only A..H in registers. Counters are the parallelism, `cost` only lengthens a
+thread. It is generated (`gen_altcha_ptx.py`) because 64-bit rotates and eighty
+constants are mechanical, and it is checked in `ptxsim` against hashlib for
+both algorithms, ten base lengths, three costs, both an even-byte and an
+odd-nibble prefix, and a no-match range — 180 checks before a GPU sees it.
+
+The rule that keeps a GPU kernel from lying is the one already in AGENTS.md:
+every hit is re-derived on the CPU before it is accepted, and a disagreement
+falls back to the CPU search. The kernel is allowed to be fast; it is not
+allowed to be trusted.
+
+The T4 was unkind twice, and both are worth writing down because the offline
+tests were green through both. First a register was used without being
+declared; `ptxsim` grew registers on write, `ptxas` did not, and the module
+failed to load. Then the round constants: `cvta.const` produced a *generic*
+address and `ld.const` wants the const-space one, so all 80 constants read as
+zero and every digest was wrong while the simulator reproduced the bug
+faithfully. The tell was that simulating with `K = 0` matched the hardware
+digest bit for bit. After the fix a T4 measures 94M counters/s at cost 1 and
+~100M compressions/s at cost 10 (`results/altcha-sha512-t4-2026-12-10.json`),
+and the kernel dumps `K[0..3]` so the self-test fails loudly next time.
+
 ## What it is now
 
 - A TPU tensor-core path that authors Pufferfish packets directly: no XLA at

@@ -46,7 +46,9 @@ Zero, `vulkan/vulkan.h` for Vulkan.
 
 ```bash
 python3 tests/test_core.py          # hashing, solve+verify for every algorithm
-python3 tests/test_altcha.py        # Altcha v3/v1: altcha's vectors + hashlib
+python3 tests/test_altcha.py        # Altcha v3/v1 SHA-256/384/512: altcha's vectors + hashlib
+python3 src/nvidia/ptx/test_altcha_ptx.py     # the Altcha PTX kernel, in ptxsim
+python3 src/nvidia/ptx/test_altcha_ptx_gpu.py # the same kernel on a real GPU
 python3 tests/test_local.py         # against a local Anubis instance
 python3 tests/test_versions.py      # every known Anubis git tag
 python3 tests/test_cve_2026_62314.py

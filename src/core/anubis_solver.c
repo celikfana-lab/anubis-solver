@@ -443,6 +443,16 @@ static uint64_t ptx_min_work(int bits_mode) {
 
 /* Run SHA-256 on PTX when it is the best NVIDIA path available: forced by
  * ANUBIS_PTX=1, or the build/box has no CUDA kernel to prefer. */
+/* Altcha's SHA-384/512 tier is on whenever a device is present, like the
+ * SHA-256 one; ANUBIS_PTX_ALTCHA=0 turns it off. */
+static int altcha_use_ptx(void) {
+    const char *v = getenv("ANUBIS_PTX_ALTCHA");
+    if (v != NULL && (v[0] == '0' || v[0] == 'n' || v[0] == 'N')) {
+        return 0;
+    }
+    return 1;
+}
+
 static int ptx_sha_wanted(void) {
     if (pref_is(A_SHA, "ptx") || pref_is(A_FAST, "ptx")) {
         return 1;
@@ -1074,6 +1084,188 @@ static void sha256_final(sha256_ctx *c, uint8_t out[32]) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* SHA-512 and SHA-384                                                 */
+/*                                                                     */
+/* Same construction as SHA-256 with 64-bit words, an 80-round          */
+/* schedule and a 128-byte block. SHA-384 is SHA-512 with a different   */
+/* IV and the output cut to 48 bytes; there is no separate compression  */
+/* function to test.                                                   */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    uint64_t h[8];
+    uint64_t total;   /* total bytes fed; Altcha messages are tiny */
+    uint8_t block[128];
+    size_t used;
+} sha512_ctx;
+
+static const uint64_t SHA512_K[80] = {
+    0x428a2f98d728ae22ull, 0x7137449123ef65cdull, 0xb5c0fbcfec4d3b2full,
+    0xe9b5dba58189dbbcull, 0x3956c25bf348b538ull, 0x59f111f1b605d019ull,
+    0x923f82a4af194f9bull, 0xab1c5ed5da6d8118ull, 0xd807aa98a3030242ull,
+    0x12835b0145706fbeull, 0x243185be4ee4b28cull, 0x550c7dc3d5ffb4e2ull,
+    0x72be5d74f27b896full, 0x80deb1fe3b1696b1ull, 0x9bdc06a725c71235ull,
+    0xc19bf174cf692694ull, 0xe49b69c19ef14ad2ull, 0xefbe4786384f25e3ull,
+    0x0fc19dc68b8cd5b5ull, 0x240ca1cc77ac9c65ull, 0x2de92c6f592b0275ull,
+    0x4a7484aa6ea6e483ull, 0x5cb0a9dcbd41fbd4ull, 0x76f988da831153b5ull,
+    0x983e5152ee66dfabull, 0xa831c66d2db43210ull, 0xb00327c898fb213full,
+    0xbf597fc7beef0ee4ull, 0xc6e00bf33da88fc2ull, 0xd5a79147930aa725ull,
+    0x06ca6351e003826full, 0x142929670a0e6e70ull, 0x27b70a8546d22ffcull,
+    0x2e1b21385c26c926ull, 0x4d2c6dfc5ac42aedull, 0x53380d139d95b3dfull,
+    0x650a73548baf63deull, 0x766a0abb3c77b2a8ull, 0x81c2c92e47edaee6ull,
+    0x92722c851482353bull, 0xa2bfe8a14cf10364ull, 0xa81a664bbc423001ull,
+    0xc24b8b70d0f89791ull, 0xc76c51a30654be30ull, 0xd192e819d6ef5218ull,
+    0xd69906245565a910ull, 0xf40e35855771202aull, 0x106aa07032bbd1b8ull,
+    0x19a4c116b8d2d0c8ull, 0x1e376c085141ab53ull, 0x2748774cdf8eeb99ull,
+    0x34b0bcb5e19b48a8ull, 0x391c0cb3c5c95a63ull, 0x4ed8aa4ae3418acbull,
+    0x5b9cca4f7763e373ull, 0x682e6ff3d6b2b8a3ull, 0x748f82ee5defb2fcull,
+    0x78a5636f43172f60ull, 0x84c87814a1f0ab72ull, 0x8cc702081a6439ecull,
+    0x90befffa23631e28ull, 0xa4506cebde82bde9ull, 0xbef9a3f7b2c67915ull,
+    0xc67178f2e372532bull, 0xca273eceea26619cull, 0xd186b8c721c0c207ull,
+    0xeada7dd6cde0eb1eull, 0xf57d4f7fee6ed178ull, 0x06f067aa72176fbaull,
+    0x0a637dc5a2c898a6ull, 0x113f9804bef90daeull, 0x1b710b35131c471bull,
+    0x28db77f523047d84ull, 0x32caab7b40c72493ull, 0x3c9ebe0a15c9bebcull,
+    0x431d67c49c100d4cull, 0x4cc5d4becb3e42b6ull, 0x597f299cfc657e2aull,
+    0x5fcb6fab3ad6faecull, 0x6c44198c4a475817ull};
+
+static inline uint64_t rotr64(uint64_t x, unsigned n) {
+    return (x >> n) | (x << (64 - n));
+}
+
+static inline uint64_t load_be64(const uint8_t *p) {
+    return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) |
+           ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
+           ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) |
+           ((uint64_t)p[6] << 8) | (uint64_t)p[7];
+}
+
+static inline void store_be64(uint8_t *p, uint64_t v) {
+    p[0] = (uint8_t)(v >> 56);
+    p[1] = (uint8_t)(v >> 48);
+    p[2] = (uint8_t)(v >> 40);
+    p[3] = (uint8_t)(v >> 32);
+    p[4] = (uint8_t)(v >> 24);
+    p[5] = (uint8_t)(v >> 16);
+    p[6] = (uint8_t)(v >> 8);
+    p[7] = (uint8_t)v;
+}
+
+static void sha512_compress_scalar(uint64_t h[8], const uint8_t block[128]) {
+    uint64_t w[80];
+    uint64_t a, b, c, d, e, f, g, hh;
+    int i;
+
+    for (i = 0; i < 16; i++) {
+        w[i] = load_be64(block + 8 * i);
+    }
+    for (i = 16; i < 80; i++) {
+        uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^
+                      (w[i - 15] >> 7);
+        uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^
+                      (w[i - 2] >> 6);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    a = h[0]; b = h[1]; c = h[2]; d = h[3];
+    e = h[4]; f = h[5]; g = h[6]; hh = h[7];
+
+    for (i = 0; i < 80; i++) {
+        uint64_t S1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
+        uint64_t ch = (e & f) ^ ((~e) & g);
+        uint64_t t1 = hh + S1 + ch + SHA512_K[i] + w[i];
+        uint64_t S0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
+        uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint64_t t2 = S0 + maj;
+
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+static void sha512_init(sha512_ctx *c, int is384) {
+    static const uint64_t IV512[8] = {
+        0x6a09e667f3bcc908ull, 0xbb67ae8584caa73bull,
+        0x3c6ef372fe94f82bull, 0xa54ff53a5f1d36f1ull,
+        0x510e527fade682d1ull, 0x9b05688c2b3e6c1full,
+        0x1f83d9abfb41bd6bull, 0x5be0cd19137e2179ull};
+    static const uint64_t IV384[8] = {
+        0xcbbb9d5dc1059ed8ull, 0x629a292a367cd507ull,
+        0x9159015a3070dd17ull, 0x152fecd8f70e5939ull,
+        0x67332667ffc00b31ull, 0x8eb44a8768581511ull,
+        0xdb0c2e0d64f98fa7ull, 0x47b5481dbefa4fa4ull};
+    memcpy(c->h, is384 ? IV384 : IV512, sizeof(c->h));
+    c->total = 0;
+    c->used = 0;
+}
+
+static void sha512_update(sha512_ctx *c, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    size_t n;
+
+    c->total += (uint64_t)len;
+
+    if (c->used) {
+        n = 128 - c->used;
+        if (n > len) {
+            n = len;
+        }
+        memcpy(c->block + c->used, p, n);
+        c->used += n;
+        p += n;
+        len -= n;
+        if (c->used == 128) {
+            sha512_compress_scalar(c->h, c->block);
+            c->used = 0;
+        }
+    }
+    while (len >= 128) {
+        sha512_compress_scalar(c->h, p);
+        p += 128;
+        len -= 128;
+    }
+    if (len) {
+        memcpy(c->block + c->used, p, len);
+        c->used += len;
+    }
+}
+
+/* Always writes 64 bytes; a SHA-384 caller keeps the first 48. */
+static void sha512_final(sha512_ctx *c, uint8_t out[64]) {
+    uint64_t bits = c->total * 8;
+    uint64_t hi = c->total >> 61; /* the top 64 bits of the 128-bit count */
+    uint8_t pad[144];
+    size_t padlen;
+    int i;
+
+    pad[0] = 0x80;
+    memset(pad + 1, 0, sizeof(pad) - 1);
+    /* 0x80 + zeroes, ending with the 16-byte big-endian bit count, so that
+     * (used + padlen) % 128 == 0. */
+    padlen = (c->used < 112) ? (112 - c->used) : (240 - c->used);
+
+    sha512_update(c, pad, padlen);
+    {
+        uint8_t lenbuf[16];
+        /* 128-bit big-endian length: high half first, then the low 64. */
+        for (i = 7; i >= 0; i--) {
+            lenbuf[i] = (uint8_t)(hi & 0xff);
+            hi >>= 8;
+        }
+        for (i = 15; i >= 8; i--) {
+            lenbuf[i] = (uint8_t)(bits & 0xff);
+            bits >>= 8;
+        }
+        sha512_update(c, lenbuf, 16);
+    }
+    for (i = 0; i < 8; i++) {
+        store_be64(out + 8 * i, c->h[i]);
+    }
+}
+
 static void to_hex(const uint8_t *in, size_t len, char *out) {
     static const char digits[] = "0123456789abcdef";
     size_t i;
@@ -1192,7 +1384,9 @@ static double now_seconds(void) {
 /* Hash backends for the search loop                                   */
 /* ------------------------------------------------------------------ */
 
-typedef int (*anubis_hash_fn)(void *ctx, uint64_t nonce, uint8_t out[32]);
+/* out is 64 bytes so an Altcha SHA-384/512 round can return its full
+ * digest; every backend that only produces 32 bytes writes just those. */
+typedef int (*anubis_hash_fn)(void *ctx, uint64_t nonce, uint8_t out[64]);
 
 /* fast/slow: sha256(challenge_ascii || decimal_nonce). The challenge is
  * folded into the midstate once, so only the decimal suffix is hashed. */
@@ -1532,7 +1726,7 @@ typedef struct {
     uint64_t nonce_start;   /* first candidate per worker (mCaptcha uses 1) */
     uint64_t nonce_limit;   /* 0 = 2^32-1; Altcha string counters go higher */
     uint8_t target[16];     /* MODE_TARGET: big-endian u128 floor, inclusive */
-    uint8_t prefix[32];     /* MODE_PREFIX: digest prefix, whole bytes */
+    uint8_t prefix[64];     /* MODE_PREFIX: digest prefix, whole bytes */
     int prefix_len;
     int prefix_nibble;      /* 0..15 when the hex prefix is odd, else -1 */
     unsigned check_mask;    /* deadline check cadence: 0 = every iteration */
@@ -1545,7 +1739,8 @@ typedef struct {
     volatile int stop;
     volatile int error;
     uint64_t nonce;
-    uint8_t digest[32];
+    uint8_t digest[64];
+    int digest_len;         /* 0 = 32 (SHA-256); Altcha 48/64 */
     double deadline;        /* monotonic seconds; 0 = no deadline */
 } solve_job;
 
@@ -1559,7 +1754,7 @@ typedef struct {
  * The comparison is inclusive: mCaptcha accepts score >= target. MODE_PREFIX
  * compares the first prefix_len digest bytes, plus one nibble when the
  * challenge's hex prefix has an odd length. */
-static inline int digest_ok(const solve_job *job, const uint8_t digest[32]) {
+static inline int digest_ok(const solve_job *job, const uint8_t *digest) {
     if (job->mode == MODE_TARGET) {
         return memcmp(digest, job->target, 16) >= 0;
     }
@@ -1578,7 +1773,8 @@ static inline int digest_ok(const solve_job *job, const uint8_t digest[32]) {
 }
 
 static void worker_loop(solve_job *job, int tid) {
-    uint8_t digest[32];
+    uint8_t digest[64];
+    size_t dlen = job->digest_len > 0 ? (size_t)job->digest_len : 32;
     uint64_t iters = 0;
 
     if (job->mode == MODE_NIBBLES) {
@@ -1627,7 +1823,7 @@ static void worker_loop(solve_job *job, int tid) {
                 if (!job->found) {
                     job->found = 1; job->stop = 1;
                     job->nonce = nonce;
-                    memcpy(job->digest, digest, 32);
+                    memcpy(job->digest, digest, dlen);
                 }
                 pthread_mutex_unlock(&job->mu);
                 return;
@@ -1721,7 +1917,7 @@ static void worker_loop(solve_job *job, int tid) {
                 if (!job->found) {
                     job->found = 1; job->stop = 1;
                     job->nonce = nonce;
-                    memcpy(job->digest, digest, 32);
+                    memcpy(job->digest, digest, dlen);
                 }
                 pthread_mutex_unlock(&job->mu);
                 return;
@@ -5525,20 +5721,20 @@ int anubis_mcaptcha_verify(const char *salt, const char *string,
 }
 
 /* ------------------------------------------------------------------ */
-/* Altcha SHA-256 proof of work                                        */
+/* Altcha proof of work                                                */
 /*                                                                     */
 /* Altcha (altcha.org, MIT) is a self-hosted CAPTCHA. Its v3 challenge  */
 /* is a set of parameters plus an HMAC signature:                       */
 /*                                                                     */
 /*   password = nonce || counter        (counter: big-endian u32, or    */
-/*   key      = SHA256^k(salt || password)   decimal text in v1 mode)   */
+/*   key      = H^k(salt || password)      decimal text in v1 mode)     */
 /*   valid    = key starts with keyPrefix                               */
 /*                                                                     */
-/* `cost` is the number of hash rounds, and the derived key is          */
-/* truncated to keyLength bytes (32 at most with SHA-256). Only         */
-/* SHA-256 is implemented; a caller must reject SHA-384/512, PBKDF2,    */
-/* Argon2id and Scrypt challenges before calling (the Python layer      */
-/* raises UnsupportedAlgorithm for them).                               */
+/* H is SHA-256, SHA-384 or SHA-512 -- the three the widget's `sha`     */
+/* algorithm implements. Each round hashes the *full* previous digest   */
+/* (32, 48 or 64 bytes); the key is truncated to keyLength only after   */
+/* the last round. PBKDF2, Argon2id and Scrypt are different KDFs and   */
+/* remain unsupported (the Python layer raises UnsupportedAlgorithm).   */
 /*                                                                     */
 /* The v1 wire format folds into the same equation: the old             */
 /* `challenge` is the keyPrefix, `salt?query` is the nonce (its bytes   */
@@ -5549,16 +5745,40 @@ int anubis_mcaptcha_verify(const char *salt, const char *string,
 
 #define ALTCHA_MAX_PART 256                 /* nonce or salt bytes */
 #define ALTCHA_MAX_BUF  (ALTCHA_MAX_PART * 2)
+#define ALTCHA_MAX_DIGEST 64                /* SHA-512 */
+
+/* The algorithm identifiers are the digest sizes in bits, so a caller can
+ * pass whichever it already has and 0 keeps meaning "default". */
+#define ALTCHA_SHA256 256
+#define ALTCHA_SHA384 384
+#define ALTCHA_SHA512 512
 
 typedef struct {
     uint8_t base[ALTCHA_MAX_BUF];   /* salt || nonce */
     size_t base_len;
     uint32_t cost;
     int string_counter;
-    uint8_t prefix[32];
+    int algorithm;                  /* 256, 384 or 512 */
+    size_t digest_len;              /* 32, 48 or 64 */
+    uint8_t prefix[ALTCHA_MAX_DIGEST];
     int prefix_len;                 /* whole prefix bytes */
     int prefix_nibble;              /* odd hex digit, or -1 */
 } altcha_ctx;
+
+/* 0 for an algorithm this build cannot hash. */
+static size_t altcha_digest_len(int algorithm) {
+    switch (algorithm) {
+    case 0:
+    case ALTCHA_SHA256:
+        return 32;
+    case ALTCHA_SHA384:
+        return 48;
+    case ALTCHA_SHA512:
+        return 64;
+    default:
+        return 0;
+    }
+}
 
 static int altcha_hex_value(int ch) {
     if (ch >= '0' && ch <= '9') return ch - '0';
@@ -5567,11 +5787,12 @@ static int altcha_hex_value(int ch) {
     return -1;
 }
 
-/* keyPrefix is hex of any length up to the digest size; an odd length means
- * the last nibble is the high half of the next digest byte. */
+/* keyPrefix is hex of any length up to the (truncated) key size; an odd
+ * length means the last nibble is the high half of the next digest byte. */
 static int altcha_prefix(altcha_ctx *ctx, const char *key_prefix,
                          uint32_t key_length) {
     size_t n = key_prefix ? strlen(key_prefix) : 0;
+    size_t key_bytes;
     size_t i;
 
     ctx->prefix_len = 0;
@@ -5579,7 +5800,10 @@ static int altcha_prefix(altcha_ctx *ctx, const char *key_prefix,
     if (key_prefix == NULL) {
         return ANUBIS_OK;
     }
-    if (n == 0 || n > 64 || n > (size_t)key_length * 2) {
+    key_bytes = key_length == 0 || key_length > ctx->digest_len
+                    ? ctx->digest_len
+                    : (size_t)key_length;
+    if (n == 0 || n > ctx->digest_len * 2 || n > key_bytes * 2) {
         return ANUBIS_ERR_ARG;
     }
     memset(ctx->prefix, 0, sizeof(ctx->prefix));
@@ -5605,21 +5829,27 @@ static int altcha_prefix(altcha_ctx *ctx, const char *key_prefix,
 
 static int altcha_init(altcha_ctx *ctx, const char *nonce_hex,
                        const char *salt_hex, uint32_t cost,
-                       int string_counter, const char *key_prefix,
-                       uint32_t key_length) {
+                       int string_counter, int algorithm,
+                       const char *key_prefix, uint32_t key_length) {
     uint8_t nonce[ALTCHA_MAX_PART];
     uint8_t salt[ALTCHA_MAX_PART];
     size_t nlen = 0;
     size_t slen = 0;
+    size_t dlen = altcha_digest_len(algorithm);
     int rc;
 
+    if (dlen == 0) {
+        return ANUBIS_ERR_ARG;
+    }
     if (!nonce_hex || !salt_hex) {
         return ANUBIS_ERR_ARG;
     }
     if (key_length == 0) {
-        key_length = 32;
+        key_length = (uint32_t)dlen;
     }
     memset(ctx, 0, sizeof(*ctx));
+    ctx->algorithm = (int)(algorithm ? algorithm : ALTCHA_SHA256);
+    ctx->digest_len = dlen;
     rc = hex_decode(nonce_hex, nonce, sizeof(nonce), &nlen);
     if (rc != ANUBIS_OK) {
         return ANUBIS_ERR_ARG;
@@ -5639,11 +5869,11 @@ static int altcha_init(altcha_ctx *ctx, const char *nonce_hex,
     return altcha_prefix(ctx, key_prefix, key_length);
 }
 
-/* One candidate's derived key: SHA256^k(salt || nonce || counter). */
-static int altcha_hash(void *vctx, uint64_t counter, uint8_t out[32]) {
+/* One candidate's derived key: H^k(salt || nonce || counter). */
+static int altcha_hash(void *vctx, uint64_t counter, uint8_t out[64]) {
     altcha_ctx *c = (altcha_ctx *)vctx;
     uint8_t msg[ALTCHA_MAX_BUF + 24];
-    sha256_ctx s;
+    size_t dlen = c->digest_len;
     size_t len = c->base_len;
     uint32_t i;
 
@@ -5661,38 +5891,63 @@ static int altcha_hash(void *vctx, uint64_t counter, uint8_t out[32]) {
         msg[len++] = (uint8_t)v;
     }
 
-    sha256_init(&s);
-    sha256_update(&s, msg, len);
-    sha256_final(&s, out);
-    for (i = 1; i < c->cost; i++) {
+    if (c->algorithm == ALTCHA_SHA256) {
+        sha256_ctx s;
         sha256_init(&s);
-        sha256_update(&s, out, 32);
+        sha256_update(&s, msg, len);
         sha256_final(&s, out);
+        for (i = 1; i < c->cost; i++) {
+            sha256_init(&s);
+            sha256_update(&s, out, dlen);
+            sha256_final(&s, out);
+        }
+        return 0;
+    }
+
+    {
+        sha512_ctx s;
+        sha512_init(&s, c->algorithm == ALTCHA_SHA384);
+        sha512_update(&s, msg, len);
+        sha512_final(&s, out);
+        for (i = 1; i < c->cost; i++) {
+            sha512_init(&s, c->algorithm == ALTCHA_SHA384);
+            sha512_update(&s, out, dlen);
+            sha512_final(&s, out);
+        }
     }
     return 0;
 }
 
-/* Bytes of the reported key: SHA-256 gives 32, keyLength may ask for fewer. */
-static size_t altcha_key_bytes(uint32_t key_length) {
-    return key_length == 0 || key_length > 32 ? 32 : (size_t)key_length;
+/* Bytes of the reported key: the digest size, or fewer when keyLength asks
+ * for fewer. SHA-256 is 32, SHA-384 48, SHA-512 64. */
+static size_t altcha_key_bytes(uint32_t key_length, size_t digest_len) {
+    return key_length == 0 || key_length > digest_len
+               ? digest_len
+               : (size_t)key_length;
 }
 
-/* Derive one counter's key without searching. out_key_hex needs 65 bytes. */
+/* Derive one counter's key without searching. out_key_hex needs 129 bytes
+ * for SHA-512. */
 ANUBIS_EXPORT
-int anubis_altcha_derive(const char *nonce_hex, const char *salt_hex,
-                         uint32_t cost, uint32_t key_length,
-                         int string_counter, uint64_t counter,
-                         char *out_key_hex, size_t key_cap) {
+int anubis_altcha_derive_alg(const char *nonce_hex, const char *salt_hex,
+                             uint32_t cost, uint32_t key_length,
+                             int string_counter, int algorithm,
+                             uint64_t counter, char *out_key_hex,
+                             size_t key_cap) {
     altcha_ctx ctx;
-    uint8_t digest[32];
-    size_t key_len = altcha_key_bytes(key_length);
+    size_t digest_len = altcha_digest_len(algorithm);
+    size_t key_len = altcha_key_bytes(key_length, digest_len);
+    uint8_t digest[68];
     int rc;
 
+    if (digest_len == 0) {
+        return ANUBIS_ERR_ARG;
+    }
     if (!out_key_hex || key_cap < key_len * 2 + 1) {
         return ANUBIS_ERR_ARG;
     }
     rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
-                     NULL, key_length);
+                     algorithm, NULL, key_length);
     if (rc != ANUBIS_OK) {
         return rc;
     }
@@ -5705,19 +5960,23 @@ int anubis_altcha_derive(const char *nonce_hex, const char *salt_hex,
 
 /* Search counters from 0 for one whose key starts with keyPrefix. */
 ANUBIS_EXPORT
-int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
-                        uint32_t cost, uint32_t key_length,
-                        const char *key_prefix, int string_counter,
-                        int threads, double budget_ms,
-                        uint64_t *out_counter, char *out_key_hex,
-                        size_t key_cap, double *out_ms) {
+int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
+                            uint32_t cost, uint32_t key_length,
+                            const char *key_prefix, int string_counter,
+                            int algorithm, int threads, double budget_ms,
+                            uint64_t *out_counter, char *out_key_hex,
+                            size_t key_cap, double *out_ms) {
     solve_job job;
     altcha_ctx ctx;
-    size_t key_len = altcha_key_bytes(key_length);
+    size_t digest_len = altcha_digest_len(algorithm);
+    size_t key_len = altcha_key_bytes(key_length, digest_len);
     uint64_t counter = 0;
-    char full[65];
+    char full[129];
     int rc;
 
+    if (digest_len == 0) {
+        return ANUBIS_ERR_ARG;
+    }
     if (!out_counter || !out_key_hex || key_cap < key_len * 2 + 1) {
         return ANUBIS_ERR_ARG;
     }
@@ -5725,7 +5984,7 @@ int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
         return ANUBIS_ERR_ARG;
     }
     rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
-                     key_prefix, key_length);
+                     algorithm, key_prefix, key_length);
     if (rc != ANUBIS_OK) {
         return rc;
     }
@@ -5734,6 +5993,7 @@ int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
     job.mode = MODE_PREFIX;
     job.hash = altcha_hash;
     job.hash_ctx = &ctx;
+    job.digest_len = (int)digest_len;
     job.check_mask = 0x3ff;
     job.threads = threads;
     if (job.threads < 1) {
@@ -5753,6 +6013,71 @@ int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
         job.deadline = now_seconds() + budget_ms / 1000.0;
     }
 
+    /* SHA-384/512 chains are long enough that the PTX tier wins by a wide
+     * margin; the v1 decimal counter stays on the CPU. A hit is re-derived
+     * here before it is accepted, so a wrong kernel costs a chunk, not a
+     * wrong answer. ANUBIS_PTX_ALTCHA=0 keeps everything on the CPU. */
+    if (!string_counter && algorithm != ALTCHA_SHA256 &&
+        altcha_use_ptx() && anubis_ptx_altcha_available()) {
+        const char *chunk_env = getenv("ANUBIS_PTX_ALTCHA_CHUNK");
+        uint64_t chunk = 1u << 20;
+        uint64_t start = 0;
+        uint64_t limit = 0xffffffffull;
+        uint8_t digest[64];
+        int gpu_dead = 0;
+
+        if (chunk_env != NULL && chunk_env[0] != '\0') {
+            unsigned long long v = strtoull(chunk_env, NULL, 0);
+            if (v >= 1024ull && v <= (1ull << 24)) {
+                chunk = (uint64_t)v;
+            }
+        }
+        while (!gpu_dead && start <= limit) {
+            uint64_t want = chunk;
+            uint64_t got_counter = 0;
+            char gpu_key[129];
+            double gpu_ms = 0.0;
+            double left_ms = 0.0;
+            int grc;
+
+            if (limit - start + 1 < want) {
+                want = limit - start + 1;
+            }
+            if (job.deadline > 0.0) {
+                left_ms = (job.deadline - now_seconds()) * 1000.0;
+                if (left_ms <= 0.0) {
+                    return ANUBIS_ERR_UNSOLVED;
+                }
+            }
+            grc = anubis_ptx_altcha_solve(
+                ctx.base, (uint32_t)ctx.base_len,
+                algorithm == ALTCHA_SHA384, ctx.cost,
+                (uint32_t)key_len, ctx.prefix, (uint32_t)ctx.prefix_len,
+                ctx.prefix_nibble, start, want, left_ms, &got_counter,
+                gpu_key, &gpu_ms);
+            if (grc == 0) {
+                if (got_counter <= limit &&
+                    altcha_hash(&ctx, got_counter, digest) == 0 &&
+                    digest_ok(&job, digest)) {
+                    to_hex(digest, key_len, out_key_hex);
+                    *out_counter = got_counter;
+                    if (out_ms != NULL) {
+                        *out_ms = gpu_ms;
+                    }
+                    return ANUBIS_OK;
+                }
+                /* The kernel disagreed with the reference: stop using it. */
+                gpu_dead = 1;
+                break;
+            }
+            if (grc < 0) {
+                gpu_dead = 1;
+                break;
+            }
+            start += want;
+        }
+    }
+
     rc = run_search(&job, &counter, full, out_ms);
     if (rc != ANUBIS_OK) {
         return rc;
@@ -5768,22 +6093,27 @@ int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
 /* Re-check a (counter, key) pair: the key must be the derived one and must
  * satisfy the prefix. A NULL/empty key checks the prefix alone. */
 ANUBIS_EXPORT
-int anubis_altcha_verify(const char *nonce_hex, const char *salt_hex,
-                         uint32_t cost, uint32_t key_length,
-                         const char *key_prefix, int string_counter,
-                         uint64_t counter, const char *key_hex) {
+int anubis_altcha_verify_alg(const char *nonce_hex, const char *salt_hex,
+                             uint32_t cost, uint32_t key_length,
+                             const char *key_prefix, int string_counter,
+                             int algorithm, uint64_t counter,
+                             const char *key_hex) {
     altcha_ctx ctx;
     solve_job check;
-    uint8_t digest[32];
-    size_t key_len = altcha_key_bytes(key_length);
+    size_t digest_len = altcha_digest_len(algorithm);
+    size_t key_len = altcha_key_bytes(key_length, digest_len);
+    uint8_t digest[68];
     size_t i;
     int rc;
 
+    if (digest_len == 0) {
+        return ANUBIS_ERR_ARG;
+    }
     if (!key_prefix || key_prefix[0] == '\0') {
         return ANUBIS_ERR_ARG;
     }
     rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
-                     key_prefix, key_length);
+                     algorithm, key_prefix, key_length);
     if (rc != ANUBIS_OK) {
         return rc;
     }
@@ -5801,7 +6131,7 @@ int anubis_altcha_verify(const char *nonce_hex, const char *salt_hex,
     }
 
     if (key_hex != NULL && key_hex[0] != '\0') {
-        char expected[65];
+        char expected[129];
         if (strlen(key_hex) != key_len * 2) {
             return ANUBIS_ERR_UNSOLVED;
         }
@@ -5817,6 +6147,42 @@ int anubis_altcha_verify(const char *nonce_hex, const char *salt_hex,
         }
     }
     return ANUBIS_OK;
+}
+
+/* The SHA-256 defaults: the v1 wire format and every deployed Altcha server
+ * before v3 used SHA-256, and these are the entry points the first releases
+ * exported. */
+ANUBIS_EXPORT
+int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
+                        uint32_t cost, uint32_t key_length,
+                        const char *key_prefix, int string_counter,
+                        int threads, double budget_ms,
+                        uint64_t *out_counter, char *out_key_hex,
+                        size_t key_cap, double *out_ms) {
+    return anubis_altcha_solve_alg(nonce_hex, salt_hex, cost, key_length,
+                                   key_prefix, string_counter, ALTCHA_SHA256,
+                                   threads, budget_ms, out_counter,
+                                   out_key_hex, key_cap, out_ms);
+}
+
+ANUBIS_EXPORT
+int anubis_altcha_derive(const char *nonce_hex, const char *salt_hex,
+                         uint32_t cost, uint32_t key_length,
+                         int string_counter, uint64_t counter,
+                         char *out_key_hex, size_t key_cap) {
+    return anubis_altcha_derive_alg(nonce_hex, salt_hex, cost, key_length,
+                                    string_counter, ALTCHA_SHA256, counter,
+                                    out_key_hex, key_cap);
+}
+
+ANUBIS_EXPORT
+int anubis_altcha_verify(const char *nonce_hex, const char *salt_hex,
+                         uint32_t cost, uint32_t key_length,
+                         const char *key_prefix, int string_counter,
+                         uint64_t counter, const char *key_hex) {
+    return anubis_altcha_verify_alg(nonce_hex, salt_hex, cost, key_length,
+                                    key_prefix, string_counter, ALTCHA_SHA256,
+                                    counter, key_hex);
 }
 
 

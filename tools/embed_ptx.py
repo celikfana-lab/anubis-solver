@@ -27,6 +27,7 @@ KERNELS = [
     ("sha256_opt", "sha256_opt.ptx"),
     ("sha256_opt_loop", "sha256_opt_loop.ptx"),
     ("hashx_interp", "hashx_interp.ptx"),
+    ("altcha_sha512", "altcha_sha512.ptx"),
 ]
 
 # Precompiled sm_75 SASS, embedded beside the PTX.

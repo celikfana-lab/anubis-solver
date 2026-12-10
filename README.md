@@ -1363,10 +1363,14 @@ Altcha is a fifth gate, and its proof is an iterated key derivation rather than 
 leading-zero test. `/api/challenge` returns signed parameters; the work is
 
 ```
-key = SHA256^cost(salt || nonce || counter)     counter: BE u32 (v3)
+key = SHA^cost(salt || nonce || counter)        counter: BE u32 (v3)
                                                 decimal text (v1)
 valid when key[0:keyLength] starts with keyPrefix
 ```
+
+`SHA` is SHA-256, SHA-384 or SHA-512 (the three the widget's `sha` algorithm
+implements). Each round hashes the full previous digest — 32, 48 or 64 bytes —
+and the key is truncated to `keyLength` only after the last round.
 
 That is one block per round with only the counter changing, so the same scan
 loop, threads and budget knobs as the rest of the engine apply. The v1 wire
@@ -1385,11 +1389,16 @@ print(solution.payload_base64())    # the widget's hidden-field value
 
 C: `anubis_altcha_solve()` finds the counter and writes the derived key,
 `anubis_altcha_derive()` derives one counter, and `anubis_altcha_verify()`
-re-checks a `(counter, key)` pair. Only the SHA-256 KDF is implemented;
-`SHA-384`/`SHA-512`, `PBKDF2/*`, `ARGON2ID` and `SCRYPT` challenges raise
-`UnsupportedAlgorithm` instead of being solved wrongly. The golden vectors in
+re-checks a `(counter, key)` pair; these are SHA-256. The `_alg` variants
+(`anubis_altcha_solve_alg()` and friends) take `ANUBIS_ALTCHA_SHA384` or
+`ANUBIS_ALTCHA_SHA512` as well. `PBKDF2/*`, `ARGON2ID` and `SCRYPT` are a
+different construction and raise `UnsupportedAlgorithm` instead of being
+solved wrongly. The golden vectors in
 `tests/test_altcha.py` are altcha 3.8.0's own (and `altcha-lib-cpp`'s),
-cross-checked against hashlib. See [docs/altcha.md](docs/altcha.md).
+cross-checked against hashlib. SHA-384/512 also run on the PTX tier:
+`altcha_sha512.ptx` is JITed through the CUDA driver and every hit is
+re-derived on the CPU before it is accepted. See
+[docs/altcha.md](docs/altcha.md).
 
 ## GPU backends
 

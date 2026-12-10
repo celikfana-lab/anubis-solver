@@ -67,12 +67,22 @@ class Kernel:
         txt = open(path).read()
         txt = re.sub(r'/\*.*?\*/', '', txt, flags=re.S)
         txt = re.sub(r'//[^\n]*', '', txt)
+        # Constant tables: `.const .align N .u32 name[len] = { ... };` or .u64.
+        # The kernels put one table at CONST_BASE and take its address with
+        # cvta.const.u64, so the order here is the order in the file.
         self.const = bytearray()
-        m = re.search(r'c_k\[64\]\s*=\s*\{([^}]*)\}', txt, re.S)
-        if m:
-            vals = [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]+', m.group(1))]
-            for v in vals:
-                self.const += struct.pack('<I', v)
+        self.const_syms = set()
+        for m in re.finditer(
+                r'\.const[^=;{]*?\.(u32|u64)\s+\w+\s*\[\s*\d+\s*\]\s*=\s*\{(.*?)\}\s*;',
+                txt, re.S):
+            typ, body = m.group(1), m.group(2)
+            fmt = '<I' if typ == 'u32' else '<Q'
+            sym = re.search(r'\.(?:u32|u64)\s+(\w+)\s*\[', m.group(0))
+            if sym:
+                self.const_syms.add(sym.group(1))
+            for v in (int(x, 16) for x in
+                      re.findall(r'0x[0-9a-fA-F]+', body)):
+                self.const += struct.pack(fmt, v)
         i = txt.index('.entry')
         b0 = txt.index('{', i)
         depth, j = 0, b0
@@ -117,6 +127,16 @@ class Kernel:
             self.instrs.append(s)
         # reg types
         self.rtype = dict(self.regs)
+        # A register that is written before it is read would otherwise work by
+        # accident (this is how an undeclared %rt2 once assembled here and then
+        # failed in ptxas), so every name must be declared up front.
+        special = {"%tid.x", "%ctaid.x", "%ntid.x", "%nctaid.x"}
+        declared = set(self.regs) | self.preds | special
+        for ins in self.instrs:
+            for tok in re.findall(r"%[A-Za-z_][A-Za-z0-9_.]*", ins):
+                if tok not in declared:
+                    raise ValueError(
+                        "undeclared register %s in: %s" % (tok, ins))
 
     # ---- operand helpers ----
     def val(self, op):
@@ -129,7 +149,7 @@ class Kernel:
             return int(op, 0)
         if op == 'lmem':
             return LOCAL_BASE
-        if op == 'c_k':
+        if op == 'c_k' or op in getattr(self, 'const_syms', ()):
             return CONST_BASE
         raise ValueError('bad operand %r' % op)
 
@@ -208,6 +228,9 @@ class Kernel:
         elif op == 'ld.const.u32':
             off = self.addr(a[1]) - CONST_BASE
             r[a[0]] = int.from_bytes(self.const[off:off + 4], 'little')
+        elif op == 'ld.const.u64':
+            off = self.addr(a[1]) - CONST_BASE
+            r[a[0]] = int.from_bytes(self.const[off:off + 8], 'little')
         elif op == 'st.local.u8':
             off = self.addr(a[0]) - LOCAL_BASE
             self._local[off] = self.val(a[1]) & 0xff
@@ -223,6 +246,12 @@ class Kernel:
         elif op == 'ld.global.u32':
             off = self.addr(a[1]) - GLOBAL_BASE
             r[a[0]] = int.from_bytes(self.global_mem[off:off + 4], 'little')
+        elif op == 'ld.global.u8':
+            off = self.addr(a[1]) - GLOBAL_BASE
+            r[a[0]] = self.global_mem[off]
+        elif op == 'st.global.u8':
+            off = self.addr(a[0]) - GLOBAL_BASE
+            self.global_mem[off] = self.val(a[1]) & 0xff
         elif op == 'st.global.u32':
             off = self.addr(a[0]) - GLOBAL_BASE
             self.global_mem[off:off + 4] = struct.pack('<I', self.val(a[1]) & 0xffffffff)
@@ -248,6 +277,11 @@ class Kernel:
             v = self.val(a[2]) & 0xffffffffffffffff
             r[lo] = v & 0xffffffff
             r[hi] = (v >> 32) & 0xffffffff
+        elif op == 'mov.b64' and a[1].startswith('{'):
+            # mov.b64 dst, {lo, hi}: the packed form.
+            lo = self.val(a[1].strip().lstrip('{'))
+            hi = self.val(a[2].strip().rstrip('}'))
+            r[a[0]] = ((hi & 0xffffffff) << 32) | (lo & 0xffffffff)
         elif op == 'add.u32':
             r[a[0]] = (self.val(a[1]) + self.val(a[2])) & 0xffffffff
         elif op == 'add.u64':

@@ -29,6 +29,18 @@ int anubis_ptx_solve(const uint32_t mid[8], uint32_t prefix_len, int mode,
 /* Kernel-only time of the most recent anubis_ptx_solve(), from CUDA events. */
 double anubis_ptx_last_kernel_ms(void);
 
+/* Altcha SHA-384/SHA-512, one thread per counter. base is salt || nonce.
+ * Same return convention as anubis_ptx_solve(); the caller re-derives the
+ * reported key before accepting it. */
+int anubis_ptx_altcha_available(void);
+int anubis_ptx_altcha_solve(const uint8_t *base, uint32_t base_len,
+                            int is384, uint32_t cost, uint32_t key_len,
+                            const uint8_t *prefix, uint32_t prefix_len,
+                            int prefix_nibble, uint64_t start,
+                            uint64_t count, double budget_ms,
+                            uint64_t *out_counter, char out_hex[129],
+                            double *out_ms);
+
 int anubis_ptx_hashx_set_program(const uint64_t keys[4], const uint32_t *prog,
                                  uint32_t instructions);
 int anubis_ptx_hashx_load_ptx(const char *ptx);

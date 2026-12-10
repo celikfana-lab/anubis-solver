@@ -56,15 +56,27 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         print(f"  FAIL {name}" + (f"  [{detail}]" if detail else ""))
 
 
-def kdf(nonce_hex: str, salt_hex: str, cost: int, counter: int, mode: str,
-        key_length: int = 32) -> str:
-    """The Altcha equation, independently of the C library."""
+def kdf_alg(algorithm: str, nonce_hex: str, salt_hex: str, cost: int,
+            counter: int, mode: str, key_length: int = 32) -> str:
+    """The Altcha equation, independently of the C library.
+
+    Each round hashes the full previous digest; the key is cut only at the
+    end. That is what makes SHA-384/512 differ from SHA-256 beyond the
+    digest length.
+    """
+    name = f"sha{algorithm.split('-')[1]}"
+    size = 32 if name == "sha256" else 48 if name == "sha384" else 64
     data = bytes.fromhex(salt_hex) + bytes.fromhex(nonce_hex)
     data += counter.to_bytes(4, "big") if mode == "uint32" else str(counter).encode()
-    digest = hashlib.sha256(data).digest()
+    digest = hashlib.new(name, data).digest()
     for _ in range(max(1, cost) - 1):
-        digest = hashlib.sha256(digest).digest()
-    return digest[: min(key_length, ALTCHA_MAX_KEY)].hex()
+        digest = hashlib.new(name, digest).digest()
+    return digest[: min(key_length, size)].hex()
+
+
+def kdf(nonce_hex: str, salt_hex: str, cost: int, counter: int, mode: str,
+        key_length: int = 32) -> str:
+    return kdf_alg("SHA-256", nonce_hex, salt_hex, cost, counter, mode, key_length)
 
 
 NONCE = "39baf91a19d671f8231217f9e28342a6"
@@ -89,6 +101,86 @@ VECTORS = [
     (NONCE, SALT, 2, 32, "string", 123,
      "a69394e7a035f9edffeed339c55719b209666ef82b44e35c89654c798e92b4cc"),
 ]
+
+
+# The SHA-384/512 vectors below are the ones altcha 3.8.0 checks in
+# tests/algorithms/sha.test.ts (the altcha-lib fixtures). The keyLength=32
+# ones pin the chaining rule: cost=10 hashes the full 48/64-byte digest nine
+# times, and only then truncates.
+SHA_VECTORS = [
+    ("SHA-384", NONCE, SALT, 1, 48, 123,
+     "ec783f5767a962569850411504cd657ecd2eeef3219fc36036268c2ee8dd56b7"
+     "f36f6899a37268634054c7e1267087a4"),
+    ("SHA-512", NONCE, SALT, 1, 64, 123,
+     "ed80526e1213f18539b9898556519535bc08bcc7e4d867e88988f3f3050795f0"
+     "f7f606a2215896bf1b9f0a20aa0864958899c537057ef3193788b7abefd8cd21"),
+    ("SHA-384", NONCE, SALT, 10, 32, 123,
+     "d54f228e73d7c198ca80bbeb113e0b44d27150c5aed3eddfcdfc97aa8a93d4ee"),
+    ("SHA-512", NONCE, SALT, 10, 32, 123,
+     "5be4ab4723e3130b92ba4264c06b9f9dccd804882fafbb169511f1959a28360a"),
+]
+
+
+def test_sha512(solver: AnubisSolver) -> None:
+    print("SHA-384 / SHA-512 (altcha 3.8.0 vectors + hashlib)")
+    for alg, nonce, salt, cost, key_len, counter, expected in SHA_VECTORS:
+        bits = 384 if alg == "SHA-384" else 512
+        got = solver.altcha_derive(nonce, salt, cost, key_len, counter,
+                                   algorithm=bits)
+        check(f"{alg} derive cost={cost} keyLength={key_len}",
+              got == expected == kdf_alg(alg, nonce, salt, cost, counter,
+                                         "uint32", key_len),
+              f"{got} != {expected}")
+
+    # Every message length around the 128-byte block and the padding edge,
+    # checked against hashlib. The counter's four bytes are the tail.
+    ok = True
+    for n in range(0, 240, 11):
+        msg = bytes((i * 37 + 11) & 0xff for i in range(n))
+        for bits, digest_len in ((384, 48), (512, 64)):
+            want = hashlib.sha384(msg + b"\0\0\0\0").hexdigest()
+            if bits == 512:
+                want = hashlib.sha512(msg + b"\0\0\0\0").hexdigest()
+            got = solver.altcha_derive("", msg.hex(), 1, digest_len, 0,
+                                       algorithm=bits)
+            ok = ok and got == want
+    check("messages across the 128-byte block match hashlib", ok)
+
+    # Solve and verify for both, with an odd-length (nibble) prefix.
+    for bits in (384, 512):
+        digest_len = bits // 8
+        full = solver.altcha_derive(NONCE, SALT, 1, digest_len, 123,
+                                    algorithm=bits)
+        prefix = full[:5]
+        counter, key, _ms = solver.altcha_solve(
+            NONCE, SALT, 1, digest_len, prefix, algorithm=bits,
+            threads=2, budget_ms=60000.0,
+        )
+        check(f"SHA-{bits} solve finds the counter", counter == 123,
+              str(counter))
+        check(f"SHA-{bits} key starts with the prefix",
+              key.startswith(prefix), key)
+        check(f"SHA-{bits} solution verifies",
+              solver.altcha_verify(NONCE, SALT, 1, digest_len, prefix,
+                                   counter, key, algorithm=bits))
+        check(f"SHA-{bits} wrong key is rejected",
+              not solver.altcha_verify(NONCE, SALT, 1, digest_len, prefix,
+                                       counter, "00" * digest_len,
+                                       algorithm=bits))
+
+    # The challenge object carries the algorithm through solve and payload.
+    params = {"algorithm": "SHA-512", "nonce": NONCE, "salt": SALT,
+              "cost": 2, "keyLength": 32, "keyPrefix": "0"}
+    challenge = AltchaChallenge.from_challenge(
+        {"parameters": params, "signature": "cafebabe"})
+    check("SHA-512 challenge digest size is 64", challenge.digest_bytes == 64)
+    solution = challenge.solve(solver, threads=2)
+    check("SHA-512 challenge key matches hashlib",
+          solution.derived_key == kdf_alg("SHA-512", NONCE, SALT, 2,
+                                          solution.counter, "uint32", 32))
+    check("SHA-512 challenge verifies", solution.verify(solver))
+    check("SHA-512 payload keeps the algorithm",
+          solution.payload()["challenge"]["parameters"]["algorithm"] == "SHA-512")
 
 
 def test_kdf(solver: AnubisSolver) -> None:
@@ -206,7 +298,7 @@ def test_v1(solver: AnubisSolver) -> None:
 
 def test_errors(solver: AnubisSolver) -> None:
     print("errors")
-    for algorithm in ("ARGON2ID", "SCRYPT", "PBKDF2/SHA-256", "SHA-512"):
+    for algorithm in ("ARGON2ID", "SCRYPT", "PBKDF2/SHA-256", "SHA-1"):
         try:
             AltchaChallenge.from_challenge({
                 "parameters": {
@@ -292,6 +384,7 @@ def main() -> int:
     test_kdf(solver)
     test_solve(solver)
     test_v1(solver)
+    test_sha512(solver)
     test_errors(solver)
     test_cli(solver)
     test_live(solver)

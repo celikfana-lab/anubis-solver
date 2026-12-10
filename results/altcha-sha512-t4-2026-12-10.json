@@ -1,0 +1,75 @@
+{
+ "date": "2026-12-10",
+ "device": "Tesla T4, Colab free tier (1 GPU)",
+ "arch": "sm_75",
+ "toolchain": "ptxas 12.9.86 (nvidia-cuda-nvcc-cu12 wheel), driver JIT on the Colab image",
+ "harness": "src/nvidia/ptx/altcha_gpu_selftest.py (ctypes CUDA driver, checked-in PTX, no build)",
+ "kernel": "src/nvidia/ptx/altcha_sha512.ptx",
+ "kernel_bytes": 15936,
+ "kernel_sha256": "a35f4da4427f1c2a57d3d7ad8474e558c5898794f7c02b3d47e28e49239487ca",
+ "block": 256,
+ "local_bytes_per_thread": 1408,
+ "registers": 64,
+ "spills": 0,
+ "source": "printed by the harness in one session; counters/s is count/ms, compressions/s is counters/s x cost",
+ "correctness": "ok: K[0..3] read through const, 8 digest rows (SHA-384/512 x cost 1/2 x 31/120-byte base, 16 counters each) vs hashlib, and an odd 5-nibble prefix hit for both algorithms",
+ "note": "One thread per counter, so cost lengthens a thread instead of filling the grid: the cost=1000 rows are latency-bound, not throughput-bound. The round-trip through the driver is included in ms.",
+ "rows": [
+  {
+   "algorithm": "SHA-384",
+   "cost": 1,
+   "counters_per_s": 94109943,
+   "compressions_per_s": 94109943,
+   "ms": 0.7
+  },
+  {
+   "algorithm": "SHA-384",
+   "cost": 10,
+   "counters_per_s": 10134130,
+   "compressions_per_s": 101341300,
+   "ms": 3.2
+  },
+  {
+   "algorithm": "SHA-384",
+   "cost": 100,
+   "counters_per_s": 1527023,
+   "compressions_per_s": 152702349,
+   "ms": 5.4
+  },
+  {
+   "algorithm": "SHA-384",
+   "cost": 1000,
+   "counters_per_s": 47594,
+   "compressions_per_s": 47593996,
+   "ms": 43.0
+  },
+  {
+   "algorithm": "SHA-512",
+   "cost": 1,
+   "counters_per_s": 94639966,
+   "compressions_per_s": 94639966,
+   "ms": 0.7
+  },
+  {
+   "algorithm": "SHA-512",
+   "cost": 10,
+   "counters_per_s": 9903444,
+   "compressions_per_s": 99034438,
+   "ms": 3.3
+  },
+  {
+   "algorithm": "SHA-512",
+   "cost": 100,
+   "counters_per_s": 1496180,
+   "compressions_per_s": 149617974,
+   "ms": 5.5
+  },
+  {
+   "algorithm": "SHA-512",
+   "cost": 1000,
+   "counters_per_s": 45973,
+   "compressions_per_s": 45972738,
+   "ms": 44.5
+  }
+ ]
+}

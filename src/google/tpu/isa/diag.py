@@ -41,8 +41,32 @@ def dump(donor, limit=3):
         print(f"    u64 @8/16/24/32/40: " + " ".join(f"{w:16d}" for w in words))
         print(f"    type byte @24 = {h[24]:#04x} ({chr(h[24])!r})")
         print(f"    data[0] = {c[chr(39)+chr(39)] if False else (c['data'][0] if c['data'] else 0):#04x}, data len = {len(c['data'])}")
-    # what our hasher says about the untouched chunk
+    # every chunk: stored vs computed
     import pf_riegeli
+    hh = pf_riegeli._hh()
+    if hh is not None:
+        print("\n  per-chunk hash check:")
+        for i, c in enumerate(f.chunks):
+            h = c["header"]
+            dh = hh(c["data"]).hex() == h[16:24].hex()
+            hd = hh(h[8:40]).hex() == h[0:8].hex()
+            print(f"    chunk {i}: data {'ok' if dh else 'BAD'}  header {'ok' if hd else 'BAD'}")
+
+    # block headers: where they are and what they hold
+    for boundary in (65536, 131072):
+        if boundary + 24 <= len(raw):
+            print(f"\n  bytes at {boundary}: {raw[boundary:boundary + 24].hex()}")
+
+    # alternative: hash the raw span, block headers included
+    if len(f.chunks) > 2 and hh is not None:
+        c = f.chunks[2]
+        start = c["start"] + 40
+        rawspan = raw[start:start + len(c["data"])]
+        print(f"\n  chunk 2 raw span ({len(rawspan)} bytes, start {start}) "
+              f"hash: {hh(rawspan).hex()}")
+        print(f"  chunk 2 stored hash                : {c['header'][16:24].hex()}")
+
+    # what our hasher says about the untouched chunk
     if len(f.chunks) > 2:
         c = f.chunks[2]
         hh = pf_riegeli._hh()

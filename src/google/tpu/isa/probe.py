@@ -231,6 +231,29 @@ def patched_executable(donor, body_path, body, patches, out_path, via_asm=False)
     return out_path, asm_note
 
 
+def splice_word(donor, body_path, body, rec, word, out_path):
+    """Put an already-assembled 64-byte word at `rec` and save the executable."""
+    sys.path.insert(0, HERE)
+    import pf_patch
+    import pf_riegeli
+
+    if len(word) != RECORD:
+        raise SystemExit(f"word is {len(word)} bytes, expected {RECORD}")
+    new = bytearray(body)
+    new[rec * RECORD:(rec + 1) * RECORD] = word
+
+    f = pf_patch.File(donor)
+    ci, off, n = f.body_chunk()
+    rec_bytes = pf_riegeli.records_from_chunk(
+        dict(type=f.chunks[ci]["header"][24], data=f.chunks[ci]["data"],
+             num_records=1))[0]
+    if n != len(new):
+        raise SystemExit(f"body size changed: {len(new)} vs {n}")
+    f.set_record(ci, rec_bytes[:off] + bytes(new) + rec_bytes[off + n:])
+    f.save(out_path)
+    return out_path
+
+
 def run_loaded(lib, path, show=8):
     """Load a serialized executable and run it; return (ok, output-bytes, text)."""
     rc, out = run([os.path.join(TPU, "hashx_pjrt"), "--lib", lib,

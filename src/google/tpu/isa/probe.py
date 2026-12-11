@@ -104,12 +104,25 @@ def setup(args):
     # Riegeli chunk hashes: only needed to *write* a patched executable.
     rc, _ = run([sys.executable, "-c", "import highwayhash"])
     if rc != 0:
-        print("  installing highwayhash (needed to rewrite the container)")
-        rc, out = run([sys.executable, "-m", "pip", "install", "-q", "highwayhash"])
-        print(f"  pip highwayhash: rc={rc}")
+        # The package that actually ships it is highwayhash-cffi; plain
+        # `highwayhash` does not resolve on PyPI at all.
+        for pkg in ("highwayhash-cffi", "highwayhash"):
+            print(f"  installing {pkg} (needed to rewrite the container)")
+            rc, out = run([sys.executable, "-m", "pip", "install", "-q", pkg])
+            print(f"  pip {pkg}: rc={rc}")
+            if rc == 0:
+                break
+            tail = [l for l in out.strip().splitlines() if l][-1:]
+            if tail:
+                print(f"    {tail[0][:120]}")
         rc, _ = run([sys.executable, "-c", "import highwayhash"])
         if rc != 0:
             print("  using the bundled pure-Python HighwayHash (pf_highway.py)")
+            rc, out = run([sys.executable, os.path.join(HERE, "pf_highway.py"), "--selftest"])
+            print("  " + (out.strip().splitlines() or ["?"])[-1])
+            if rc != 0:
+                raise SystemExit("pf_highway does not match the reference vectors; "
+                                 "refusing to write a container libtpu cannot read")
 
     asm_src = os.path.join(HERE, "pfasm.c")
     if args.rebuild or not os.path.exists(PFASM) or \

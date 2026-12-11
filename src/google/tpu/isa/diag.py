@@ -41,9 +41,21 @@ def dump(donor, limit=3):
         print(f"    u64 @8/16/24/32/40: " + " ".join(f"{w:16d}" for w in words))
         print(f"    type byte @24 = {h[24]:#04x} ({chr(h[24])!r})")
         print(f"    data[0] = {c[chr(39)+chr(39)] if False else (c['data'][0] if c['data'] else 0):#04x}, data len = {len(c['data'])}")
-    # every chunk: stored vs computed
+    # which hasher is actually in use, and its fingerprint on fixed inputs
     import pf_riegeli
     hh = pf_riegeli._hh()
+    try:
+        import highwayhash as _pkg
+        _pkg_note = f"pip highwayhash IS importable ({getattr(_pkg, '__file__', '?')})"
+    except ImportError as exc:
+        _pkg_note = f"pip highwayhash not importable ({exc})"
+    print(f"\n  hasher: {hh}")
+    print(f"  {_pkg_note}")
+    import pf_highway
+    print(f"  pf_highway: {pf_highway.__file__}")
+    print("  fingerprint (must match the reference values):")
+    for probe in (b"", b"abc", bytes(32), bytes(range(32))):
+        print(f"    len {len(probe):2d}: {hh(probe).hex()}")
     if hh is not None:
         print("\n  per-chunk hash check:")
         for i, c in enumerate(f.chunks):

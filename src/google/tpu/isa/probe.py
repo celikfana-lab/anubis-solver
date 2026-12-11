@@ -315,10 +315,17 @@ def splice_word(donor, body_path, body, rec, word, out_path):
     return out_path
 
 
-def run_loaded(lib, path, show=8192):
-    """Load a serialized executable and run it; return (ok, output-bytes, text)."""
-    rc, out = run([os.path.join(TPU, "hashx_pjrt"), "--lib", lib,
-                   "--load", path, "--window", str(show)])
+def run_loaded(lib, path, show=8192, timeout=90):
+    """Load a serialized executable and run it; return (ok, output-bytes, text).
+
+    A timeout is a real result, not an error: a bit that makes the program hang
+    mattered. Without this, one bad probe blocks the whole sweep forever.
+    """
+    try:
+        rc, out = run([os.path.join(TPU, "hashx_pjrt"), "--lib", lib,
+                       "--load", path, "--window", str(show)], timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, None, f"TIMEOUT after {timeout}s (the device never returned)"
     line = ""
     for candidate in out.splitlines():
         if "load-run" in candidate or "error" in candidate.lower():
@@ -350,7 +357,7 @@ def probe(args):
     print("\n== P0 baseline ==")
     baseline_path = os.path.join(WORK, "probe_baseline.bin")
     shutil.copyfile(donor, baseline_path)
-    ok, base_out, line = run_loaded(lib, baseline_path, args.window)
+    ok, base_out, line = run_loaded(lib, baseline_path, args.window, args.timeout)
     if not ok:
         raise SystemExit(f"baseline failed: {line}")
     print(f"  output: {base_out}")
@@ -368,14 +375,22 @@ def probe(args):
         probes = [(b, bit) for b in range(32, 40) for bit in range(8)]
         label = "full sweep of bytes 32..39"
     else:
-        probes = sorted(CANDIDATES)
-        label = "candidate operand bits"
+        # Safest and most informative first. The byte-34 low nibble and byte 35
+        # come last because a bad value there has already made the device hang.
+        order = [(33, 0), (33, 4), (34, 4), (34, 7), (36, 4), (36, 0),
+                 (36, 1), (37, 0), (37, 3), (35, 0), (35, 1), (35, 4),
+                 (35, 5), (35, 7), (34, 0), (34, 1)]
+        probes = [p for p in order if p in CANDIDATES]
+        label = "candidate operand bits, safe ones first"
 
 
     print(f"\n== P1.. probe: {label} ({len(probes)} runs) ==")
-    print(f"  {'byte.bit':<9} {'patch':<14} {'result':<16} hypothesis")
+    print(f"  {'idx':<5}{'byte.bit':<10}{'patch':<8}{'result':<10}hypothesis",
+          flush=True)
     results = []
-    for byte, bit in probes:
+    for index, (byte, bit) in enumerate(probes):
+        if index < args.skip:
+            continue
         rec = rec_index
         value = base_rec[byte] ^ (1 << bit)
         out_path = os.path.join(WORK, f"probe_{byte}_{bit}.bin")
@@ -386,9 +401,10 @@ def probe(args):
             overrides = f"bits=0x{bits:06x}"
         patched_executable(donor, body_path, body, [(rec, byte, value, overrides)],
                            out_path, via_asm=bool(overrides) and not args.raw)
-        ok, out, line = run_loaded(lib, out_path, args.window)
+        ok, out, line = run_loaded(lib, out_path, args.window, args.timeout)
         if not ok:
-            verdict, detail = "halt/error", line
+            verdict = "TIMEOUT" if "TIMEOUT" in line else "halt/error"
+            detail = line
         elif out == base_out:
             verdict, detail = "no effect", "same output"
         else:
@@ -396,7 +412,8 @@ def probe(args):
         hypothesis = CANDIDATES.get((byte, bit), "--")
         results.append(dict(byte=byte, bit=bit, value=value, verdict=verdict,
                             output=detail, hypothesis=hypothesis))
-        print(f"  {byte}.{bit:<7} 0x{value:02x}         {verdict:<16} {hypothesis}")
+        print(f"  [{index:2d}] {byte}.{bit:<2} 0x{value:02x}  {verdict:<9} {hypothesis}",
+              flush=True)
         if args.verbose:
             print(f"      {detail}")
 
@@ -433,6 +450,10 @@ def main():
                     help="poke bytes instead of asking pfasm for the word")
     ap.add_argument("--window", type=int, default=8192,
                     help="bytes the kernel writes; the load buffer must be >= this")
+    ap.add_argument("--timeout", type=int, default=90,
+                    help="seconds to wait for one run before calling it a hang")
+    ap.add_argument("--skip", type=int, default=0,
+                    help="skip the first N probes (resume a sweep)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 

@@ -336,6 +336,38 @@ def run_loaded(lib, path, show=8192, timeout=90):
     return True, tail, line[:200]
 
 
+def live_records(lib):
+    """Records whose instructions actually change the kernel's answer.
+
+    Compiling the same kernel with K and K+1 gives two bodies that differ only
+    in the live instructions. Probing anything else measures dead code: the
+    first ALU record in the body is usually setup machinery whose result is
+    never used.
+    """
+    tmpl = os.path.join(HERE, "alu.mlir.tmpl")
+    if not os.path.exists(tmpl):
+        return []
+    bodies = []
+    for k in (13, 14):
+        mlir = os.path.join(WORK, f"live_{k}.mlir")
+        exe = os.path.join(WORK, f"live_{k}.bin")
+        with open(mlir, "w") as fh:
+            fh.write(open(tmpl).read().replace("{{K}}", str(k)))
+        rc, out = run([os.path.join(TPU, "hashx_pjrt"), "--lib", lib,
+                       "--mlir", mlir, "--serialize", exe])
+        if rc != 0:
+            return []
+        try:
+            bodies.append(extract_body(exe))
+        except Exception:
+            return []
+    a, b = bodies
+    if len(a) != len(b):
+        return []
+    return [r for r in range(len(a) // RECORD)
+            if a[r * RECORD:(r + 1) * RECORD] != b[r * RECORD:(r + 1) * RECORD]]
+
+
 def find_alu_record(body):
     """The first record with an encodable ALU opcode that pfasm round-trips."""
     for rec in range(len(body) // RECORD):
@@ -363,9 +395,14 @@ def probe(args):
     print(f"  output: {base_out}")
     rec_index = args.record
     if rec_index is None:
-        rec_index = find_alu_record(body)
+        live = live_records(lib)
+        if live:
+            print(f"  live records (differ between K and K+1): {live[:8]}")
+            rec_index = live[0]
         if rec_index is None:
-            raise SystemExit("no ALU record in this body: nothing to probe")
+            rec_index = find_alu_record(body)
+            if rec_index is None:
+                raise SystemExit("no ALU record in this body: nothing to probe")
     base_rec = body[rec_index * RECORD:(rec_index + 1) * RECORD]
     print(f"  probing record {rec_index}: {base_rec.hex()}")
     print(f"  opcode byte 0x{base_rec[OPCODE_OFF]:02x} -> "

@@ -24,7 +24,43 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import probe  # noqa: E402
 
 
-def main():
+def dump(donor, limit=3):
+    """Print the container layout, so a structural difference is visible."""
+    raw = open(donor, "rb").read()
+    print(f"file {donor}: {len(raw)} bytes")
+    print(f"first 64: {raw[:64].hex()}")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import pf_patch
+    f = pf_patch.File(donor)
+    print(f"{len(f.chunks)} chunks (header assumed 40 bytes)")
+    for i, c in enumerate(f.chunks[:limit]):
+        h = c["header"]
+        print(f"\n  chunk {i} start={c['start']}")
+        print(f"    header hex: {h.hex()}")
+        words = [int.from_bytes(h[8 * k:8 * k + 8], "little") for k in range(5)]
+        print(f"    u64 @8/16/24/32/40: " + " ".join(f"{w:16d}" for w in words))
+        print(f"    type byte @24 = {h[24]:#04x} ({chr(h[24])!r})")
+        print(f"    data[0] = {c[chr(39)+chr(39)] if False else (c['data'][0] if c['data'] else 0):#04x}, data len = {len(c['data'])}")
+    # what our hasher says about the untouched chunk
+    import pf_riegeli
+    if len(f.chunks) > 2:
+        c = f.chunks[2]
+        hh = pf_riegeli._hh()
+        if hh is not None:
+            h = c["header"]
+            print(f"\n  chunk 2 stored data hash : {h[16:24].hex()}")
+            print(f"  chunk 2 computed data    : {hh(c['data']).hex()}")
+            print(f"  chunk 2 stored hdr hash  : {h[0:8].hex()}")
+            print(f"  chunk 2 computed hdr     : {hh(h[8:40]).hex()}")
+    return 0
+
+
+def main(argv):
+    if "--dump" in argv:
+        args = type("A", (), {"rebuild": False, "window": 8192})()
+        lib, donor, body_path, body = probe.setup(args)
+        print(f"\n== dump ==")
+        return dump(donor)
     args = type("A", (), {"rebuild": False, "window": 8192})()
     lib, donor, body_path, body = probe.setup(args)
     records = len(body) // probe.RECORD
@@ -97,4 +133,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

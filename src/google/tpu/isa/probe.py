@@ -46,6 +46,12 @@ X_OFF = 34
 
 # Candidate operand fields, by byte and bit range. Each probe flips one bit.
 CANDIDATES = {
+    # Positive controls: these MUST change the answer. The immediate field was
+    # located on silicon (bytes 53..54, value << 6), so flipping the bit that
+    # adds one to the value has to be visible. If it is not, the harness is
+    # broken and "no effect" from the operand bits means nothing.
+    (53, 6): "immediate value bit 0 (control: must change)",
+    (54, 1): "immediate value bit 9 (control: must change)",
     # (byte, bit) -> hypothesis
     (33, 0): "x high bit (6-bit x would spill here)",
     (33, 4): "x high bit, alternate",
@@ -414,7 +420,7 @@ def probe(args):
     else:
         # Safest and most informative first. The byte-34 low nibble and byte 35
         # come last because a bad value there has already made the device hang.
-        order = [(33, 0), (33, 4), (34, 4), (34, 7), (36, 4), (36, 0),
+        order = [(53, 6), (54, 1), (33, 0), (33, 4), (34, 4), (34, 7), (36, 4), (36, 0),
                  (36, 1), (37, 0), (37, 3), (35, 0), (35, 1), (35, 4),
                  (35, 5), (35, 7), (34, 0), (34, 1)]
         probes = [p for p in order if p in CANDIDATES]

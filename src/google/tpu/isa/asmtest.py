@@ -30,6 +30,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import probe  # noqa: E402  (shared setup: libtpu, donor, body, splice, run)
 
+HX = os.path.join(probe.TPU, "hashx_pjrt")
+probe.HX = HX
+
 
 def op_name(op):
     """Proto name for an opcode enum, using pfasm's own table."""
@@ -103,57 +106,86 @@ def main():
         return 1
 
     # --- T2: changing an immediate through pfasm must change the result -----
-    print("\n== T2 control: the assembler drives the arithmetic ==")
-    # Try several ALU records: not every record is live in the kernel's output,
-    # and the point is to find one whose immediate reaches the result.
-    candidates = []
-    for rec in range(records):
-        rec_w = body[rec * probe.RECORD:(rec + 1) * probe.RECORD]
-        if rec_w[probe.RECORD - 1] != probe.MAGIC or not rec_w[probe.OPCODE_OFF]:
-            continue
-        word, _ = probe.assemble_word(rec_w, "")
-        if word == rec_w:
-            candidates.append((rec, rec_w))
-        if len(candidates) >= 8:
-            break
+    print("\n== T2 the assembler reproduces a program the compiler would make ==")
+    # The HashX donor returns a per-lane boolean, so changing one instruction
+    # cannot show up in its output (T0 prints all zeroes). Compile a kernel
+    # whose output *is* the arithmetic instead, twice, with K and K+1. The two
+    # bodies differ in exactly the record holding the immediate; patching that
+    # record's immediate through pfasm must make the first program return the
+    # second one's answer.
+    t2_ok = False
+    tmpl = os.path.join(probe.HERE, "alu.mlir.tmpl")
+    if not os.path.exists(tmpl):
+        print("  SKIP no alu.mlir.tmpl")
+    else:
+        def compile_k(k_value, tag):
+            text = open(tmpl).read().replace("{{K}}", str(k_value))
+            mlir = os.path.join(probe.WORK, f"alu_{tag}.mlir")
+            with open(mlir, "w") as fh:
+                fh.write(text)
+            exe = os.path.join(probe.WORK, f"alu_{tag}.bin")
+            rc, out = probe.run([probe.HX, "--lib", lib, "--mlir", mlir,
+                                 "--serialize", exe])
+            return (exe if rc == 0 else None), out
 
-    bumped_ok = False
-    tried = []
-    for rec, rec_w in candidates:
-        imm = (rec_w[53] | (rec_w[54] << 8)) >> 6
-        op = (rec_w[probe.OPCODE_OFF] >> 3) + 2
-        for delta in (1, -1):
-            new_imm = imm + delta
-            if new_imm < 0 or new_imm > 1023:
-                continue
-            word, asm_line = probe.assemble_word(rec_w, f"imm={new_imm}")
-            if word is None:
-                continue
-            out_path = os.path.join(probe.WORK, "asmtest_bump.bin")
-            probe.splice_word(donor, body_path, body, rec, word, out_path)
-            ok, out, line = probe.run_loaded(lib, out_path, args.window)
+        exe_a, log_a = compile_k(13, "13")
+        exe_b, log_b = compile_k(14, "14")
+        if exe_a is None or exe_b is None:
+            print("  SKIP the K/K+1 kernel did not compile:")
+            for line in (log_a + log_b).strip().splitlines()[-6:]:
+                print(f"    {line[:160]}")
+        else:
+            body_a = probe.extract_body(exe_a)
+            body_b = probe.extract_body(exe_b)
+            differing = [r for r in range(len(body_a) // probe.RECORD)
+                         if body_a[r * probe.RECORD:(r + 1) * probe.RECORD]
+                         != body_b[r * probe.RECORD:(r + 1) * probe.RECORD]]
+            print(f"  K=13 and K=14 differ in {len(differing)} record(s): {differing[:6]}")
+            ok, out_a, line = probe.run_loaded(lib, exe_a, args.window)
             if not ok:
-                tried.append(f"{rec}: does not run")
-                continue
-            if out == base_out:
-                note = f"record {rec}: imm did not reach the output"
-                if note not in tried:
-                    tried.append(note)
-                continue
-            print(f"  record {rec:4d} {op_name(op):<30} imm {imm} -> {new_imm}")
-            print(f"  asm: {asm_line}")
-            print(f"  output {out[:64]}{'...' if len(str(out)) > 64 else ''}")
-            print("  the assembler changed what the device computes")
-            bumped_ok = True
-            break
-        if bumped_ok:
-            break
-
-    if not bumped_ok:
-        print(f"  FAIL none of {len(candidates)} ALU records changed the output")
-        for note in tried[:8]:
-            print(f"    {note}")
-        return 1
+                print(f"  FAIL baseline K=13 does not run: {line}")
+                return 1
+            ok, out_b, line = probe.run_loaded(lib, exe_b, args.window)
+            if not ok:
+                print(f"  FAIL baseline K=14 does not run: {line}")
+                return 1
+            print(f"  K=13 output {out_a[:48]}")
+            print(f"  K=14 output {out_b[:48]}")
+            if out_a == out_b:
+                print("  SKIP the two kernels return the same bytes; the output "
+                      "does not carry the arithmetic")
+            elif not differing:
+                print("  SKIP same output but no differing record; nothing to patch")
+            else:
+                rec = differing[0]
+                rec_a = body_a[rec * probe.RECORD:(rec + 1) * probe.RECORD]
+                imm = (rec_a[53] | (rec_a[54] << 8)) >> 6
+                word, asm_line = probe.assemble_word(rec_a, f"imm={imm + 1}")
+                if word is None:
+                    print(f"  FAIL pfasm could not assemble it: {asm_line}")
+                    return 1
+                rec_b = body_b[rec * probe.RECORD:(rec + 1) * probe.RECORD]
+                if word == rec_b:
+                    print(f"  record {rec}: pfasm's word equals the K=14 compiler word")
+                else:
+                    print(f"  record {rec}: pfasm's word differs from K=14's record")
+                    print(f"    pfasm {word.hex()}")
+                    print(f"    K=14  {rec_b.hex()}")
+                out_path = os.path.join(probe.WORK, "alu_patched.bin")
+                probe.splice_word(exe_a, None, body_a, rec, word, out_path)
+                ok, out_p, line = probe.run_loaded(lib, out_path, args.window)
+                if not ok:
+                    print(f"  FAIL the patched executable does not run: {line}")
+                    return 1
+                if out_p != out_b:
+                    print("  FAIL patched K=13 returned neither K=13 nor K=14 output")
+                    print(f"    patched {out_p[:48]}")
+                    return 1
+                print(f"  asm: {asm_line}")
+                print("  patching K=13 with pfasm's word returned the K=14 answer:")
+                print(f"    {out_p[:48]}")
+                print("  the assembler rebuilt an instruction the compiler emits")
+                t2_ok = True
 
     # --- T3: naming --------------------------------------------------------
     print("\n== T3 disassembly of the donor body ==")
@@ -169,8 +201,12 @@ def main():
     print(f"  {named} records named by the opcode table, {unknown} are another "
           f"slot (load/store/scalar/extended)")
 
-    print("\nasm path: PASS")
-    return 0
+    if t2_ok:
+        print("\nasm path: PASS")
+        return 0
+    print("\nasm path: INCOMPLETE -- T1 and T3 ran, but T2 could not prove that "
+          "assembler output\n           changes what the device computes")
+    return 1
 
 
 if __name__ == "__main__":

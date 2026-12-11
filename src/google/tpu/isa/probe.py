@@ -166,15 +166,7 @@ def setup(args):
     body_path = os.path.join(WORK, "probe_body.bin")
     if args.rebuild or not os.path.exists(body_path):
         print("  extracting the instruction body from the executable")
-        sys.path.insert(0, HERE)
-        import pf_patch
-        import pf_riegeli
-        f = pf_patch.File(donor)
-        ci, off, n = f.body_chunk()
-        rec = pf_riegeli.records_from_chunk(
-            dict(type=f.chunks[ci]["header"][24], data=f.chunks[ci]["data"],
-                 num_records=1))[0]
-        body = rec[off:off + n]
+        body = extract_body(donor)
         with open(body_path, "wb") as fh:
             fh.write(body)
         print(f"  body: {len(body)} bytes, {len(body) // RECORD} records")
@@ -261,6 +253,19 @@ def patched_executable(donor, body_path, body, patches, out_path, via_asm=False)
     f.set_record(ci, rec[:off] + bytes(new) + rec[off + n:], rehash=have_highwayhash())
     f.save(out_path)
     return out_path, asm_note
+
+
+def extract_body(exe_path):
+    """Body bytes of an already-serialized executable."""
+    sys.path.insert(0, HERE)
+    import pf_patch
+    import pf_riegeli
+    f = pf_patch.File(exe_path)
+    ci, off, n = f.body_chunk()
+    rec = pf_riegeli.records_from_chunk(
+        dict(type=f.chunks[ci]["header"][24], data=f.chunks[ci]["data"],
+             num_records=1))[0]
+    return rec[off:off + n]
 
 
 def splice_word(donor, body_path, body, rec, word, out_path):

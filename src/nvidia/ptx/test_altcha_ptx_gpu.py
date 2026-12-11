@@ -69,7 +69,7 @@ def solve(lib, base, bits, cost, key_len, prefix, nibble, first, count,
     ms = ctypes.c_double(0.0)
     pfx = b"" if prefix is None else prefix
     rc = lib.anubis_ptx_altcha_solve(
-        base, len(base), 1 if bits == 384 else 0, cost, key_len, pfx,
+        base, len(base), bits, cost, key_len, pfx,
         len(pfx), nibble, first, count, budget_ms,
         ctypes.byref(counter), key, ctypes.byref(ms),
     )
@@ -92,7 +92,7 @@ def main():
     print("device: PTX backend available")
 
     base = b"altcha gpu self test salt||nonce"
-    for bits in (384, 512):
+    for bits in (256, 384, 512):
         key_len = bits // 8
         want = [digest(bits, base, c, 2) for c in range(16)]
         prefix = want[9][:3]
@@ -113,7 +113,7 @@ def main():
 
     print("throughput")
     base = b"altcha benchmark"
-    for bits in (384, 512):
+    for bits in (256, 384, 512):
         key_len = bits // 8
         # a prefix no counter in range produces, so the kernel scans all
         rc, _, _, ms = solve(lib, base, bits, args.cost, key_len,

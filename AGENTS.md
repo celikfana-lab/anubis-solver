@@ -187,6 +187,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `mascot/deepseek-maid-bubble.png` | `python3 tools/make_maid_bubble.py` (see `MAID.md`) |
 | `src/nvidia/ptx/hashx_interp.ptx` | `python3 src/nvidia/ptx/gen_hashx_ptx.py` |
 | `src/nvidia/ptx/altcha_sha512.ptx` | `python3 src/nvidia/ptx/gen_altcha_ptx.py` |
+| `src/nvidia/ptx/altcha_sha256.ptx` | `python3 src/nvidia/ptx/gen_altcha_ptx.py --algo sha256` |
 | `src/sony/ps1/sha256_ps1_rounds.h` | `python3 tools/gen_ps1_sha256.py` |
 | `src/sony/ps2/sha256_mmi.S` | `python3 tools/gen_ps2_sha256_mmi.py` |
 | `src/ms-dos/font8x8.h` | `python3 tools/gen_dos_font.py` (from a Linux console PSF font) |

@@ -6013,11 +6013,11 @@ int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
         job.deadline = now_seconds() + budget_ms / 1000.0;
     }
 
-    /* SHA-384/512 chains are long enough that the PTX tier wins by a wide
-     * margin; the v1 decimal counter stays on the CPU. A hit is re-derived
-     * here before it is accepted, so a wrong kernel costs a chunk, not a
-     * wrong answer. ANUBIS_PTX_ALTCHA=0 keeps everything on the CPU. */
-    if (!string_counter && algorithm != ALTCHA_SHA256 &&
+    /* The PTX tier covers all three digest sizes; the v1 decimal counter
+     * stays on the CPU. A hit is re-derived here before it is accepted, so a
+     * wrong kernel costs a chunk, not a wrong answer.
+     * ANUBIS_PTX_ALTCHA=0 keeps everything on the CPU. */
+    if (!string_counter &&
         altcha_use_ptx() && anubis_ptx_altcha_available()) {
         const char *chunk_env = getenv("ANUBIS_PTX_ALTCHA_CHUNK");
         uint64_t chunk = 1u << 20;
@@ -6050,8 +6050,7 @@ int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
                 }
             }
             grc = anubis_ptx_altcha_solve(
-                ctx.base, (uint32_t)ctx.base_len,
-                algorithm == ALTCHA_SHA384, ctx.cost,
+                ctx.base, (uint32_t)ctx.base_len, ctx.algorithm, ctx.cost,
                 (uint32_t)key_len, ctx.prefix, (uint32_t)ctx.prefix_len,
                 ctx.prefix_nibble, start, want, left_ms, &got_counter,
                 gpu_key, &gpu_ms);

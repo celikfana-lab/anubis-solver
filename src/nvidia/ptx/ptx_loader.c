@@ -825,12 +825,25 @@ double anubis_ptx_last_kernel_ms(void) {
 
 static struct {
     int inited;
-    int ok;
-    CUmodule mod[PTX_MAX_DEV];
-    CUfunction fn[PTX_MAX_DEV];
+    int ok;                     /* at least one algorithm loaded on some GPU */
+    CUmodule mod512[PTX_MAX_DEV];
+    CUfunction fn512[PTX_MAX_DEV];
+    int have512[PTX_MAX_DEV];
+    CUmodule mod256[PTX_MAX_DEV];
+    CUfunction fn256[PTX_MAX_DEV];
+    int have256[PTX_MAX_DEV];
     CUdeviceptr dbuf[PTX_MAX_DEV];
     uint8_t hbuf[ALTCHA_BUF_BYTES];
 } g_alt = { 0 };
+
+static int altcha_load(CUmodule *mod, CUfunction *fn, int *have,
+                       const char *name) {
+    if (load_one(name, mod, "altcha_kernel", fn) != 0) {
+        return -1;
+    }
+    *have = 1;
+    return 0;
+}
 
 static int altcha_init(void) {
     if (g_alt.inited) {
@@ -841,25 +854,29 @@ static int altcha_init(void) {
         return 0;
     }
     for (int d = 0; d < g_ptx.ndev; d++) {
-        CUmodule mod = NULL;
-        CUfunction fn = NULL;
         CUdeviceptr buf = 0;
         if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS) {
-            return 0;
+            continue;
         }
-        if (load_one("altcha_sha512.ptx", &mod, "altcha_kernel", &fn) != 0) {
-            return 0;
+        /* Each algorithm has its own kernel; one failing to load only takes
+         * that algorithm off the GPU. */
+        (void)altcha_load(&g_alt.mod512[d], &g_alt.fn512[d],
+                          &g_alt.have512[d], "altcha_sha512.ptx");
+        (void)altcha_load(&g_alt.mod256[d], &g_alt.fn256[d],
+                          &g_alt.have256[d], "altcha_sha256.ptx");
+        if (!g_alt.have512[d] && !g_alt.have256[d]) {
+            continue;
         }
         if (cuMemAlloc_v2(&buf, ALTCHA_BUF_BYTES) != CUDA_SUCCESS) {
-            cuModuleUnload(mod);
-            return 0;
+            if (g_alt.have512[d]) { cuModuleUnload(g_alt.mod512[d]); }
+            if (g_alt.have256[d]) { cuModuleUnload(g_alt.mod256[d]); }
+            g_alt.have512[d] = g_alt.have256[d] = 0;
+            continue;
         }
-        g_alt.mod[d] = mod;
-        g_alt.fn[d] = fn;
         g_alt.dbuf[d] = buf;
+        g_alt.ok = 1;
     }
-    g_alt.ok = 1;
-    return 1;
+    return g_alt.ok;
 }
 
 int anubis_ptx_altcha_available(void) {
@@ -874,7 +891,7 @@ int anubis_ptx_altcha_available(void) {
  * u32, so anything past 2^32-1 is clamped, like the CPU path.
  */
 int anubis_ptx_altcha_solve(const uint8_t *base, uint32_t base_len,
-                            int is384, uint32_t cost, uint32_t key_len,
+                            int algorithm, uint32_t cost, uint32_t key_len,
                             const uint8_t *prefix, uint32_t prefix_len,
                             int prefix_nibble, uint64_t start,
                             uint64_t count, double budget_ms,
@@ -941,7 +958,17 @@ int anubis_ptx_altcha_solve(const uint8_t *base, uint32_t base_len,
             void *args[11];
             uint64_t resptr, baseptr, prefixptr;
             uint32_t fan, nib, blen = base_len, plen = prefix_len;
+            CUfunction fn;
 
+            if (algorithm == 256) {
+                if (!g_alt.have256[d]) continue;
+                fn = g_alt.fn256[d];
+                fan = 0;
+            } else {
+                if (!g_alt.have512[d]) continue;
+                fn = g_alt.fn512[d];
+                fan = (uint32_t)(algorithm == 384 ? 1 : 0);
+            }
             if (dev_off >= total) {
                 break;
             }
@@ -969,7 +996,6 @@ int anubis_ptx_altcha_solve(const uint8_t *base, uint32_t base_len,
             resptr = (uint64_t)g_alt.dbuf[d];
             baseptr = (uint64_t)g_alt.dbuf[d] + ALTCHA_BASE_OFF;
             prefixptr = (uint64_t)g_alt.dbuf[d] + ALTCHA_PREFIX_OFF;
-            fan = (uint32_t)(is384 ? 1 : 0);
             nib = prefix_nibble >= 0 ? (uint32_t)prefix_nibble : 16u;
 
             args[0] = &baseptr;
@@ -989,7 +1015,7 @@ int anubis_ptx_altcha_solve(const uint8_t *base, uint32_t base_len,
             if (blocks == 0) {
                 blocks = 1;
             }
-            if (cuLaunchKernel(g_alt.fn[d], blocks, 1, 1,
+            if (cuLaunchKernel(fn, blocks, 1, 1,
                                (unsigned)g_ptx.block, 1, 1, 0, NULL, args,
                                NULL) != CUDA_SUCCESS) {
                 rc = -1;

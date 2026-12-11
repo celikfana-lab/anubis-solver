@@ -1395,7 +1395,7 @@ re-checks a `(counter, key)` pair; these are SHA-256. The `_alg` variants
 different construction and raise `UnsupportedAlgorithm` instead of being
 solved wrongly. The golden vectors in
 `tests/test_altcha.py` are altcha 3.8.0's own (and `altcha-lib-cpp`'s),
-cross-checked against hashlib. SHA-384/512 also run on the PTX tier:
+cross-checked against hashlib. All three also run on the PTX tier:
 `altcha_sha512.ptx` is JITed through the CUDA driver and every hit is
 re-derived on the CPU before it is accepted. See
 [docs/altcha.md](docs/altcha.md).

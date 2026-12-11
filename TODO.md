@@ -59,12 +59,11 @@ kernel.
 
 ## 3. GPU
 
-- [~] **SHA-256 Altcha on the PTX tier**: `altcha_sha512.ptx` only handles
-  384/512, so SHA-256 Altcha challenges stay on the CPU. A SHA-256 kernel is
-  the same shape (message = salt‖nonce‖counter, `cost` chained rounds, 32-byte
-  digest, 64-byte block, 64 rounds) with `shf.r.wrap.b32` rotations and the
-  SHA-256 constants/IV. Loader picks the module by algorithm; the core's
-  `algorithm != ALTCHA_SHA256` guard goes away when it lands.
+- [x] **SHA-256 Altcha on the PTX tier**: `altcha_sha256.ptx` (32-bit words,
+  64 rounds) plus the loader picking a module by algorithm; the core's
+  `algorithm != ALTCHA_SHA256` guard is gone. Kernel and loader are checked in
+  `ptxsim` (K table, digests) and by `altcha_gpu_selftest.py`; the T4 rows need
+  one session to land in `results/`.
 - [ ] **v1 decimal counters on the GPU** (probably never): an ASCII counter
   needs a per-thread division loop; the CPU already covers v1.
 - [ ] **Kernel headroom** (medium, numbers only): one thread per counter, the

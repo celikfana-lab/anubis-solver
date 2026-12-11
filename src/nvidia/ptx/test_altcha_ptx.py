@@ -23,6 +23,7 @@ import ptxsim
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KERNEL = os.path.join(HERE, "altcha_sha512.ptx")
+KERNEL256 = os.path.join(HERE, "altcha_sha256.ptx")
 RESULT_BYTES = 16 + 8 * 72          # count + pad, then 8 hits of 72 bytes
 BASE_OFF = 0x1000
 PREFIX_OFF = 0x2000
@@ -118,33 +119,41 @@ def test_algorithm(kernel, alg_bits, base_len, cost):
 
 def main():
     kernel = ptxsim.Kernel(KERNEL)
-    print("kernel loaded:", len(kernel.const), "constant bytes,",
-          kernel.local_size, "local bytes")
+    kernel256 = ptxsim.Kernel(KERNEL256)
+    print("kernels:", len(kernel.const), "and", len(kernel256.const),
+          "constant bytes,", kernel.local_size, "/", kernel256.local_size,
+          "local bytes")
 
-    # The kernel dumps K[0..3]: a const-addressing mistake reads them as zero.
+    # K[0..3] as each kernel reads them. A const-addressing mistake reads zero.
     got, hits, _d, kdump = run(kernel, b"k", False, 1, 64, b"\xff\xff", 2,
                                16, 0, 1)
-    check("const table K[0..3]",
+    check("SHA-512 const table K[0..3]",
           tuple(kdump) == (0x428a2f98d728ae22, 0x7137449123ef65cd,
                            0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc),
+          str([hex(x) for x in kdump]))
+    got, hits, _d, kdump = run(kernel256, b"k", False, 1, 32, b"\xff\xff", 2,
+                               16, 0, 1)
+    check("SHA-256 const table K[0..3]",
+          kdump[:2] == (0x71374491428a2f98, 0xe9b5dba5b5c0fbcf),
           str([hex(x) for x in kdump]))
 
     # Decode both digests for a fixed message first: a wrong compression
     # would make every later check fail for an unhelpful reason.
     base = b"altcha self test base"
-    for alg_bits in (384, 512):
+    for kern, alg_bits in ((kernel256, 256), (kernel, 384), (kernel, 512)):
         want = digest(alg_bits, base, 0, 1)
-        got, hits, _, _k = run(kernel, base, alg_bits == 384, 1, alg_bits // 8,
-                           want[:4], 4, 16, 0, 1)
+        got, hits, _, _k = run(kern, base, alg_bits == 384, 1,
+                               alg_bits // 8, want[:4], 4, 16, 0, 1)
         check(f"SHA-{alg_bits} single counter digest",
               got == 1 and hits[0][1] == want[:alg_bits // 8],
               f"count={got}")
 
     print("block and padding edges")
-    for alg_bits in (384, 512):
+    for alg_bits in (256, 384, 512):
+        kern = kernel256 if alg_bits == 256 else kernel
         for base_len in (0, 16, 100, 111, 112, 200, 240, 300, 380, 500):
             for cost in (1, 2, 3):
-                test_algorithm(kernel, alg_bits, base_len, cost)
+                test_algorithm(kern, alg_bits, base_len, cost)
 
     print("counter range")
     base = b"counter range"

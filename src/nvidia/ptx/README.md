@@ -40,7 +40,8 @@ the core's HashX dispatch, so the 24x kernel no longer needs Python either.
 | `sha256_opt_loop.ptx` | The same kernel wrapped in a grid-stride loop, so a thread hashes many nonce groups. **Generated**. |
 | `hashx_interp.ptx` | The HashX interpreter: SipHash expansion, the 11 opcodes, finalisation, leading-zero-bit test. **Generated**. |
 | `altcha_sha512.ptx` | Altcha SHA-384/SHA-512: one thread per counter, `cost` chained rounds, prefix check, hit reporting. **Generated**. |
-| `gen_altcha_ptx.py` | Generates `altcha_sha512.ptx`. |
+| `altcha_sha256.ptx` | The same for SHA-256 (32-bit words, 64 rounds). **Generated**. |
+| `gen_altcha_ptx.py` | Generates `altcha_sha512.ptx` and, with `--algo sha256`, `altcha_sha256.ptx`. |
 | `test_altcha_ptx.py` | Runs the Altcha kernel in `ptxsim` against hashlib (both algorithms, block/padding edges, odd-nibble prefixes). |
 | `test_altcha_ptx_gpu.py` | The same kernel through the library on a real GPU, with counters/s and compressions/s (needs `make`). |
 | `altcha_gpu_selftest.py` | Clone-only GPU self-test: drives the checked-in PTX with ctypes, checks K[0..3], 8 digest rows, the hit path and rates; runs the C loader test when the `.so` exists. |

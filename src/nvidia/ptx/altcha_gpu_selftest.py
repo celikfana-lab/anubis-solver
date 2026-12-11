@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Altcha SHA-384/SHA-512 PTX self-test, straight from a clone.
+"""Altcha SHA-256/384/512 PTX self-test, straight from a clone.
 
 Drives the checked-in kernel (src/nvidia/ptx/altcha_sha512.ptx) through the
 CUDA driver API with ctypes, the same ABI ptx_loader.c uses, and compares
@@ -11,11 +11,11 @@ every digest with hashlib. No build, no notebook, no repo state on the side:
 
 What it checks, in order (and why):
 
-  * K[0..3] as the kernel reads them. A const-addressing mistake reads them as
-    zero -- that is exactly how this kernel once produced wrong digests on a
-    T4 while the offline simulator was green.
-  * SHA-384/512 x cost 1/2 x short/120-byte base: 8 digest comparisons of 16
-    counters each. cost=1 isolates the compression, cost=2 adds the chaining,
+  * K[0..3] as each kernel reads them. A const-addressing mistake reads them
+    as zero -- that is exactly how this kernel once produced wrong digests on
+    a T4 while the offline simulator was green.
+  * SHA-256/384/512 x cost 1/2 x short/120-byte base: 12 digest comparisons of
+    16 counters each. cost=1 isolates the compression, cost=2 adds the chaining,
     the long base crosses a 128-byte block edge.
   * hit path: a 3-byte prefix and an odd 5-nibble prefix must find their
     counter and return the right key.
@@ -35,7 +35,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PTX_PATH = os.path.join(HERE, "altcha_sha512.ptx")
+PTX_PATH = {256: os.path.join(HERE, "altcha_sha256.ptx"),
+            384: os.path.join(HERE, "altcha_sha512.ptx"),
+            512: os.path.join(HERE, "altcha_sha512.ptx")}
 
 # Device buffer: results at 0, digest dump at 0x400, K dump at 0x800,
 # salt||nonce at 0x1000, prefix at 0x2000.
@@ -45,8 +47,11 @@ K_OFF = 2048
 BASE_OFF = 0x1000
 PREFIX_OFF = 0x2000
 READ_BYTES = K_OFF + 32
-EXPECTED_K = (0x428a2f98d728ae22, 0x7137449123ef65cd,
-              0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc)
+K64 = {384: (0x428a2f98d728ae22, 0x7137449123ef65cd,
+             0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc),
+       512: (0x428a2f98d728ae22, 0x7137449123ef65cd,
+             0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc)}
+K32 = (0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5)
 
 FAILS = 0
 
@@ -113,7 +118,7 @@ def cuda():
 
 
 class Gpu:
-    def __init__(self):
+    def __init__(self, algorithm):
         self.cu = cuda()
         cu = self.cu
         assert cu["cuInit"](0) == 0, "cuInit failed"
@@ -126,7 +131,9 @@ class Gpu:
         assert cu["cuDevicePrimaryCtxRetain"](ctypes.byref(ctx), dev) == 0
         cu["cuCtxSetCurrent"](ctx)
 
-        ptx = open(PTX_PATH, "rb").read() + b"\0"
+        self.algorithm = algorithm
+        self.ptx_path = PTX_PATH[algorithm]
+        ptx = open(self.ptx_path, "rb").read() + b"\0"
         mod = ctypes.c_void_p()
         rc = cu["cuModuleLoadData"](ctypes.byref(mod), ptx)
         if rc != 0:
@@ -145,7 +152,7 @@ class Gpu:
         self.buf = ctypes.c_uint64(0)
         assert cu["cuMemAlloc_v2"](ctypes.byref(self.buf), 0x3000) == 0
 
-    def launch(self, base, is384, cost, key_len, prefix, nibble, first,
+    def launch(self, base, cost, key_len, prefix, nibble, first,
                count, block=256):
         cu = self.cu
         host = bytearray(0x3000)
@@ -157,7 +164,7 @@ class Gpu:
                                      len(host)) == 0
         base_ptr = ctypes.c_uint64(self.buf.value + BASE_OFF)
         blen = ctypes.c_uint32(len(base))
-        fan = ctypes.c_uint32(1 if is384 else 0)
+        fan = ctypes.c_uint32(1 if self.algorithm == 384 else 0)
         cost_c = ctypes.c_uint32(cost)
         klen = ctypes.c_uint32(key_len)
         pref_ptr = ctypes.c_uint64(self.buf.value + PREFIX_OFF)
@@ -204,78 +211,90 @@ def digest(bits, base, counter, cost):
 
 
 def main():
-    if not os.path.exists(PTX_PATH):
-        print(f"missing {PTX_PATH}")
-        return 1
-    ptx_bytes = open(PTX_PATH, "rb").read()
-    print("kernel:", PTX_PATH)
-    print("       ", len(ptx_bytes), "bytes, sha256",
-          hashlib.sha256(ptx_bytes).hexdigest()[:16])
+    print("Altcha GPU self-test: SHA-256 / SHA-384 / SHA-512")
+    for name, path in PTX_PATH.items():
+        if not os.path.exists(path):
+            print(f"missing {path}")
+            return 1
     try:
-        gpu = Gpu()
+        cuda()
     except OSError as exc:
         print("no CUDA driver:", exc)
         return 0
-    except AssertionError:
-        print("no usable CUDA device")
-        return 0
-    print("device:", gpu.name)
 
-    _, _, _, kdump = gpu.launch(b"k", False, 1, 64, b"\xff\xff", 16, 0, 1)
-    check("K[0..3] read through const", kdump == EXPECTED_K,
-          str([hex(x) for x in kdump]))
-    if kdump != EXPECTED_K:
-        print("  (a cvta.const base reads these as zero; use mov)")
-        return 1
+    failed = 0
+    for alg in (256, 384, 512):
+        print(f"\n== SHA-{alg} ==")
+        ptx_bytes = open(PTX_PATH[alg], "rb").read()
+        print("kernel:", os.path.basename(PTX_PATH[alg]),
+              len(ptx_bytes), "bytes, sha256",
+              hashlib.sha256(ptx_bytes).hexdigest()[:16])
+        try:
+            gpu = Gpu(alg)
+        except AssertionError:
+            print("no usable CUDA device")
+            return 0
+        print("device:", gpu.name)
 
-    print("\ndigest matrix")
-    short = b"altcha gpu selftest salt||nonce"
-    long = b"x" * 120
-    for bits in (384, 512):
-        klen = bits // 8
+        _, _, _, kd = gpu.launch(b"k", 1, alg // 8, b"\xff\xff", 16, 0, 1)
+        if alg == 256:
+            expect = (0x71374491428a2f98, 0xe9b5dba5b5c0fbcf)
+            ok = kd[:2] == expect
+        else:
+            ok = kd == K64[alg]
+        check(f"SHA-{alg} K[0..3] read through const", ok,
+              str([hex(x) for x in kd]))
+        if not ok:
+            failed += 1
+            print("  (a cvta.const base reads these as zero; use mov)")
+            continue
+
+        print(f"  digest matrix")
+        short = b"altcha gpu selftest salt||nonce"
+        long = b"x" * 120
+        klen = alg // 8
         for cost in (1, 2):
             for label, base in (("short", short), ("long", long)):
-                want = [digest(bits, base, c, cost) for c in range(16)]
+                want = [digest(alg, base, c, cost) for c in range(16)]
                 found, _, dumps, _ = gpu.launch(
-                    base, bits == 384, cost, klen, want[9][:3], 16, 0, 16)
+                    base, cost, klen, want[9][:3], 16, 0, 16)
                 bad = [i for i, d in enumerate(dumps) if d != want[i][:klen]]
-                tag = f"SHA-{bits} cost={cost} {label}({len(base)}B)"
+                tag = f"cost={cost} {label}({len(base)}B)"
                 if bad:
+                    failed += 1
                     i = bad[0]
-                    check(tag, False, f"counter {i}: kernel "
-                          f"{dumps[i].hex()} python {want[i][:klen].hex()}")
+                    print(f"  FAIL {tag} counter {i}:")
+                    print(f"       kernel {dumps[i].hex()}")
+                    print(f"       python {want[i][:klen].hex()}")
                 else:
-                    check(tag, True)
+                    print(f"  ok   {tag}")
                 if found != [(9, want[9][:klen])]:
-                    check(f"{tag} hit", False, f"expected counter 9, got "
+                    failed += 1
+                    print(f"  FAIL {tag} hit: expected counter 9, got "
                           f"{[(c, k.hex()[:16]) for c, k in found]}")
 
-    print("\nhit path")
-    base = short
-    for bits in (384, 512):
-        klen = bits // 8
-        want = [digest(bits, base, c, 2) for c in range(16)]
-        found, _, _, _ = gpu.launch(base, bits == 384, 2, klen,
-                                    want[5][:2], want[5][2] >> 4, 0, 16)
-        check(f"SHA-{bits} odd 5-nibble prefix", found == [(5, want[5][:klen])],
+        want = [digest(alg, short, c, 2) for c in range(16)]
+        found, _, _, _ = gpu.launch(short, 2, klen, want[5][:2],
+                                    want[5][2] >> 4, 0, 16)
+        check("hit path, odd 5-nibble prefix",
+              found == [(5, want[5][:klen])],
               str([(c, k.hex()[:16]) for c, k in found]))
 
-    print("\nthroughput (a prefix no counter in range produces)")
-    base = b"altcha benchmark"
-    print(f"  {'algorithm':>9} {'cost':>5} {'counters/s':>12} "
-          f"{'compressions/s':>15} {'ms':>8}")
-    for bits in (384, 512):
+        print(f"  throughput")
+        base = b"altcha benchmark"
+        print(f"    {'cost':>5} {'counters/s':>12} {'compressions/s':>15} "
+              f"{'ms':>8}")
         for cost, count in ((1, 1 << 16), (10, 1 << 15), (100, 1 << 13),
                             (1000, 1 << 11)):
-            found, ms, _, _ = gpu.launch(base, bits == 384, cost, bits // 8,
-                                         b"\xff\xff\xff", 16, 0, count)
+            found, ms, _, _ = gpu.launch(base, cost, klen, b"\xff\xff\xff",
+                                         16, 0, count)
             if found:
-                check(f"SHA-{bits} cost={cost} scan", False,
-                      f"unexpected hits {found[:1]}")
+                failed += 1
+                print(f"    unexpected hit at cost={cost}: {found[:1]}")
                 continue
             cps = count / (ms / 1000.0)
-            print(f"  {'SHA-' + str(bits):>9} {cost:>5} {cps:>12,.0f} "
-                  f"{cps * max(1, cost):>15,.0f} {ms:>8.1f}")
+            print(f"    {cost:>5} {cps:>12,.0f} {cps * max(1, cost):>15,.0f}"
+                  f" {ms:>8.1f}")
 
     lib = os.path.join(HERE, "..", "..", "..", "libanubis_solver.so")
     if os.path.exists(lib):
@@ -288,9 +307,10 @@ def main():
     else:
         print("\nC loader: skipped (no libanubis_solver.so; run make first)")
 
+    failed += FAILS
     print()
-    if FAILS:
-        print(f"{FAILS} check(s) failed")
+    if failed:
+        print(f"{failed} check(s) failed")
         return 1
     print("all Altcha GPU checks passed")
     return 0

@@ -109,8 +109,7 @@ def setup(args):
         print(f"  pip highwayhash: rc={rc}")
         rc, _ = run([sys.executable, "-c", "import highwayhash"])
         if rc != 0:
-            print("  no HighwayHash wheel for this Python; chunk hashes are")
-            print("  left as they are and libtpu decides whether it cares.")
+            print("  using the bundled pure-Python HighwayHash (pf_highway.py)")
 
     asm_src = os.path.join(HERE, "pfasm.c")
     if args.rebuild or not os.path.exists(PFASM) or \
@@ -183,7 +182,10 @@ PFASM = os.path.join(HERE, "CartmanMadeCarolKillHerSelfMaybeBecuaseHerHusbandWas
 
 
 def have_highwayhash():
-    rc, _ = run([sys.executable, "-c", "import highwayhash"])
+    """Riegeli chunks must be re-hashed; pf_highway.py is the fallback."""
+    rc, _ = run([sys.executable, "-c",
+                 "import sys; sys.path.insert(0, %r); "
+                 "import pf_riegeli; assert pf_riegeli._hh() is not None" % HERE])
     return rc == 0
 
 

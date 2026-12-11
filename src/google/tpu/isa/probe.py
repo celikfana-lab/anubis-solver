@@ -150,6 +150,29 @@ def setup(args):
             raise SystemExit("build failed")
 
     os.makedirs(WORK, exist_ok=True)
+    if getattr(args, "kernel", False):
+        donor = os.path.join(WORK, "probe_kernel.bin")
+        if args.rebuild or not os.path.exists(donor):
+            tmpl = os.path.join(HERE, "alu.mlir.tmpl")
+            mlir = os.path.join(WORK, "probe_kernel.mlir")
+            with open(mlir, "w") as fh:
+                fh.write(open(tmpl).read().replace("{{K}}", "13"))
+            print("  compiling the small alu kernel (fast to rewrite per probe)")
+            rc, out = run([binary, "--lib", lib, "--mlir", mlir, "--serialize", donor])
+            if rc != 0:
+                print(out[-800:])
+                raise SystemExit("small kernel compile failed")
+            print(f"  {os.path.getsize(donor)} bytes")
+        body_path = os.path.join(WORK, "probe_kernel_body.bin")
+        if args.rebuild or not os.path.exists(body_path):
+            body = extract_body(donor)
+            with open(body_path, "wb") as fh:
+                fh.write(body)
+        else:
+            body = open(body_path, "rb").read()
+        print(f"  ready: {len(body) // RECORD} records, magic at byte 63 = 0x{body[63]:02x}")
+        return lib, donor, body_path, body
+
     donor = os.path.join(WORK, "probe_donor.bin")
     if args.rebuild or not os.path.exists(donor):
         print("  compiling the donor kernel through PJRT (one compile, then cached)")
@@ -306,6 +329,18 @@ def run_loaded(lib, path, show=8192):
     return True, tail, line[:200]
 
 
+def find_alu_record(body):
+    """The first record with an encodable ALU opcode that pfasm round-trips."""
+    for rec in range(len(body) // RECORD):
+        w = body[rec * RECORD:(rec + 1) * RECORD]
+        if not w[OPCODE_OFF]:
+            continue
+        word, _ = assemble_word(w, "")
+        if word == w:
+            return rec
+    return None
+
+
 # ------------------------------------------------------------------ probes --
 
 
@@ -319,8 +354,13 @@ def probe(args):
     if not ok:
         raise SystemExit(f"baseline failed: {line}")
     print(f"  output: {base_out}")
-    base_rec = body[ALU_RECORD * RECORD:(ALU_RECORD + 1) * RECORD]
-    print(f"  record {ALU_RECORD}: {base_rec.hex()}")
+    rec_index = args.record
+    if rec_index is None:
+        rec_index = find_alu_record(body)
+        if rec_index is None:
+            raise SystemExit("no ALU record in this body: nothing to probe")
+    base_rec = body[rec_index * RECORD:(rec_index + 1) * RECORD]
+    print(f"  probing record {rec_index}: {base_rec.hex()}")
     print(f"  opcode byte 0x{base_rec[OPCODE_OFF]:02x} -> "
           f"{((base_rec[OPCODE_OFF] >> 3) + 2)} (f3={base_rec[OPCODE_OFF] & 7})")
 
@@ -330,14 +370,13 @@ def probe(args):
     else:
         probes = sorted(CANDIDATES)
         label = "candidate operand bits"
-    if args.record != ALU_RECORD:
-        print(f"  (probing record {args.record})")
+
 
     print(f"\n== P1.. probe: {label} ({len(probes)} runs) ==")
     print(f"  {'byte.bit':<9} {'patch':<14} {'result':<16} hypothesis")
     results = []
     for byte, bit in probes:
-        rec = args.record
+        rec = rec_index
         value = base_rec[byte] ^ (1 << bit)
         out_path = os.path.join(WORK, f"probe_{byte}_{bit}.bin")
         overrides = ""
@@ -370,7 +409,7 @@ def probe(args):
     report = os.path.join(HERE, "probe_results.json")
     with open(report, "w") as f:
         json.dump(dict(baseline=base_out,
-                       record=args.record,
+                       record=rec_index,
                        record_hex=base_rec.hex(),
                        probes=results), f, indent=1)
     print(f"  wrote {report}")
@@ -385,8 +424,11 @@ def main():
     ap.add_argument("--quick", action="store_true", help="the 16 candidate bits")
     ap.add_argument("--full", action="store_true", help="all 64 bits of bytes 32..39")
     ap.add_argument("--rebuild", action="store_true", help="ignore caches")
-    ap.add_argument("--record", type=int, default=ALU_RECORD,
-                    help=f"which record to probe (default {ALU_RECORD})")
+    ap.add_argument("--record", type=int, default=None,
+                    help="which record to probe (default: the first ALU record)")
+    ap.add_argument("--kernel", action="store_true",
+                    help="probe the small alu kernel instead of the HashX donor "
+                         "(~100 KB to rewrite per probe instead of 6.8 MB)")
     ap.add_argument("--raw", action="store_true",
                     help="poke bytes instead of asking pfasm for the word")
     ap.add_argument("--window", type=int, default=8192,

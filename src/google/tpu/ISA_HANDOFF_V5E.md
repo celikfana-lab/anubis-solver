@@ -136,6 +136,48 @@ EncoderDf::EncodeBundle / EncoderJf::DecodeBundle, BundleValidation
 (`tpu::EncodeProgram` returns `StatusOr<TpuTypedHostDmaBuffer<u8,32>>`, i.e.
 exactly the 64-byte-word DMA image.)
 
+## 4b. The assembler path is verified on silicon (2026-12-11)
+
+`isa/asmtest.py` passed end to end on a Colab v5e1, libtpu 0.0.54, `libtpu.so`
+from /usr/local/lib/python3.13/dist-packages:
+
+```
+== T1 assembler fidelity on silicon ==
+  24 records re-assembled by pfasm and re-run, all identical; 310 records are not ALU slots
+== T2 the assembler reproduces a program the compiler would make ==
+  K=13 and K=14 differ in 3 record(s): [414, 416, 417]
+  K=13 output 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c
+  K=14 output 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d
+  record 414: pfasm's word equals the K=14 compiler word
+  asm: op=5 imm=14
+  patching K=13 with pfasm's word returned the K=14 answer
+asm path: PASS
+```
+
+What this proves, and what it does not:
+
+- **proven**: text -> `pfasm` -> 64-byte word -> splice -> device -> the exact
+  arithmetic the compiler would have produced. `op=5 imm=N` is `add` by a
+  constant, `f3` and the immediate field are right, and the Riegeli rewrite is
+  accepted (`pf_highway.py` reproduces libtpu's own chunk hashes).
+- **proven**: the disassembler names 4,020 of 4,584 records of a real HashX body
+  from the recovered opcode table; 564 are another slot.
+- **not proven**: multi-instruction programs. `dest` and the y source are still
+  unmeasured, so a word can only be *replaced in place*, not composed.
+
+Two things that cost a lot and should not be re-learned:
+
+1. **HighwayHash is required.** libtpu verifies Riegeli chunk hashes; a patched
+   file with stale hashes is rejected with `Failed to read proto merge record
+   for xla.TpuExecutableProto split proto`. The PyPI package is
+   `highwayhash-cffi` (plain `highwayhash` does not exist). `isa/pf_highway.py`
+   is a validated pure-Python fallback.
+2. **The HashX donor returns a per-lane boolean** (all zeroes), so it cannot
+   show an instruction change. Any semantic test needs a kernel whose output is
+   the arithmetic — `isa/alu.mlir.tmpl` is that kernel.
+
+Next: `isa/probe.py --quick` measures the four remaining operand fields.
+
 ## 5. Tooling
 
 | file | purpose |

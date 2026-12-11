@@ -18,13 +18,17 @@ the prefix goes on the derived key — but `salt` becomes a real KDF salt and
 salt‖nonce, chained rounds) does not carry over, and neither does the PTX
 kernel.
 
-- [ ] **PBKDF2/SHA-256|384|512** (small)
+- [x] **PBKDF2/SHA-256|384|512**
   `password = nonce‖counter`, `salt = salt`, `iterations = cost`, output
   `keyLength` bytes (`crypto.subtle.deriveBits`, so no clamp to the digest).
   Needs HMAC for all three digest sizes — a private `hmac_sha256()` already
   exists in `src/core/anubis_solver.c` (CrowdSec, ~L5210) and SHA-384/512
-  compression now exists, so this is mostly plumbing. Cheapest entry: it
-  unblocks the most common non-SHA variant and reuses this session's work.
+  compression now exists, so this was mostly plumbing. Checked against altcha
+  3.8.0's `pbkdf2.test.ts` vectors and hashlib for keyLength 1..64.
+  *Follow-up: each HMAC call rehashes the ipad/opad key block; precomputing the
+  two midstates once per challenge (then 2 compressions per iteration instead
+  of 4) should roughly halve the cost. SHA-384/512 PBKDF2 has no hand-written
+  compression either and is ~5x slower than SHA-256 for that reason.*
 - [ ] **ARGON2ID** (small-medium)
   `iterations = cost`, `memorySize = memoryCost` KB (default 16384),
   `parallelism` (default 1), `hashLength = keyLength`, `password =

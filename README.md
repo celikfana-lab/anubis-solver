@@ -1389,11 +1389,12 @@ print(solution.payload_base64())    # the widget's hidden-field value
 
 C: `anubis_altcha_solve()` finds the counter and writes the derived key,
 `anubis_altcha_derive()` derives one counter, and `anubis_altcha_verify()`
-re-checks a `(counter, key)` pair; these are SHA-256. The `_alg` variants
-(`anubis_altcha_solve_alg()` and friends) take `ANUBIS_ALTCHA_SHA384` or
-`ANUBIS_ALTCHA_SHA512` as well. `PBKDF2/*`, `ARGON2ID` and `SCRYPT` are a
-different construction and raise `UnsupportedAlgorithm` instead of being
-solved wrongly. The golden vectors in
+re-checks a `(counter, key)` pair; these are SHA-256. The `_alg` variants take
+`ANUBIS_ALTCHA_SHA384` or `ANUBIS_ALTCHA_SHA512` as well, and the `_kdf`
+variants take `ANUBIS_ALTCHA_KDF_PBKDF2` (password = nonce||counter, salt =
+the challenge salt, iterations = cost, keyLength exact). `ARGON2ID` and
+`SCRYPT` are different constructions again and raise `UnsupportedAlgorithm`
+instead of being solved wrongly. The golden vectors in
 `tests/test_altcha.py` are altcha 3.8.0's own (and `altcha-lib-cpp`'s),
 cross-checked against hashlib. All three also run on the PTX tier:
 `altcha_sha512.ptx` is JITed through the CUDA driver and every hit is

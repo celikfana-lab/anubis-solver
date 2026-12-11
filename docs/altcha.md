@@ -6,8 +6,8 @@ has no tracking and no third-party call: the site's own backend issues a
 challenge and verifies the proof.
 
 This engine speaks the **SHA** KDF family the widget's `sha` algorithm
-implements: SHA-256, SHA-384 or SHA-512 (`/api/challenge` issues SHA-256
-by default).
+implements (SHA-256, SHA-384 or SHA-512; `/api/challenge` issues SHA-256 by
+default) and **PBKDF2-HMAC** over the same three hashes.
 
 ## The equation
 
@@ -50,6 +50,27 @@ valid    = key[0:keyLength] starts with keyPrefix
   compared against the high half of the next digest byte, exactly like the
   reference's `hex.startsWith(prefix)`.
 
+## PBKDF2
+
+`PBKDF2/SHA-256|384|512` is a different construction from the chained family:
+
+```
+password = nonce_bytes || counter_bytes
+key      = PBKDF2-HMAC-SHA-<n>(password, salt, iterations = cost,
+                               dkLen = keyLength)
+```
+
+The challenge salt is the PBKDF2 salt (not concatenated), `cost` is the
+iteration count, and `keyLength` is **exact** — `crypto.subtle.deriveBits`
+returns that many bytes, so a key longer than the digest spans several PBKDF2
+blocks (up to the 64 bytes the search carries). `keyPrefix` is still compared
+against `key[0:keyLength]`, odd nibble included.
+
+PBKDF2 is CPU-only: the PTX kernels implement the chained SHA family. On one
+core of the development box, a SHA-256 candidate takes ~0.7 ms at `cost=1000`
+and ~63 ms at `cost=100000` (SHA-384/512 are ~5x slower because their
+compression has no hand-written assembly yet).
+
 ## The v1 wire format
 
 Older Altcha servers issue:
@@ -72,20 +93,20 @@ import json
 from anubis_solver import AltchaChallenge, AnubisSolver
 
 challenge = AltchaChallenge.from_challenge(json.loads(challenge_json))
-solution = challenge.solve(AnubisSolver())
+solution = challenge.solve(AnubisSolver())   # any supported algorithm
 
 print(solution.counter, solution.derived_key)
 print(solution.payload_base64())   # the widget's hidden-field value
 ```
 
 The algorithm is carried by the challenge; `challenge.digest_bytes` is 32, 48
-or 64. `from_challenge()` also accepts a recorded widget payload
+or 64 and `challenge.kdf` is `ALTCHA_KDF_SHA` (0) or `ALTCHA_KDF_PBKDF2` (1). `from_challenge()` also accepts a recorded widget payload
 (`{"challenge": {"parameters": ...}, "solution": ...}`), so a captured request
 can be replayed offline. `solution.payload()` returns the exact JSON the server
 verifies; the issued `parameters` object is kept byte-for-byte because the
 server's HMAC covers it.
 
-PBKDF2/SHA-*, `ARGON2ID` and `SCRYPT` are a different construction and raise
+`ARGON2ID` and `SCRYPT` are different constructions again and raise
 `UnsupportedAlgorithm`.
 
 ## C
@@ -110,6 +131,12 @@ anubis_altcha_solve_alg(nonce_hex, salt_hex, cost, key_length, key_prefix,
                         threads, budget_ms, &counter, key, sizeof key, &ms);
 anubis_altcha_verify_alg(..., ANUBIS_ALTCHA_SHA512, counter, key);
 anubis_altcha_derive_alg(..., ANUBIS_ALTCHA_SHA384, counter, key, sizeof key);
+
+/* PBKDF2 takes a kdf selector as well */
+anubis_altcha_solve_kdf(nonce_hex, salt_hex, cost, key_length, key_prefix,
+                        /*string_counter=*/0, ANUBIS_ALTCHA_SHA256,
+                        ANUBIS_ALTCHA_KDF_PBKDF2, threads, budget_ms,
+                        &counter, key, sizeof key, &ms);
 ```
 
 `budget_ms > 0` bounds the search. `anubis_altcha_solve()` returns
@@ -128,8 +155,8 @@ same way as the SHA-256 kernels: no nvcc, no cubin, no CUDA toolkit at run
 time. One thread tries one counter; the `cost` rounds are a serial chain
 inside that thread, so counters are the parallelism.
 
-It engages automatically when a device is present and the algorithm is
-SHA-256, SHA-384 or SHA-512; `ANUBIS_PTX_ALTCHA=0` forces the CPU, and
+It engages automatically when a device is present and the KDF is the SHA
+family (PBKDF2 stays on the CPU); `ANUBIS_PTX_ALTCHA=0` forces the CPU, and
 `ANUBIS_PTX_ALTCHA_CHUNK` (default 2^20, clamped to 2^10..2^24) is the number
 of counters per launch pair.
 
@@ -184,10 +211,10 @@ puts in its hidden input.
 ## Tests
 
 * `tests/test_altcha.py` checks the C KDF against the golden vectors shipped in
-  `altcha` 3.8.0's `tests/algorithms/sha.test.ts` (which are themselves the
-  `altcha-lib-cpp` fixtures) for all three algorithms, *and* against an
-  independent hashlib implementation of the equation, over message lengths
-  across the 128-byte block and padding edges.
+  `altcha` 3.8.0's `tests/algorithms/{sha,pbkdf2}.test.ts` (the SHA ones are
+  the `altcha-lib-cpp` fixtures) for all three digest sizes, *and* against an
+  independent hashlib implementation, over message lengths across the
+  128-byte block and padding edges, and PBKDF2 key lengths 1..64.
 * `src/nvidia/ptx/test_altcha_ptx.py` runs the checked-in PTX in the offline
   simulator (`ptxsim.py`) and compares every hit and key with hashlib, for both
   algorithms and both even-byte and odd-nibble prefixes.
@@ -211,7 +238,7 @@ therefore regenerated here rather than copied.
 
 ## What is not ported
 
-* PBKDF2-HMAC (SHA-256/384/512), scrypt and Argon2id Altcha KDFs.
+* The scrypt and Argon2id Altcha KDFs.
 * Server-side challenge creation and HMAC signing: that needs the site's
   secret, and is the server library's job.
 * The code challenge (image/audio) and the widget UI.

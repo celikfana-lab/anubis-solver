@@ -296,9 +296,81 @@ def test_v1(solver: AnubisSolver) -> None:
     check("v1 base64 payload round-trips", decoded == payload)
 
 
+PBKDF2_VECTORS = [
+    # altcha 3.8.0's tests/algorithms/pbkdf2.test.ts fixtures
+    ("SHA-256", 1, 32,
+     "722ede188d41e7a7c9fd5447dca6cbb84e09c15724dbaadfb5bfb37d2cd4effa"),
+    ("SHA-256", 2, 32,
+     "cba117f9a790022a55589d5008c9f003e49c011ff7fe34fc838788a1825524f7"),
+    ("SHA-384", 1, 32,
+     "16fa2f9d7433fd956d7bb82745148bd18f44b8e87f8a57b47d1387f589402851"),
+    ("SHA-512", 1, 32,
+     "d1033a8a8ae79a03ed06bdcfd8ad361aaafc72701c5db9da40fdeecefe3ec41a"),
+]
+
+
+def pbkdf2_kdf(hash_name: str, nonce_hex: str, salt_hex: str, cost: int,
+               counter: int, key_length: int) -> str:
+    """PBKDF2 with the widget's mapping, independently of the C library."""
+    pw = bytes.fromhex(nonce_hex) + counter.to_bytes(4, "big")
+    return hashlib.pbkdf2_hmac(
+        hash_name, pw, bytes.fromhex(salt_hex), max(1, cost), key_length
+    ).hex()
+
+
+def test_pbkdf2(solver: AnubisSolver) -> None:
+    print("PBKDF2/SHA-256|384|512 (altcha 3.8.0 vectors + hashlib)")
+    for hash_name, cost, key_len, expected in PBKDF2_VECTORS:
+        bits = int(hash_name.split("-")[1])
+        got = solver.altcha_derive(NONCE, SALT, cost, key_len, 123,
+                                   algorithm=bits, kdf=1)
+        check(f"PBKDF2/{hash_name} cost={cost}",
+              got == expected == pbkdf2_kdf(hash_name, NONCE, SALT, cost, 123,
+                                            key_len),
+              f"{got} != {expected}")
+
+    # keyLength is exact for PBKDF2 (crypto.subtle deriveBits), not clamped to
+    # the digest, and may need more than one PBKDF2 block.
+    ok = True
+    for hash_name, bits in (("SHA-256", 256), ("SHA-384", 384),
+                            ("SHA-512", 512)):
+        for key_len in (1, 16, 20, 32, 48, 64):
+            got = solver.altcha_derive(NONCE, SALT, 10, key_len, 123,
+                                       algorithm=bits, kdf=1)
+            ok = ok and got == pbkdf2_kdf(hash_name, NONCE, SALT, 10, 123,
+                                          key_len)
+    check("PBKDF2 keyLength 1..64 matches hashlib", ok)
+
+    # The search path and the payload for a real challenge.
+    params = {"algorithm": "PBKDF2/SHA-256", "nonce": NONCE, "salt": SALT,
+              "cost": 2, "keyLength": 32, "keyPrefix": "0"}
+    challenge = AltchaChallenge.from_challenge(
+        {"parameters": params, "signature": "cafebabe"})
+    check("PBKDF2 challenge kdf is pbkdf2", challenge.kdf == 1)
+    solution = challenge.solve(solver, threads=2)
+    check("PBKDF2 solution verifies", solution.verify(solver))
+    check("PBKDF2 key matches hashlib",
+          solution.derived_key == pbkdf2_kdf("SHA-256", NONCE, SALT, 2,
+                                             solution.counter, 32))
+    check("PBKDF2 payload keeps the algorithm",
+          solution.payload()["challenge"]["parameters"]["algorithm"]
+          == "PBKDF2/SHA-256")
+
+    # A key longer than the search buffer is rejected at parse time rather
+    # than failing deep in the C layer.
+    try:
+        AltchaChallenge.from_challenge({"parameters": {
+            "algorithm": "PBKDF2/SHA-256", "nonce": NONCE, "salt": SALT,
+            "cost": 1, "keyLength": 65, "keyPrefix": "00"}})
+        check("PBKDF2 keyLength 65 is rejected", False)
+    except Exception as exc:
+        check("PBKDF2 keyLength 65 is rejected",
+              type(exc).__name__ == "ChallengeError")
+
+
 def test_errors(solver: AnubisSolver) -> None:
     print("errors")
-    for algorithm in ("ARGON2ID", "SCRYPT", "PBKDF2/SHA-256", "SHA-1"):
+    for algorithm in ("ARGON2ID", "SCRYPT", "PBKDF2/SHA-1", "SHA-1"):
         try:
             AltchaChallenge.from_challenge({
                 "parameters": {
@@ -385,6 +457,7 @@ def main() -> int:
     test_solve(solver)
     test_v1(solver)
     test_sha512(solver)
+    test_pbkdf2(solver)
     test_errors(solver)
     test_cli(solver)
     test_live(solver)

@@ -495,8 +495,9 @@ ANUBIS_API int anubis_mcaptcha_verify(const char *salt, const char *string,
  * keyPrefix. Each round hashes the full previous digest, so a SHA-512
  * cost=10 challenge hashes 64 bytes nine times, not 32.
  *
- * PBKDF2, ARGON2ID and SCRYPT are separate KDFs and are not implemented;
- * the Python layer raises UnsupportedAlgorithm for them.
+ * PBKDF2/SHA-256|384|512 is supported through the _kdf entry points;
+ * ARGON2ID and SCRYPT are separate KDFs and are not implemented (the Python
+ * layer raises UnsupportedAlgorithm for them).
  *
  * The plain altcha_*() entry points are SHA-256, which is what the v1
  * wire format and every pre-v3 server used. The _alg variants take
@@ -513,6 +514,11 @@ ANUBIS_API int anubis_mcaptcha_verify(const char *salt, const char *string,
 #define ANUBIS_ALTCHA_SHA384 384
 #define ANUBIS_ALTCHA_SHA512 512
 #define ANUBIS_ALTCHA_MAX_KEY 64
+/* KDF selector for the _kdf entry points: the chained SHA family above, or
+ * PBKDF2 (password = nonce || counter, salt = the challenge salt,
+ * iterations = cost, output exactly keyLength bytes). */
+#define ANUBIS_ALTCHA_KDF_SHA 0
+#define ANUBIS_ALTCHA_KDF_PBKDF2 1
 ANUBIS_API int anubis_altcha_solve(const char *nonce_hex, const char *salt_hex,
                                    uint32_t cost, uint32_t key_length,
                                    const char *key_prefix, int string_counter,
@@ -548,6 +554,29 @@ ANUBIS_API int anubis_altcha_verify_alg(const char *nonce_hex,
                                         const char *key_prefix,
                                         int string_counter, int algorithm,
                                         uint64_t counter,
+                                        const char *key_hex);
+ANUBIS_API int anubis_altcha_derive_kdf(const char *nonce_hex,
+                                        const char *salt_hex, uint32_t cost,
+                                        uint32_t key_length,
+                                        int string_counter, int algorithm,
+                                        int kdf, uint64_t counter,
+                                        char *out_key_hex, size_t key_cap);
+ANUBIS_API int anubis_altcha_solve_kdf(const char *nonce_hex,
+                                       const char *salt_hex, uint32_t cost,
+                                       uint32_t key_length,
+                                       const char *key_prefix,
+                                       int string_counter, int algorithm,
+                                       int kdf, int threads,
+                                       double budget_ms,
+                                       uint64_t *out_counter,
+                                       char *out_key_hex, size_t key_cap,
+                                       double *out_ms);
+ANUBIS_API int anubis_altcha_verify_kdf(const char *nonce_hex,
+                                        const char *salt_hex, uint32_t cost,
+                                        uint32_t key_length,
+                                        const char *key_prefix,
+                                        int string_counter, int algorithm,
+                                        int kdf, uint64_t counter,
                                         const char *key_hex);
 
 /* ------------------------------------------------------------------ *

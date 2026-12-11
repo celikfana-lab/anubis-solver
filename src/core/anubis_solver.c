@@ -5753,17 +5753,158 @@ int anubis_mcaptcha_verify(const char *salt, const char *string,
 #define ALTCHA_SHA384 384
 #define ALTCHA_SHA512 512
 
+/* KDF selector. SHA is the chained-digest family; PBKDF2 feeds the counter
+ * into the password and uses the challenge salt as the PBKDF2 salt. */
+#define ALTCHA_KDF_SHA 0
+#define ALTCHA_KDF_PBKDF2 1
+/* The search carries the derived key in a 64-byte digest buffer. */
+#define ALTCHA_MAX_KEY 64
+
 typedef struct {
-    uint8_t base[ALTCHA_MAX_BUF];   /* salt || nonce */
+    uint8_t base[ALTCHA_MAX_BUF];   /* salt || nonce, the SHA message prefix */
     size_t base_len;
+    uint8_t salt[ALTCHA_MAX_PART];
+    size_t salt_len;
+    uint8_t nonce[ALTCHA_MAX_PART];
+    size_t nonce_len;
     uint32_t cost;
     int string_counter;
     int algorithm;                  /* 256, 384 or 512 */
+    int kdf;                        /* ALTCHA_KDF_* */
     size_t digest_len;              /* 32, 48 or 64 */
+    size_t key_len;                 /* bytes of the reported key */
     uint8_t prefix[ALTCHA_MAX_DIGEST];
     int prefix_len;                 /* whole prefix bytes */
     int prefix_nibble;              /* odd hex digit, or -1 */
 } altcha_ctx;
+
+/* HMAC over SHA-256/384/512 (bits). out receives the digest. */
+static void altcha_hmac(int bits, const uint8_t *key, size_t key_len,
+                        const uint8_t *msg, size_t msg_len,
+                        uint8_t out[ALTCHA_MAX_DIGEST]) {
+    uint8_t k[128];
+    uint8_t pad[128];
+    uint8_t inner[ALTCHA_MAX_DIGEST];
+    size_t block = bits == ALTCHA_SHA256 ? 64u : 128u;
+    size_t dlen = bits == ALTCHA_SHA256 ? 32u
+                : bits == ALTCHA_SHA384 ? 48u : 64u;
+    size_t i;
+
+    memset(k, 0, sizeof(k));
+    if (key_len > block) {
+        if (bits == ALTCHA_SHA256) {
+            sha256_ctx s;
+            sha256_init(&s);
+            sha256_update(&s, key, key_len);
+            sha256_final(&s, k);
+        } else {
+            sha512_ctx s;
+            sha512_init(&s, bits == ALTCHA_SHA384);
+            sha512_update(&s, key, key_len);
+            sha512_final(&s, k);
+        }
+    } else if (key_len > 0) {
+        memcpy(k, key, key_len);
+    }
+
+    for (i = 0; i < block; i++) {
+        pad[i] = (uint8_t)(k[i] ^ 0x36u);
+    }
+    if (bits == ALTCHA_SHA256) {
+        sha256_ctx s;
+        sha256_init(&s);
+        sha256_update(&s, pad, block);
+        sha256_update(&s, msg, msg_len);
+        sha256_final(&s, inner);
+    } else {
+        sha512_ctx s;
+        sha512_init(&s, bits == ALTCHA_SHA384);
+        sha512_update(&s, pad, block);
+        sha512_update(&s, msg, msg_len);
+        sha512_final(&s, inner);
+    }
+
+    for (i = 0; i < block; i++) {
+        pad[i] = (uint8_t)(k[i] ^ 0x5cu);
+    }
+    if (bits == ALTCHA_SHA256) {
+        sha256_ctx s;
+        sha256_init(&s);
+        sha256_update(&s, pad, block);
+        sha256_update(&s, inner, dlen);
+        sha256_final(&s, out);
+    } else {
+        sha512_ctx s;
+        sha512_init(&s, bits == ALTCHA_SHA384);
+        sha512_update(&s, pad, block);
+        sha512_update(&s, inner, dlen);
+        sha512_final(&s, out);
+    }
+}
+
+/* PBKDF2-HMAC with the digest picked by bits. out_len may exceed the digest
+ * (the widget asks crypto.subtle for arbitrary lengths). */
+static int altcha_pbkdf2(int bits, const uint8_t *pw, size_t pw_len,
+                         const uint8_t *salt, size_t salt_len,
+                         uint32_t iterations, uint8_t *out,
+                         size_t out_len) {
+    uint8_t u[ALTCHA_MAX_DIGEST];
+    uint8_t t[ALTCHA_MAX_DIGEST];
+    uint8_t s[ALTCHA_MAX_PART + 4];
+    size_t hlen = bits == ALTCHA_SHA256 ? 32u
+                : bits == ALTCHA_SHA384 ? 48u : 64u;
+    size_t done = 0;
+    uint32_t block = 1;
+
+    if (iterations == 0) {
+        iterations = 1;
+    }
+    if (salt_len > ALTCHA_MAX_PART) {
+        return ANUBIS_ERR_ARG;
+    }
+    while (done < out_len) {
+        size_t n = 0;
+        uint32_t j;
+        size_t take;
+
+        memcpy(s, salt, salt_len);
+        n = salt_len;
+        s[n++] = (uint8_t)(block >> 24);
+        s[n++] = (uint8_t)(block >> 16);
+        s[n++] = (uint8_t)(block >> 8);
+        s[n++] = (uint8_t)block;
+        altcha_hmac(bits, pw, pw_len, s, n, u);
+        memcpy(t, u, hlen);
+        for (j = 1; j < iterations; j++) {
+            size_t k;
+            altcha_hmac(bits, pw, pw_len, u, hlen, u);
+            for (k = 0; k < hlen; k++) {
+                t[k] ^= u[k];
+            }
+        }
+        take = out_len - done < hlen ? out_len - done : hlen;
+        memcpy(out + done, t, take);
+        done += take;
+        block++;
+    }
+    return ANUBIS_OK;
+}
+
+/* Bytes of the reported key. SHA clamps to the digest; PBKDF2 produces exactly
+ * keyLength bytes (0 means 32), capped at what the search can carry. 0 from
+ * this function means the requested length is out of range. */
+static size_t altcha_key_len(const altcha_ctx *ctx, uint32_t key_length) {
+    if (ctx->kdf == ALTCHA_KDF_PBKDF2) {
+        if (key_length == 0) {
+            return 32;
+        }
+        return key_length > ALTCHA_MAX_KEY ? 0u : (size_t)key_length;
+    }
+    if (key_length == 0 || key_length > ctx->digest_len) {
+        return ctx->digest_len;
+    }
+    return (size_t)key_length;
+}
 
 /* 0 for an algorithm this build cannot hash. */
 static size_t altcha_digest_len(int algorithm) {
@@ -5800,10 +5941,11 @@ static int altcha_prefix(altcha_ctx *ctx, const char *key_prefix,
     if (key_prefix == NULL) {
         return ANUBIS_OK;
     }
-    key_bytes = key_length == 0 || key_length > ctx->digest_len
-                    ? ctx->digest_len
-                    : (size_t)key_length;
-    if (n == 0 || n > ctx->digest_len * 2 || n > key_bytes * 2) {
+    key_bytes = altcha_key_len(ctx, key_length);
+    if (key_bytes == 0) {
+        return ANUBIS_ERR_ARG;
+    }
+    if (n == 0 || n > sizeof(ctx->prefix) * 2 || n > key_bytes * 2) {
         return ANUBIS_ERR_ARG;
     }
     memset(ctx->prefix, 0, sizeof(ctx->prefix));
@@ -5829,7 +5971,7 @@ static int altcha_prefix(altcha_ctx *ctx, const char *key_prefix,
 
 static int altcha_init(altcha_ctx *ctx, const char *nonce_hex,
                        const char *salt_hex, uint32_t cost,
-                       int string_counter, int algorithm,
+                       int string_counter, int algorithm, int kdf,
                        const char *key_prefix, uint32_t key_length) {
     uint8_t nonce[ALTCHA_MAX_PART];
     uint8_t salt[ALTCHA_MAX_PART];
@@ -5841,14 +5983,15 @@ static int altcha_init(altcha_ctx *ctx, const char *nonce_hex,
     if (dlen == 0) {
         return ANUBIS_ERR_ARG;
     }
+    if (kdf != ALTCHA_KDF_SHA && kdf != ALTCHA_KDF_PBKDF2) {
+        return ANUBIS_ERR_ARG;
+    }
     if (!nonce_hex || !salt_hex) {
         return ANUBIS_ERR_ARG;
     }
-    if (key_length == 0) {
-        key_length = (uint32_t)dlen;
-    }
     memset(ctx, 0, sizeof(*ctx));
     ctx->algorithm = (int)(algorithm ? algorithm : ALTCHA_SHA256);
+    ctx->kdf = kdf;
     ctx->digest_len = dlen;
     rc = hex_decode(nonce_hex, nonce, sizeof(nonce), &nlen);
     if (rc != ANUBIS_OK) {
@@ -5861,11 +6004,19 @@ static int altcha_init(altcha_ctx *ctx, const char *nonce_hex,
     if (slen + nlen > sizeof(ctx->base)) {
         return ANUBIS_ERR_ARG;
     }
+    memcpy(ctx->salt, salt, slen);
+    ctx->salt_len = slen;
+    memcpy(ctx->nonce, nonce, nlen);
+    ctx->nonce_len = nlen;
     memcpy(ctx->base, salt, slen);
     memcpy(ctx->base + slen, nonce, nlen);
     ctx->base_len = slen + nlen;
     ctx->cost = cost == 0 ? 1 : cost;
     ctx->string_counter = string_counter != 0;
+    ctx->key_len = altcha_key_len(ctx, key_length);
+    if (ctx->key_len == 0) {
+        return ANUBIS_ERR_ARG;
+    }
     return altcha_prefix(ctx, key_prefix, key_length);
 }
 
@@ -5876,6 +6027,28 @@ static int altcha_hash(void *vctx, uint64_t counter, uint8_t out[64]) {
     size_t dlen = c->digest_len;
     size_t len = c->base_len;
     uint32_t i;
+
+    if (c->kdf == ALTCHA_KDF_PBKDF2) {
+        /* password = nonce || counter, salt = the challenge salt */
+        size_t plen = c->nonce_len;
+        memcpy(msg, c->nonce, c->nonce_len);
+        if (c->string_counter) {
+            char num[24];
+            int n = u64_to_dec(counter, num);
+            memcpy(msg + plen, num, (size_t)n);
+            plen += (size_t)n;
+        } else {
+            uint32_t v = (uint32_t)counter;
+            msg[plen++] = (uint8_t)(v >> 24);
+            msg[plen++] = (uint8_t)(v >> 16);
+            msg[plen++] = (uint8_t)(v >> 8);
+            msg[plen++] = (uint8_t)v;
+        }
+        return altcha_pbkdf2(c->algorithm, msg, plen, c->salt, c->salt_len,
+                             c->cost, out, c->key_len) == ANUBIS_OK
+                   ? 0
+                   : 1;
+    }
 
     memcpy(msg, c->base, c->base_len);
     if (c->string_counter) {
@@ -5918,82 +6091,71 @@ static int altcha_hash(void *vctx, uint64_t counter, uint8_t out[64]) {
     return 0;
 }
 
-/* Bytes of the reported key: the digest size, or fewer when keyLength asks
- * for fewer. SHA-256 is 32, SHA-384 48, SHA-512 64. */
-static size_t altcha_key_bytes(uint32_t key_length, size_t digest_len) {
-    return key_length == 0 || key_length > digest_len
-               ? digest_len
-               : (size_t)key_length;
-}
-
 /* Derive one counter's key without searching. out_key_hex needs 129 bytes
- * for SHA-512. */
+ * for a 64-byte key. */
 ANUBIS_EXPORT
-int anubis_altcha_derive_alg(const char *nonce_hex, const char *salt_hex,
+int anubis_altcha_derive_kdf(const char *nonce_hex, const char *salt_hex,
                              uint32_t cost, uint32_t key_length,
-                             int string_counter, int algorithm,
+                             int string_counter, int algorithm, int kdf,
                              uint64_t counter, char *out_key_hex,
                              size_t key_cap) {
     altcha_ctx ctx;
-    size_t digest_len = altcha_digest_len(algorithm);
-    size_t key_len = altcha_key_bytes(key_length, digest_len);
     uint8_t digest[68];
     int rc;
 
-    if (digest_len == 0) {
-        return ANUBIS_ERR_ARG;
-    }
-    if (!out_key_hex || key_cap < key_len * 2 + 1) {
+    if (altcha_digest_len(algorithm) == 0) {
         return ANUBIS_ERR_ARG;
     }
     rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
-                     algorithm, NULL, key_length);
+                     algorithm, kdf, NULL, key_length);
     if (rc != ANUBIS_OK) {
         return rc;
+    }
+    if (!out_key_hex || key_cap < ctx.key_len * 2 + 1) {
+        return ANUBIS_ERR_ARG;
     }
     if (altcha_hash(&ctx, counter, digest) != 0) {
         return ANUBIS_ERR_INTERNAL;
     }
-    to_hex(digest, key_len, out_key_hex);
+    to_hex(digest, ctx.key_len, out_key_hex);
     return ANUBIS_OK;
 }
 
 /* Search counters from 0 for one whose key starts with keyPrefix. */
 ANUBIS_EXPORT
-int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
+int anubis_altcha_solve_kdf(const char *nonce_hex, const char *salt_hex,
                             uint32_t cost, uint32_t key_length,
                             const char *key_prefix, int string_counter,
-                            int algorithm, int threads, double budget_ms,
-                            uint64_t *out_counter, char *out_key_hex,
-                            size_t key_cap, double *out_ms) {
+                            int algorithm, int kdf, int threads,
+                            double budget_ms, uint64_t *out_counter,
+                            char *out_key_hex, size_t key_cap,
+                            double *out_ms) {
     solve_job job;
     altcha_ctx ctx;
-    size_t digest_len = altcha_digest_len(algorithm);
-    size_t key_len = altcha_key_bytes(key_length, digest_len);
     uint64_t counter = 0;
     char full[129];
     int rc;
 
-    if (digest_len == 0) {
-        return ANUBIS_ERR_ARG;
-    }
-    if (!out_counter || !out_key_hex || key_cap < key_len * 2 + 1) {
+    if (altcha_digest_len(algorithm) == 0) {
         return ANUBIS_ERR_ARG;
     }
     if (!key_prefix || key_prefix[0] == '\0') {
         return ANUBIS_ERR_ARG;
     }
     rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
-                     algorithm, key_prefix, key_length);
+                     algorithm, kdf, key_prefix, key_length);
     if (rc != ANUBIS_OK) {
         return rc;
+    }
+    if (!out_counter || !out_key_hex || key_cap < ctx.key_len * 2 + 1) {
+        return ANUBIS_ERR_ARG;
     }
 
     memset(&job, 0, sizeof(job));
     job.mode = MODE_PREFIX;
     job.hash = altcha_hash;
     job.hash_ctx = &ctx;
-    job.digest_len = (int)digest_len;
+    job.digest_len = (int)ctx.key_len;
     job.check_mask = 0x3ff;
     job.threads = threads;
     if (job.threads < 1) {
@@ -6013,11 +6175,10 @@ int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
         job.deadline = now_seconds() + budget_ms / 1000.0;
     }
 
-    /* The PTX tier covers all three digest sizes; the v1 decimal counter
-     * stays on the CPU. A hit is re-derived here before it is accepted, so a
-     * wrong kernel costs a chunk, not a wrong answer.
-     * ANUBIS_PTX_ALTCHA=0 keeps everything on the CPU. */
-    if (!string_counter &&
+    /* The PTX tier implements the SHA KDFs only; PBKDF2 is CPU-only. A hit is
+     * re-derived before it is accepted, so a wrong kernel costs a chunk, not
+     * a wrong answer. */
+    if (!string_counter && ctx.kdf == ALTCHA_KDF_SHA &&
         altcha_use_ptx() && anubis_ptx_altcha_available()) {
         const char *chunk_env = getenv("ANUBIS_PTX_ALTCHA_CHUNK");
         uint64_t chunk = 1u << 20;
@@ -6051,14 +6212,14 @@ int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
             }
             grc = anubis_ptx_altcha_solve(
                 ctx.base, (uint32_t)ctx.base_len, ctx.algorithm, ctx.cost,
-                (uint32_t)key_len, ctx.prefix, (uint32_t)ctx.prefix_len,
+                (uint32_t)ctx.key_len, ctx.prefix, (uint32_t)ctx.prefix_len,
                 ctx.prefix_nibble, start, want, left_ms, &got_counter,
                 gpu_key, &gpu_ms);
             if (grc == 0) {
                 if (got_counter <= limit &&
                     altcha_hash(&ctx, got_counter, digest) == 0 &&
                     digest_ok(&job, digest)) {
-                    to_hex(digest, key_len, out_key_hex);
+                    to_hex(digest, ctx.key_len, out_key_hex);
                     *out_counter = got_counter;
                     if (out_ms != NULL) {
                         *out_ms = gpu_ms;
@@ -6084,7 +6245,7 @@ int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
     if (!digest_ok(&job, job.digest)) {
         return ANUBIS_ERR_INTERNAL;
     }
-    to_hex(job.digest, key_len, out_key_hex);
+    to_hex(job.digest, ctx.key_len, out_key_hex);
     *out_counter = counter;
     return ANUBIS_OK;
 }
@@ -6092,27 +6253,25 @@ int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
 /* Re-check a (counter, key) pair: the key must be the derived one and must
  * satisfy the prefix. A NULL/empty key checks the prefix alone. */
 ANUBIS_EXPORT
-int anubis_altcha_verify_alg(const char *nonce_hex, const char *salt_hex,
+int anubis_altcha_verify_kdf(const char *nonce_hex, const char *salt_hex,
                              uint32_t cost, uint32_t key_length,
                              const char *key_prefix, int string_counter,
-                             int algorithm, uint64_t counter,
+                             int algorithm, int kdf, uint64_t counter,
                              const char *key_hex) {
     altcha_ctx ctx;
     solve_job check;
-    size_t digest_len = altcha_digest_len(algorithm);
-    size_t key_len = altcha_key_bytes(key_length, digest_len);
     uint8_t digest[68];
     size_t i;
     int rc;
 
-    if (digest_len == 0) {
+    if (altcha_digest_len(algorithm) == 0) {
         return ANUBIS_ERR_ARG;
     }
     if (!key_prefix || key_prefix[0] == '\0') {
         return ANUBIS_ERR_ARG;
     }
     rc = altcha_init(&ctx, nonce_hex, salt_hex, cost, string_counter,
-                     algorithm, key_prefix, key_length);
+                     algorithm, kdf, key_prefix, key_length);
     if (rc != ANUBIS_OK) {
         return rc;
     }
@@ -6131,11 +6290,11 @@ int anubis_altcha_verify_alg(const char *nonce_hex, const char *salt_hex,
 
     if (key_hex != NULL && key_hex[0] != '\0') {
         char expected[129];
-        if (strlen(key_hex) != key_len * 2) {
+        if (strlen(key_hex) != ctx.key_len * 2) {
             return ANUBIS_ERR_UNSOLVED;
         }
-        to_hex(digest, key_len, expected);
-        for (i = 0; i < key_len * 2; i++) {
+        to_hex(digest, ctx.key_len, expected);
+        for (i = 0; i < ctx.key_len * 2; i++) {
             int a = key_hex[i];
             if (a >= 'A' && a <= 'F') {
                 a = a - 'A' + 'a';
@@ -6146,6 +6305,43 @@ int anubis_altcha_verify_alg(const char *nonce_hex, const char *salt_hex,
         }
     }
     return ANUBIS_OK;
+}
+
+/* The SHA-family defaults, the entry points the first releases exported. */
+ANUBIS_EXPORT
+int anubis_altcha_derive_alg(const char *nonce_hex, const char *salt_hex,
+                             uint32_t cost, uint32_t key_length,
+                             int string_counter, int algorithm,
+                             uint64_t counter, char *out_key_hex,
+                             size_t key_cap) {
+    return anubis_altcha_derive_kdf(nonce_hex, salt_hex, cost, key_length,
+                                    string_counter, algorithm,
+                                    ALTCHA_KDF_SHA, counter, out_key_hex,
+                                    key_cap);
+}
+
+ANUBIS_EXPORT
+int anubis_altcha_solve_alg(const char *nonce_hex, const char *salt_hex,
+                            uint32_t cost, uint32_t key_length,
+                            const char *key_prefix, int string_counter,
+                            int algorithm, int threads, double budget_ms,
+                            uint64_t *out_counter, char *out_key_hex,
+                            size_t key_cap, double *out_ms) {
+    return anubis_altcha_solve_kdf(nonce_hex, salt_hex, cost, key_length,
+                                   key_prefix, string_counter, algorithm,
+                                   ALTCHA_KDF_SHA, threads, budget_ms,
+                                   out_counter, out_key_hex, key_cap, out_ms);
+}
+
+ANUBIS_EXPORT
+int anubis_altcha_verify_alg(const char *nonce_hex, const char *salt_hex,
+                             uint32_t cost, uint32_t key_length,
+                             const char *key_prefix, int string_counter,
+                             int algorithm, uint64_t counter,
+                             const char *key_hex) {
+    return anubis_altcha_verify_kdf(nonce_hex, salt_hex, cost, key_length,
+                                    key_prefix, string_counter, algorithm,
+                                    ALTCHA_KDF_SHA, counter, key_hex);
 }
 
 /* The SHA-256 defaults: the v1 wire format and every deployed Altcha server

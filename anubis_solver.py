@@ -501,6 +501,7 @@ class _Native:
         # entry points only exist in builds from the multi-algorithm port.
         self._has_altcha = hasattr(lib, "anubis_altcha_solve")
         self._has_altcha_alg = hasattr(lib, "anubis_altcha_solve_alg")
+        self._has_altcha_kdf = hasattr(lib, "anubis_altcha_solve_kdf")
         if self._has_altcha:
             lib.anubis_altcha_solve.restype = ctypes.c_int
             lib.anubis_altcha_solve.argtypes = [
@@ -542,6 +543,31 @@ class _Native:
                     ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
                     ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
                     ctypes.c_int, ctypes.c_uint64, ctypes.c_char_p,
+                ]
+
+            if self._has_altcha_kdf:
+                lib.anubis_altcha_solve_kdf.restype = ctypes.c_int
+                lib.anubis_altcha_solve_kdf.argtypes = [
+                    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                    ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_double, ctypes.POINTER(ctypes.c_uint64),
+                    ctypes.c_char_p, ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_double),
+                ]
+                lib.anubis_altcha_derive_kdf.restype = ctypes.c_int
+                lib.anubis_altcha_derive_kdf.argtypes = [
+                    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                    ctypes.c_uint32, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_int, ctypes.c_uint64, ctypes.c_char_p,
+                    ctypes.c_size_t,
+                ]
+                lib.anubis_altcha_verify_kdf.restype = ctypes.c_int
+                lib.anubis_altcha_verify_kdf.argtypes = [
+                    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32,
+                    ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                    ctypes.c_char_p,
                 ]
 
     # -- provider detection ----------------------------------------------
@@ -614,10 +640,14 @@ class _Native:
         return rc == ANUBIS_OK
 
     # -- Altcha PoW ------------------------------------------------------
-    def _altcha_alg_ok(self, algorithm: int) -> bool:
+    def _altcha_alg_ok(self, algorithm: int, kdf: int = 0) -> bool:
+        if kdf != 0 and not self._has_altcha_kdf:
+            raise SolverError(
+                "this libanubis_solver.so has no Altcha PBKDF2; rebuild"
+            )
         if self._has_altcha_alg:
             return True
-        if algorithm == 256:
+        if algorithm == 256 and kdf == 0:
             return True
         raise SolverError(
             "this libanubis_solver.so only has Altcha SHA-256; rebuild for "
@@ -628,15 +658,31 @@ class _Native:
                      key_length: int, key_prefix: str,
                      string_counter: bool = False, threads: int = 0,
                      budget_ms: float = 0.0,
-                     algorithm: int = 256) -> tuple[int, str, float]:
-        """SHA^cost(salt||nonce||counter) with ``key_prefix`` on the key."""
+                     algorithm: int = 256, kdf: int = 0) -> tuple[int, str, float]:
+        """Derive the key for a candidate counter and search for the prefix."""
         if not self._has_altcha:
             raise SolverError("this libanubis_solver.so has no Altcha support")
-        self._altcha_alg_ok(algorithm)
+        self._altcha_alg_ok(algorithm, kdf)
         counter = ctypes.c_uint64(0)
         key = ctypes.create_string_buffer(129)
         elapsed = ctypes.c_double(0.0)
-        if self._has_altcha_alg:
+        if self._has_altcha_kdf and kdf != 0:
+            rc = self.lib.anubis_altcha_solve_kdf(
+                nonce_hex.encode(), salt_hex.encode(), int(cost),
+                int(key_length), key_prefix.encode(),
+                1 if string_counter else 0, int(algorithm), int(kdf),
+                int(threads), float(budget_ms), ctypes.byref(counter), key,
+                len(key), ctypes.byref(elapsed),
+            )
+        elif self._has_altcha_kdf:
+            rc = self.lib.anubis_altcha_solve_kdf(
+                nonce_hex.encode(), salt_hex.encode(), int(cost),
+                int(key_length), key_prefix.encode(),
+                1 if string_counter else 0, int(algorithm), 0, int(threads),
+                float(budget_ms), ctypes.byref(counter), key, len(key),
+                ctypes.byref(elapsed),
+            )
+        elif self._has_altcha_alg:
             rc = self.lib.anubis_altcha_solve_alg(
                 nonce_hex.encode(), salt_hex.encode(), int(cost),
                 int(key_length), key_prefix.encode(),
@@ -658,13 +704,19 @@ class _Native:
     def altcha_derive(self, nonce_hex: str, salt_hex: str, cost: int,
                       key_length: int, counter: int,
                       string_counter: bool = False,
-                      algorithm: int = 256) -> str:
+                      algorithm: int = 256, kdf: int = 0) -> str:
         """One counter's derived key, as lowercase hex, without searching."""
         if not self._has_altcha:
             raise SolverError("this libanubis_solver.so has no Altcha support")
-        self._altcha_alg_ok(algorithm)
+        self._altcha_alg_ok(algorithm, kdf)
         key = ctypes.create_string_buffer(129)
-        if self._has_altcha_alg:
+        if self._has_altcha_kdf:
+            rc = self.lib.anubis_altcha_derive_kdf(
+                nonce_hex.encode(), salt_hex.encode(), int(cost),
+                int(key_length), 1 if string_counter else 0, int(algorithm),
+                int(kdf), int(counter), key, len(key),
+            )
+        elif self._has_altcha_alg:
             rc = self.lib.anubis_altcha_derive_alg(
                 nonce_hex.encode(), salt_hex.encode(), int(cost),
                 int(key_length), 1 if string_counter else 0, int(algorithm),
@@ -684,16 +736,19 @@ class _Native:
                       key_length: int, key_prefix: str, counter: int,
                       key_hex: str | None = None,
                       string_counter: bool = False,
-                      algorithm: int = 256) -> bool:
+                      algorithm: int = 256, kdf: int = 0) -> bool:
         if not self._has_altcha:
             raise SolverError("this libanubis_solver.so has no Altcha support")
-        self._altcha_alg_ok(algorithm)
+        self._altcha_alg_ok(algorithm, kdf)
         args = (nonce_hex.encode(), salt_hex.encode(), int(cost),
                 int(key_length), key_prefix.encode(),
                 1 if string_counter else 0)
         tail = (int(counter),
                 None if key_hex is None else str(key_hex).encode())
-        if self._has_altcha_alg:
+        if self._has_altcha_kdf:
+            rc = self.lib.anubis_altcha_verify_kdf(
+                *args, int(algorithm), int(kdf), *tail)
+        elif self._has_altcha_alg:
             rc = self.lib.anubis_altcha_verify_alg(*args, int(algorithm), *tail)
         else:
             rc = self.lib.anubis_altcha_verify(*args, *tail)
@@ -1628,10 +1683,11 @@ class AnubisSolver:
                      string_counter: bool = False,
                      threads: int | None = None,
                      budget_ms: float | None = None,
-                     algorithm: int = 256) -> tuple[int, str, float]:
-        """Mine SHA^cost(salt||nonce||counter) for a key with the prefix.
+                     algorithm: int = 256, kdf: int = 0) -> tuple[int, str, float]:
+        """Mine the key for a key prefix.
 
-        ``algorithm`` is 256, 384 or 512 (the digest size in bits).
+        ``algorithm`` is 256, 384 or 512 (the digest size in bits); ``kdf`` is
+        ALTCHA_KDF_SHA (0) or ALTCHA_KDF_PBKDF2 (1).
         Returns ``(counter, derived_key_hex, elapsed_ms)``. Use
         :class:`AltchaChallenge` to parse the server's JSON and
         :class:`AltchaSolution` to build the submitted payload.
@@ -1645,26 +1701,27 @@ class AnubisSolver:
             bool(string_counter),
             self.threads if threads is None else int(threads),
             self.budget_ms if budget_ms is None else float(budget_ms),
-            int(algorithm),
+            int(algorithm), int(kdf),
         )
 
     def altcha_derive(self, nonce_hex: str, salt_hex: str, cost: int,
                       key_length: int, counter: int,
                       string_counter: bool = False,
-                      algorithm: int = 256) -> str:
+                      algorithm: int = 256, kdf: int = 0) -> str:
         return self._native.altcha_derive(
             nonce_hex, salt_hex, int(cost), int(key_length), int(counter),
-            bool(string_counter), int(algorithm),
+            bool(string_counter), int(algorithm), int(kdf),
         )
 
     def altcha_verify(self, nonce_hex: str, salt_hex: str, cost: int,
                       key_length: int, key_prefix: str, counter: int,
                       key_hex: str | None = None,
                       string_counter: bool = False,
-                      algorithm: int = 256) -> bool:
+                      algorithm: int = 256, kdf: int = 0) -> bool:
         return self._native.altcha_verify(
             nonce_hex, salt_hex, int(cost), int(key_length), key_prefix,
             int(counter), key_hex, bool(string_counter), int(algorithm),
+            int(kdf),
         )
 
     # -- CrowdSec AppSec challenge ---------------------------------------
@@ -2747,17 +2804,26 @@ ALTCHA_CHALLENGE_PATH = "/api/challenge"
 # SHA-512's digest is the longest key this engine can report.
 ALTCHA_MAX_KEY = 64
 
-# The digest each algorithm produces, in bytes. keyLength may shorten the
-# reported key but never lengthen it past this.
-ALTCHA_DIGEST_BYTES = {"sha-256": 32, "sha-384": 48, "sha-512": 64}
+# KDF selectors, matching ANUBIS_ALTCHA_KDF_* in the C header.
+ALTCHA_KDF_SHA = 0
+ALTCHA_KDF_PBKDF2 = 1
 
-# The KDFs altcha.org ships that are a different construction from the
-# SHA-family hash: PBKDF2-HMAC, scrypt and Argon2id. They are named so the
-# error says why, not just "unsupported".
+# algorithm name -> (kdf, digest bits). The digest is the KDF's hash; for
+# PBKDF2 the reported key may be longer than the digest (keyLength is exact).
+ALTCHA_ALGORITHMS = {
+    "sha-256": (ALTCHA_KDF_SHA, 256),
+    "sha-384": (ALTCHA_KDF_SHA, 384),
+    "sha-512": (ALTCHA_KDF_SHA, 512),
+    "pbkdf2/sha-256": (ALTCHA_KDF_PBKDF2, 256),
+    "pbkdf2/sha-384": (ALTCHA_KDF_PBKDF2, 384),
+    "pbkdf2/sha-512": (ALTCHA_KDF_PBKDF2, 512),
+}
+
+# A PBKDF2 keyLength larger than this does not fit the search's key buffer.
+ALTCHA_MAX_PBKDF2_KEY = 64
+
+# KDFs altcha.org ships that are a different construction again.
 _ALTCHA_UNPORTED = {
-    "pbkdf2/sha-256",
-    "pbkdf2/sha-384",
-    "pbkdf2/sha-512",
     "argon2id",
     "scrypt",
 }
@@ -2784,8 +2850,8 @@ class AltchaChallenge:
     prefix, the old salt's bytes become the nonce, the salt is empty, ``cost``
     is 1 and the counter is decimal.
 
-    SHA-256, SHA-384 and SHA-512 are implemented; PBKDF2, Argon2id and Scrypt
-    raise :class:`UnsupportedAlgorithm`.
+    SHA-256/384/512 and PBKDF2 over the same hashes are implemented; Argon2id
+    and Scrypt raise :class:`UnsupportedAlgorithm`.
     """
 
     algorithm: str
@@ -2804,24 +2870,29 @@ class AltchaChallenge:
     @staticmethod
     def _check_algorithm(algorithm: str) -> None:
         name = algorithm.strip().lower()
-        if name in ALTCHA_DIGEST_BYTES:
+        if name in ALTCHA_ALGORITHMS:
             return
         why = (
-            "; this port implements the SHA family only"
+            "; this port implements the SHA family and PBKDF2 only"
             if name in _ALTCHA_UNPORTED
             else ""
         )
         raise UnsupportedAlgorithm(f"unsupported Altcha algorithm {algorithm!r}{why}")
 
     @property
-    def digest_bytes(self) -> int:
-        """Digest size in bytes (32, 48 or 64) for this algorithm."""
-        return ALTCHA_DIGEST_BYTES[self.algorithm.strip().lower()]
+    def kdf(self) -> int:
+        """ALTCHA_KDF_SHA or ALTCHA_KDF_PBKDF2."""
+        return ALTCHA_ALGORITHMS[self.algorithm.strip().lower()][0]
 
     @property
     def digest_bits(self) -> int:
-        """Digest size in bits, which is what the C layer takes."""
-        return self.digest_bytes * 8
+        """Hash size in bits, which is what the C layer takes."""
+        return ALTCHA_ALGORITHMS[self.algorithm.strip().lower()][1]
+
+    @property
+    def digest_bytes(self) -> int:
+        """Hash size in bytes (32, 48 or 64)."""
+        return self.digest_bits // 8
 
     @classmethod
     def from_challenge(cls, payload: dict[str, Any]) -> "AltchaChallenge":
@@ -2849,12 +2920,19 @@ class AltchaChallenge:
                     f"Altcha challenge is missing {exc.args[0]!r}"
                 ) from exc
             expires = params.get("expiresAt")
+            key_length = int(params.get("keyLength", 32))
+            kdf = ALTCHA_ALGORITHMS[algorithm.strip().lower()][0]
+            if kdf == ALTCHA_KDF_PBKDF2 and key_length > ALTCHA_MAX_PBKDF2_KEY:
+                raise ChallengeError(
+                    f"PBKDF2 keyLength {key_length} exceeds the "
+                    f"{ALTCHA_MAX_PBKDF2_KEY}-byte search buffer"
+                )
             return cls(
                 algorithm=algorithm,
                 nonce_hex=nonce,
                 salt_hex=salt,
                 cost=int(params.get("cost", 1)),
-                key_length=int(params.get("keyLength", 32)),
+                key_length=key_length,
                 key_prefix=prefix,
                 signature=obj.get("signature"),
                 expires_at=float(expires) if expires is not None else None,
@@ -2909,6 +2987,7 @@ class AltchaChallenge:
             threads=threads,
             budget_ms=budget_ms,
             algorithm=self.digest_bits,
+            kdf=self.kdf,
         )
         return AltchaSolution(
             challenge=self,
@@ -2939,6 +3018,7 @@ class AltchaSolution:
             self.derived_key,
             self.challenge.counter_mode == "string",
             algorithm=self.challenge.digest_bits,
+            kdf=self.challenge.kdf,
         )
 
     def payload(self) -> dict[str, Any]:

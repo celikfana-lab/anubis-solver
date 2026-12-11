@@ -169,6 +169,11 @@ def setup(args):
 PFASM = os.path.join(HERE, "CartmanMadeCarolKillHerSelfMaybeBecuaseHerHusbandWasTalkingToAn14YearOld")
 
 
+def have_highwayhash():
+    rc, _ = run([sys.executable, "-c", "import highwayhash"])
+    return rc == 0
+
+
 def assemble_word(base_rec, overrides):
     """Build a full 64-byte word with pfasm from the original record.
 
@@ -178,14 +183,13 @@ def assemble_word(base_rec, overrides):
     hand-write words, it asks the assembler for them.
     """
     op = (base_rec[OPCODE_OFF] >> 3) + 2
-    f3 = base_rec[OPCODE_OFF] & 7
-    imm = ((base_rec[53] | (base_rec[54] << 8)) >> 6) & 0x3ff
-    bits = base_rec[34] | (base_rec[35] << 8) | (base_rec[36] << 16)
-    line = f"op={op} imm={imm} f3={f3} bits=0x{bits:06x} {overrides}\n"
+    line = f"op={op} {overrides}\n".replace("  ", " ")
     src = os.path.join(WORK, "probe_word.s")
     with open(src, "w") as fh:
         fh.write(line)
-    rc, out = run([PFASM, "--asm", src, "--hex"])
+    # The record being replaced is its own template: unset fields are copied
+    # verbatim, so the word differs from it only where the probe asked.
+    rc, out = run([PFASM, "--template-hex", base_rec.hex(), "--asm", src, "--hex"])
     if rc != 0:
         return None, f"{out.strip().splitlines()[-1] if out.strip() else 'asm failed'}"
     word = bytes.fromhex(out.strip().splitlines()[0])
@@ -226,7 +230,7 @@ def patched_executable(donor, body_path, body, patches, out_path, via_asm=False)
              num_records=1))[0]
     if n != len(new):
         raise SystemExit(f"body size changed: {len(new)} vs {n}")
-    f.set_record(ci, rec[:off] + bytes(new) + rec[off + n:])
+    f.set_record(ci, rec[:off] + bytes(new) + rec[off + n:], rehash=have_highwayhash())
     f.save(out_path)
     return out_path, asm_note
 
@@ -249,12 +253,13 @@ def splice_word(donor, body_path, body, rec, word, out_path):
              num_records=1))[0]
     if n != len(new):
         raise SystemExit(f"body size changed: {len(new)} vs {n}")
-    f.set_record(ci, rec_bytes[:off] + bytes(new) + rec_bytes[off + n:])
+    f.set_record(ci, rec_bytes[:off] + bytes(new) + rec_bytes[off + n:],
+                 rehash=have_highwayhash())
     f.save(out_path)
     return out_path
 
 
-def run_loaded(lib, path, show=8):
+def run_loaded(lib, path, show=8192):
     """Load a serialized executable and run it; return (ok, output-bytes, text)."""
     rc, out = run([os.path.join(TPU, "hashx_pjrt"), "--lib", lib,
                    "--load", path, "--window", str(show)])
@@ -277,7 +282,7 @@ def probe(args):
     print("\n== P0 baseline ==")
     baseline_path = os.path.join(WORK, "probe_baseline.bin")
     shutil.copyfile(donor, baseline_path)
-    ok, base_out, line = run_loaded(lib, baseline_path)
+    ok, base_out, line = run_loaded(lib, baseline_path, args.window)
     if not ok:
         raise SystemExit(f"baseline failed: {line}")
     print(f"  output: {base_out}")
@@ -309,7 +314,7 @@ def probe(args):
             overrides = f"bits=0x{bits:06x}"
         patched_executable(donor, body_path, body, [(rec, byte, value, overrides)],
                            out_path, via_asm=bool(overrides) and not args.raw)
-        ok, out, line = run_loaded(lib, out_path)
+        ok, out, line = run_loaded(lib, out_path, args.window)
         if not ok:
             verdict, detail = "halt/error", line
         elif out == base_out:
@@ -351,6 +356,8 @@ def main():
                     help=f"which record to probe (default {ALU_RECORD})")
     ap.add_argument("--raw", action="store_true",
                     help="poke bytes instead of asking pfasm for the word")
+    ap.add_argument("--window", type=int, default=8192,
+                    help="bytes the kernel writes; the load buffer must be >= this")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 

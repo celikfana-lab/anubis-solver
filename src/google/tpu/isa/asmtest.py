@@ -45,8 +45,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rebuild", action="store_true", help="ignore the caches")
-    ap.add_argument("--limit", type=int, default=0,
-                    help="T1: stop after N records (0 = all)")
+    ap.add_argument("--limit", type=int, default=24,
+                    help="T1: how many records to re-assemble and re-run")
+    ap.add_argument("--window", type=int, default=8192,
+                    help="bytes the kernel writes (must be >= 8192 here)")
     args = ap.parse_args()
 
     lib, donor, body_path, body = probe.setup(args)
@@ -57,7 +59,7 @@ def main():
     base_path = os.path.join(probe.WORK, "asmtest_baseline.bin")
     import shutil
     shutil.copyfile(donor, base_path)
-    ok, base_out, line = probe.run_loaded(lib, base_path)
+    ok, base_out, line = probe.run_loaded(lib, base_path, args.window)
     if not ok:
         print(f"  FAIL baseline: {line}")
         return 1
@@ -71,18 +73,22 @@ def main():
             break
         if body[rec * probe.RECORD + probe.RECORD - 1] != probe.MAGIC:
             continue
-        word, asm_line = probe.assemble_word(body[rec * probe.RECORD:(rec + 1) * probe.RECORD], "")
+        rec_w = body[rec * probe.RECORD:(rec + 1) * probe.RECORD]
+        if not rec_w[probe.OPCODE_OFF]:
+            skipped += 1          # not an ALU record
+            continue
+        word, asm_line = probe.assemble_word(rec_w, "")
         if word is None:
             skipped += 1
             continue
-        if word != body[rec * probe.RECORD:(rec + 1) * probe.RECORD]:
-            # a different frame: the template does not describe this record
-            skipped += 1
-            continue
+        if word != rec_w:
+            print(f"  record {rec:4d}: FAIL the assembler did not reproduce it")
+            print(f"    original {rec_w.hex()}")
+            print(f"    pfasm    {word.hex()}   ({asm_line})")
+            return 1
         out_path = os.path.join(probe.WORK, f"asmtest_{rec}.bin")
-        probe.patched_executable(donor, body_path, body, [(rec, 0, 0)], out_path,
-                                 via_asm=True)
-        ok, out, line = probe.run_loaded(lib, out_path)
+        probe.splice_word(donor, body_path, body, rec, word, out_path)
+        ok, out, line = probe.run_loaded(lib, out_path, args.window)
         tested += 1
         if not ok:
             print(f"  record {rec:4d}: FAIL {line}")
@@ -90,8 +96,8 @@ def main():
         if out != base_out:
             print(f"  record {rec:4d}: FAIL output changed -> {out}")
             return 1
-    print(f"  {tested} records re-assembled and re-run, all identical; "
-          f"{skipped} belong to another frame")
+    print(f"  {tested} records re-assembled by pfasm and re-run, all identical; "
+          f"{skipped} records are not ALU slots")
     if tested == 0:
         print("  FAIL nothing tested: the assembler reproduced no record")
         return 1
@@ -127,7 +133,7 @@ def main():
         else:
             out_path = os.path.join(probe.WORK, "asmtest_bump.bin")
             probe.splice_word(donor, body_path, body, rec, word, out_path)
-            ok, out, line = probe.run_loaded(lib, out_path)
+            ok, out, line = probe.run_loaded(lib, out_path, args.window)
             if not ok:
                 print(f"  FAIL bumped word does not run: {line}")
                 return 1

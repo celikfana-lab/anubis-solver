@@ -105,6 +105,10 @@ int pfasm_opcode_byte(int op);
 /* Inverse: opcode enum from a byte 37 value, or -1. */
 int pfasm_opcode_enum(int byte);
 
+/* Override the 64-byte template that unset fields are copied from.
+ * `hex` is 128 hex characters. Returns 0, or -1 on a malformed string. */
+int pfasm_set_template_hex(const char *hex);
+
 /* Encode one instruction into a 64-byte word from the template.
  * Returns 0, or -1 when the opcode is not encodable. */
 int pfasm_encode_word(const pfasm_insn *in, uint8_t out[64]);

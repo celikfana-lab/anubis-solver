@@ -102,7 +102,7 @@ class File:
                                             data=c["data"],
                                             num_records=int.from_bytes(c["header"][25:32], "little")))
 
-    def set_record(self, index, blob):
+    def set_record(self, index, blob, rehash=True):
         c = self.chunks[index]
         nrec = int.from_bytes(c["header"][25:32], "little")
         if nrec != 1:
@@ -129,7 +129,13 @@ class File:
         self.write_logical(c, CHUNK_HEADER + vals_off, bytes(blob))
         # recompute data hash over the whole chunk data
         data = self.read_logical(c, CHUNK_HEADER, len(c["data"]))
-        hh = _hh()
+        hh = _hh() if rehash else None
+        if hh is None:
+            # No HighwayHash available (the pip package has no wheel for 3.13).
+            # Leave the stored hashes as they were; whether the reader verifies
+            # them is then an experiment rather than an assumption.
+            c["data"] = data
+            return
         new_data_hash = hh(data)
         hdr = bytearray(c["header"])
         hdr[16:24] = new_data_hash

@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Probe the v5e instruction word on real silicon.
+
+One job: answer the four questions that `pfasm` cannot, by changing one bit of
+one instruction word at a time and looking at what the program returns.
+
+    P0  baseline            load and run the compiled executable
+    P1  opcode bits         byte 37 -> structural change (already known, control)
+    P2  x width             is x 4 bits (byte 34 high nibble) or 6?
+    P3  destination         which field decides where the result lands
+    P4  y source            which field selects the second operand
+    P5  full word sweep     every bit of bytes 32..39, for the record
+
+Everything is measured, nothing is inferred: each probe is `patch one bit ->
+--load -> run -> compare with the baseline`. The report says, per bit, whether
+nothing changed, the data changed, or the program stopped.
+
+Run this ON the TPU VM (the box with /dev/accel*), from the repo root:
+
+    python3 src/google/tpu/isa/probe.py --setup        # deps + build + donor
+    python3 src/google/tpu/isa/probe.py --quick        # 16 probes, ~2 minutes
+    python3 src/google/tpu/isa/probe.py --full         # 64 probes, ~8 minutes
+
+Output: a table on stdout and `probe_results.json` next to this file.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TPU = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(TPU)))
+WORK = os.path.join(REPO, "work", "tpu")
+RECORD = 64            # a word is 64 bytes, byte 63 = 0x55
+MAGIC = 0x55
+
+# The record whose op the compiler emits for `(iota + n) << 13`; it is the ALU
+# form the assembler already reproduces byte for byte.
+ALU_RECORD = 413
+OPCODE_OFF = 37
+X_OFF = 34
+
+# Candidate operand fields, by byte and bit range. Each probe flips one bit.
+CANDIDATES = {
+    # (byte, bit) -> hypothesis
+    (33, 0): "x high bit (6-bit x would spill here)",
+    (33, 4): "x high bit, alternate",
+    (34, 0): "dest, low nibble of byte 34",
+    (34, 1): "dest, low nibble of byte 34",
+    (34, 4): "x bit 0 (verified nibble)",
+    (34, 7): "x bit 3 (verified nibble)",
+    (35, 0): "y low bit",
+    (35, 1): "y low bit",
+    (35, 4): "y bit 4 / x bit 4 (spill)",
+    (35, 5): "y bit 5 / x bit 5 (spill)",
+    (35, 7): "y enable",
+    (36, 0): "dest, low nibble of byte 36",
+    (36, 1): "dest, low nibble of byte 36",
+    (36, 4): "lane/sublane mask high nibble",
+    (37, 0): "opcode f3 bit 0 (control: should change the op)",
+    (37, 3): "opcode bit 0 (control: should change the op)",
+}
+
+
+# ----------------------------------------------------------------- setup ----
+
+
+def run(cmd, **kw):
+    """Run a command, stream nothing, return (rc, combined output)."""
+    p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True,
+                       text=True, **kw)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def libtpu_path():
+    rc, out = run([sys.executable, "-c",
+                   "import libtpu, os; print(os.path.join(os.path.dirname(libtpu.__file__),'libtpu.so'))"])
+    if rc == 0 and os.path.exists(out.strip()):
+        return out.strip()
+    for base in (os.environ.get("VIRTUAL_ENV", ""), sys.prefix, "/usr/local"):
+        for pattern in ("lib/python3*/site-packages/libtpu/libtpu.so",):
+            import glob
+            hits = glob.glob(os.path.join(base, pattern))
+            if hits:
+                return hits[0]
+    return None
+
+
+def setup(args):
+    print("== setup ==")
+    if libtpu_path() is None:
+        print("  libtpu not importable, installing (this is the big download)")
+        rc, out = run([sys.executable, "-m", "pip", "install", "-q", "libtpu"])
+        print(f"  pip libtpu: rc={rc} {out.strip().splitlines()[-1] if out.strip() else ''}")
+    lib = libtpu_path()
+    print(f"  libtpu.so: {lib}")
+    if lib is None:
+        raise SystemExit("no libtpu; pip install libtpu")
+
+    # Riegeli chunk hashes: only needed to *write* a patched executable.
+    rc, _ = run([sys.executable, "-c", "import highwayhash"])
+    if rc != 0:
+        print("  installing highwayhash (needed to rewrite the container)")
+        rc, out = run([sys.executable, "-m", "pip", "install", "-q", "highwayhash"])
+        print(f"  pip highwayhash: rc={rc}")
+        rc, _ = run([sys.executable, "-c", "import highwayhash"])
+        if rc != 0:
+            print("  WARNING: highwayhash unavailable; patching will fail.")
+            print("           try: pip install --only-binary :all: highwayhash")
+
+    binary = os.path.join(TPU, "hashx_pjrt")
+    src = os.path.join(TPU, "hashx_pjrt.c")
+    if args.rebuild or not os.path.exists(binary) or \
+            os.path.getmtime(src) > os.path.getmtime(binary):
+        print("  building hashx_pjrt")
+        hashx = os.path.join(REPO, "src", "hashx")
+        rc, out = run(["cc", "-O2", "-I", TPU, "-I", hashx, "-o", binary, src,
+                       os.path.join(hashx, "hashx.c"), "-ldl"])
+        if rc != 0:
+            print(out[-2000:])
+            raise SystemExit("build failed")
+
+    os.makedirs(WORK, exist_ok=True)
+    donor = os.path.join(WORK, "probe_donor.bin")
+    if args.rebuild or not os.path.exists(donor):
+        print("  compiling the donor kernel through PJRT (one compile, then cached)")
+        env = dict(os.environ)
+        rc, out = run([binary, "--lib", lib,
+                       "--data", "00" * 64, "--window", "8192",
+                       "--difficulty", "15", "--bench-hashes", "1",
+                       "--serialize", donor], env=env)
+        print("  " + (out.strip().splitlines()[-1] if out.strip() else f"rc={rc}"))
+        if rc != 0:
+            print(out[-2000:])
+            raise SystemExit("donor compile failed")
+
+    body_path = os.path.join(WORK, "probe_body.bin")
+    if args.rebuild or not os.path.exists(body_path):
+        print("  extracting the instruction body from the executable")
+        sys.path.insert(0, HERE)
+        import pf_patch
+        import pf_riegeli
+        f = pf_patch.File(donor)
+        ci, off, n = f.body_chunk()
+        rec = pf_riegeli.records_from_chunk(
+            dict(type=f.chunks[ci]["header"][24], data=f.chunks[ci]["data"],
+                 num_records=1))[0]
+        body = rec[off:off + n]
+        with open(body_path, "wb") as fh:
+            fh.write(body)
+        print(f"  body: {len(body)} bytes, {len(body) // RECORD} records")
+    else:
+        body = open(body_path, "rb").read()
+
+    if len(body) % RECORD != 0:
+        raise SystemExit(f"body is not a multiple of {RECORD}")
+    print(f"  ready: {len(body) // RECORD} records, "
+          f"magic at byte 63 = 0x{body[63]:02x}")
+    return lib, donor, body_path, body
+
+
+# ---------------------------------------------------------------- patching --
+
+
+PFASM = os.path.join(HERE, "CartmanMadeCarolKillHerSelfMaybeBecuaseHerHusbandWasTalkingToAn14YearOld")
+
+
+def assemble_word(base_rec, overrides):
+    """Build a full 64-byte word with pfasm from the original record.
+
+    `overrides` is whatever the probe wants to change, expressed in the
+    assembler's own syntax: `bits=0x......` for bytes 34..36, `imm=`,
+    `f3=`, or an opcode mnemonic. This is the ASM path: the probe does not
+    hand-write words, it asks the assembler for them.
+    """
+    op = (base_rec[OPCODE_OFF] >> 3) + 2
+    f3 = base_rec[OPCODE_OFF] & 7
+    imm = ((base_rec[53] | (base_rec[54] << 8)) >> 6) & 0x3ff
+    bits = base_rec[34] | (base_rec[35] << 8) | (base_rec[36] << 16)
+    line = f"op={op} imm={imm} f3={f3} bits=0x{bits:06x} {overrides}\n"
+    src = os.path.join(WORK, "probe_word.s")
+    with open(src, "w") as fh:
+        fh.write(line)
+    rc, out = run([PFASM, "--asm", src, "--hex"])
+    if rc != 0:
+        return None, f"{out.strip().splitlines()[-1] if out.strip() else 'asm failed'}"
+    word = bytes.fromhex(out.strip().splitlines()[0])
+    if len(word) != RECORD or word[RECORD - 1] != MAGIC:
+        return None, "asm produced a malformed word"
+    return word, line.strip()
+
+
+def patched_executable(donor, body_path, body, patches, out_path, via_asm=False):
+    """Write a copy of the executable with `patches`.
+
+    Each patch is (record, byte, value); with via_asm the whole record is
+    re-emitted by pfasm instead of poked byte by byte.
+    """
+    sys.path.insert(0, HERE)
+    import pf_patch
+    import pf_riegeli
+
+    new = bytearray(body)
+    asm_note = []
+    for patch in patches:
+        rec, byte, value = patch[0], patch[1], patch[2]
+        overrides = patch[3] if len(patch) > 3 else ""
+        if via_asm:
+            base = body[rec * RECORD:(rec + 1) * RECORD]
+            word, note = assemble_word(base, overrides)
+            if word is None:
+                raise SystemExit(f"pfasm could not encode the probe: {note}")
+            new[rec * RECORD:(rec + 1) * RECORD] = word
+            asm_note.append(note)
+        else:
+            new[rec * RECORD + byte] = value & 0xff
+
+    f = pf_patch.File(donor)
+    ci, off, n = f.body_chunk()
+    rec = pf_riegeli.records_from_chunk(
+        dict(type=f.chunks[ci]["header"][24], data=f.chunks[ci]["data"],
+             num_records=1))[0]
+    if n != len(new):
+        raise SystemExit(f"body size changed: {len(new)} vs {n}")
+    f.set_record(ci, rec[:off] + bytes(new) + rec[off + n:])
+    f.save(out_path)
+    return out_path, asm_note
+
+
+def run_loaded(lib, path, show=8):
+    """Load a serialized executable and run it; return (ok, output-bytes, text)."""
+    rc, out = run([os.path.join(TPU, "hashx_pjrt"), "--lib", lib,
+                   "--load", path, "--window", str(show)])
+    line = ""
+    for candidate in out.splitlines():
+        if "load-run" in candidate or "error" in candidate.lower():
+            line = candidate
+    if "load-run" not in line:
+        return False, None, (out.strip().splitlines() or [""])[-1][:200]
+    tail = line.split("bytes:", 1)[1].strip() if "bytes:" in line else ""
+    return True, tail, line[:200]
+
+
+# ------------------------------------------------------------------ probes --
+
+
+def probe(args):
+    lib, donor, body_path, body = setup(args)
+
+    print("\n== P0 baseline ==")
+    baseline_path = os.path.join(WORK, "probe_baseline.bin")
+    shutil.copyfile(donor, baseline_path)
+    ok, base_out, line = run_loaded(lib, baseline_path)
+    if not ok:
+        raise SystemExit(f"baseline failed: {line}")
+    print(f"  output: {base_out}")
+    base_rec = body[ALU_RECORD * RECORD:(ALU_RECORD + 1) * RECORD]
+    print(f"  record {ALU_RECORD}: {base_rec.hex()}")
+    print(f"  opcode byte 0x{base_rec[OPCODE_OFF]:02x} -> "
+          f"{((base_rec[OPCODE_OFF] >> 3) + 2)} (f3={base_rec[OPCODE_OFF] & 7})")
+
+    if args.full:
+        probes = [(b, bit) for b in range(32, 40) for bit in range(8)]
+        label = "full sweep of bytes 32..39"
+    else:
+        probes = sorted(CANDIDATES)
+        label = "candidate operand bits"
+    if args.record != ALU_RECORD:
+        print(f"  (probing record {args.record})")
+
+    print(f"\n== P1.. probe: {label} ({len(probes)} runs) ==")
+    print(f"  {'byte.bit':<9} {'patch':<14} {'result':<16} hypothesis")
+    results = []
+    for byte, bit in probes:
+        rec = args.record
+        value = base_rec[byte] ^ (1 << bit)
+        out_path = os.path.join(WORK, f"probe_{byte}_{bit}.bin")
+        overrides = ""
+        if byte in (34, 35, 36):
+            bits = base_rec[34] | (base_rec[35] << 8) | (base_rec[36] << 16)
+            bits ^= 1 << ((byte - 34) * 8 + bit)
+            overrides = f"bits=0x{bits:06x}"
+        patched_executable(donor, body_path, body, [(rec, byte, value, overrides)],
+                           out_path, via_asm=bool(overrides) and not args.raw)
+        ok, out, line = run_loaded(lib, out_path)
+        if not ok:
+            verdict, detail = "halt/error", line
+        elif out == base_out:
+            verdict, detail = "no effect", "same output"
+        else:
+            verdict, detail = "CHANGED", str(out)[:40]
+        hypothesis = CANDIDATES.get((byte, bit), "--")
+        results.append(dict(byte=byte, bit=bit, value=value, verdict=verdict,
+                            output=detail, hypothesis=hypothesis))
+        print(f"  {byte}.{bit:<7} 0x{value:02x}         {verdict:<16} {hypothesis}")
+        if args.verbose:
+            print(f"      {detail}")
+
+    changed = [r for r in results if r["verdict"] == "CHANGED"]
+    dead = [r for r in results if r["verdict"] == "no effect"]
+    halts = [r for r in results if r["verdict"] == "halt/error"]
+    print(f"\n  {len(changed)} bits change the output, {len(dead)} do nothing, "
+          f"{len(halts)} stop the program")
+
+    report = os.path.join(HERE, "probe_results.json")
+    with open(report, "w") as f:
+        json.dump(dict(baseline=base_out,
+                       record=args.record,
+                       record_hex=base_rec.hex(),
+                       probes=results), f, indent=1)
+    print(f"  wrote {report}")
+    print("\n  next: paste probe_results.json back, and the field map follows.")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--setup", action="store_true", help="deps, build, donor, body")
+    ap.add_argument("--quick", action="store_true", help="the 16 candidate bits")
+    ap.add_argument("--full", action="store_true", help="all 64 bits of bytes 32..39")
+    ap.add_argument("--rebuild", action="store_true", help="ignore caches")
+    ap.add_argument("--record", type=int, default=ALU_RECORD,
+                    help=f"which record to probe (default {ALU_RECORD})")
+    ap.add_argument("--raw", action="store_true",
+                    help="poke bytes instead of asking pfasm for the word")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+
+    if args.setup:
+        setup(args)
+        return 0
+    if args.quick or args.full:
+        return probe(args)
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

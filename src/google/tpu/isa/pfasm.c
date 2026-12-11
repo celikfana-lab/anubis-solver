@@ -201,21 +201,30 @@ static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
     char *tok = strtok_r(line, " \t,", &save);
     if (tok == NULL) return 0; /* blank */
 
-    in->op = pfasm_opcode_from_name(tok);
-    if (in->op < 0) {
-        c->msg = "unknown mnemonic";
-        return -1;
+    in->op = -1;
+    int positional_seen = 0;
+    /* A mnemonic is optional: `op=13 imm=5` addresses an opcode numerically,
+     * which is what a probe needs when it wants an arbitrary enum. */
+    if (strchr(tok, '=') == NULL) {
+        in->op = pfasm_opcode_from_name(tok);
+        if (in->op < 0) {
+            c->msg = "unknown mnemonic";
+            return -1;
+        }
+        tok = strtok_r(NULL, " \t,", &save);
     }
 
-    int positional_seen = 0;
-    while ((tok = strtok_r(NULL, " \t,", &save)) != NULL) {
+    while (tok != NULL) {
         char *eq = strchr(tok, '=');
         if (eq != NULL) {
             *eq = '\0';
             const char *key = tok;
             const char *val = eq + 1;
             unsigned v;
-            if (strcmp(key, "imm") == 0) {
+            if (strcmp(key, "op") == 0) {
+                if (parse_u32(val, &v) != 0) { c->msg = "bad op"; return -1; }
+                in->op = (int)v;
+            } else if (strcmp(key, "imm") == 0) {
                 if (parse_u32(val, &v) != 0) { c->msg = "bad imm"; return -1; }
                 in->imm = v & 0xffffu;
                 in->has_imm = 1;
@@ -241,7 +250,7 @@ static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
                 in->operand_bits = v;
                 in->has_operand_bits = 1;
             } else {
-                c->msg = "unknown key (want imm=, x=, f3=, dest=, y=, yenc=, bits=)";
+                c->msg = "unknown key (want op=, imm=, x=, f3=, dest=, y=, yenc=, bits=)";
                 return -1;
             }
         } else if (!positional_seen) {
@@ -254,6 +263,12 @@ static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
             c->msg = "trailing tokens";
             return -1;
         }
+        tok = strtok_r(NULL, " \t,", &save);
+    }
+
+    if (in->op < 0) {
+        c->msg = "no opcode (give a mnemonic or op=)";
+        return -1;
     }
     return 1;
 }

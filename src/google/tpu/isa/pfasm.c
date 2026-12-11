@@ -134,8 +134,12 @@ int pfasm_encode_word(const pfasm_insn *in, uint8_t out[PFASM_RECORD])
     }
     out[PFASM_OPCODE_OFF] = (uint8_t)code;
 
+    if (in->has_immraw) {
+        out[PFASM_IMM_OFF] = (uint8_t)(in->immraw & 0xff);
+        out[PFASM_IMM_OFF + 1] = (uint8_t)((in->immraw >> 8) & 0xff);
+    }
     /* Unset fields are copied from the template, including the immediate. */
-    if (in->has_imm) {
+    else if (in->has_imm) {
         unsigned field = ((in->imm & 0xffffu) << 6) & 0xffffu;
         out[PFASM_IMM_OFF] = (uint8_t)(field & 0xff);
         out[PFASM_IMM_OFF + 1] = (uint8_t)((field >> 8) & 0xff);
@@ -210,6 +214,31 @@ static int parse_u32(const char *s, unsigned *out)
     return 0;
 }
 
+/* `.raw <128 hex>`: a record the assembler cannot express yet, emitted as-is.
+   A listing of a real kernel needs this for the slots (load/store/scalar) whose
+   encoding is still unknown; it keeps the file complete and verifiable. */
+static int parse_raw(const char *line, uint8_t out[PFASM_RECORD], struct asm_ctx *c)
+{
+    const char *hex = line;
+    while (*hex == ' ' || *hex == '\t') hex++;
+    size_t n = strlen(hex);
+    while (n > 0 && (hex[n - 1] == ' ' || hex[n - 1] == '\t' || hex[n - 1] == '\r')) n--;
+    if (n != 2 * PFASM_RECORD) {
+        c->msg = ".raw wants exactly 128 hex characters";
+        return -1;
+    }
+    for (size_t i = 0; i < PFASM_RECORD; i++) {
+        int hi = hexval((unsigned char)hex[2 * i]);
+        int lo = hexval((unsigned char)hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            c->msg = ".raw: bad hex";
+            return -1;
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+
 static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
 {
     pfasm_insn_init(in);
@@ -245,6 +274,13 @@ static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
                 if (parse_u32(val, &v) != 0) { c->msg = "bad imm"; return -1; }
                 in->imm = v & 0xffffu;
                 in->has_imm = 1;
+            } else if (strcmp(key, "immraw") == 0) {
+                if (parse_u32(val, &v) != 0 || v > 0xffffu) {
+                    c->msg = "bad immraw";
+                    return -1;
+                }
+                in->immraw = v;
+                in->has_immraw = 1;
             } else if (strcmp(key, "x") == 0) {
                 if (parse_u32(val, &v) != 0 || v > 15) { c->msg = "bad x"; return -1; }
                 in->x = (int)v;
@@ -312,6 +348,40 @@ int pfasm_assemble(const char *text, uint8_t **out, size_t *n,
 
         char *hash = strchr(cursor, '#');
         if (hash != NULL) *hash = '\0';
+
+        while (*cursor == ' ' || *cursor == '\t') cursor++;
+        if (strncmp(cursor, ".template", 9) == 0) {
+            char tmp[256];
+            const char *hex = cursor + 9;
+            size_t len;
+            while (*hex == ' ' || *hex == '\t') hex++;
+            len = strlen(hex);
+            while (len > 0 && (hex[len - 1] == ' ' || hex[len - 1] == '\t' ||
+                               hex[len - 1] == '\r')) len--;
+            if (len + 1 > sizeof(tmp)) len = sizeof(tmp) - 1;
+            memcpy(tmp, hex, len);
+            tmp[len] = '\0';
+            if (pfasm_set_template_hex(tmp) != 0) {
+                if (err_line != NULL) *err_line = c.line;
+                if (err_msg != NULL) *err_msg = ".template wants 128 hex characters";
+                rc = -1;
+                break;
+            }
+            cursor = nl != NULL ? nl + 1 : NULL;
+            continue;
+        }
+        if (strncmp(cursor, ".raw", 4) == 0) {
+            uint8_t raw[PFASM_RECORD];
+            if (parse_raw(cursor + 4, raw, &c) != 0) {
+                if (err_line != NULL) *err_line = c.line;
+                if (err_msg != NULL) *err_msg = c.msg != NULL ? c.msg : ".raw";
+                rc = -1;
+                break;
+            }
+            if (push_word(&c, raw) != 0) { rc = -1; break; }
+            cursor = nl != NULL ? nl + 1 : NULL;
+            continue;
+        }
 
         pfasm_insn in;
         int r = parse_insn(cursor, &in, &c);

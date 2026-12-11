@@ -85,7 +85,9 @@ typedef struct {
     unsigned sub;           /* 3-bit field packed under the opcode in byte 37 */
     int has_sub;            /* 0 => keep the template's low 3 bits (0) */
     unsigned imm;           /* 16-bit immediate, stored << 6 */
-    int has_imm;            /* 0 => force the immediate field to zero */
+    int has_imm;            /* 0 => keep the template's immediate */
+    int has_immraw;         /* 1 => write bytes 53..54 verbatim (immraw) */
+    unsigned immraw;
     int has_x;              /* 0 => keep the template's x nibble */
     int has_operand_bits;   /* 1 => bytes 34..36 come from operand_bits */
     unsigned operand_bits;  /* 24-bit value for bytes 34..36 */
@@ -124,6 +126,9 @@ int pfasm_disasm_word(const uint8_t in[64], char *buf, size_t buflen);
  *     shl imm=13                # set the immediate
  *     add 5                     # positional form of imm=
  *     xor x=3                   # set the x operand nibble
+ *     shr imm=13                # immediate value (written as value << 6)
+ *     shr immraw=0x0431         # the raw 16-bit field at bytes 53..54, for the
+ *                               # records whose low six bits are not the value
  *     shr f3=1                  # the 3 bits under the opcode in byte 37
  *     sra bits=0x471838         # set bytes 34..36 verbatim
  *

@@ -34,6 +34,7 @@
 #include <glob.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -506,11 +507,79 @@ static void reference_digest(const uint8_t *raw, size_t raw_len, uint32_t nonce,
     pjrt_sha256_buf(msg, raw_len + 4, out);
 }
 
+/* Dump the platform-specific serialized executable (same as hashx_pjrt). */
+static void serialize_executable(PJRT_LoadedExecutable *ex, const char *path)
+{
+    PJRT_LoadedExecutable_GetExecutable_Args ga = {0};
+    PJRT_Executable_Serialize_Args sa = {0};
+    PJRT_Executable_Destroy_Args ed = {0};
+    FILE *f;
+
+    ga.struct_size = sizeof ga;
+    ga.loaded_executable = ex;
+    die_error(api->PJRT_LoadedExecutable_GetExecutable(&ga), "get executable");
+    if (ga.executable == NULL) {
+        fprintf(stderr, "serialize: no executable\n");
+        return;
+    }
+    sa.struct_size = sizeof sa;
+    sa.executable = ga.executable;
+    die_error(api->PJRT_Executable_Serialize(&sa), "serialize executable");
+    f = fopen(path, "wb");
+    if (f == NULL) {
+        fprintf(stderr, "serialize: %s: %s\n", path, strerror(errno));
+    } else {
+        fwrite(sa.serialized_bytes, 1, sa.serialized_bytes_size, f);
+        fclose(f);
+        printf("serialized %zu bytes to %s\n", sa.serialized_bytes_size, path);
+    }
+    if (sa.serialized_executable != NULL &&
+        sa.serialized_executable_deleter != NULL) {
+        sa.serialized_executable_deleter(sa.serialized_executable);
+    }
+    ed.struct_size = sizeof ed;
+    ed.executable = ga.executable;
+    api->PJRT_Executable_Destroy(&ed);
+}
+
+/* Load a serialized executable: no XLA compile on this path. */
+static PJRT_LoadedExecutable *load_executable(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    long sz;
+    char *data = NULL;
+    PJRT_Executable_DeserializeAndLoad_Args da = {0};
+
+    if (f == NULL) {
+        fprintf(stderr, "load: %s: %s\n", path, strerror(errno));
+        exit(1);
+    }
+    if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 ||
+        fseek(f, 0, SEEK_SET) != 0) {
+        fprintf(stderr, "load: %s: short file\n", path);
+        exit(1);
+    }
+    data = malloc((size_t)sz);
+    if (data == NULL || fread(data, 1, (size_t)sz, f) != (size_t)sz) {
+        fprintf(stderr, "load: %s: short read\n", path);
+        exit(1);
+    }
+    fclose(f);
+    da.struct_size = sizeof da;
+    da.client = client;
+    da.serialized_executable = data;
+    da.serialized_executable_size = (size_t)sz;
+    die_error(api->PJRT_Executable_DeserializeAndLoad(&da), "deserialize");
+    free(data);
+    return da.loaded_executable;
+}
+
 int main(int argc, char **argv) {
     const char *lib = getenv("LIBTPU");
     const char *challenge = DEFAULT_CHALLENGE;
     int difficulty = 20, lanes = 4194304, json = 0;
     int force = 0, init_timeout = 120;
+    const char *serialize_path = NULL, *load_path = NULL;
     long long bench_hashes = 0;
     uint8_t raw[4096];
     size_t raw_len;
@@ -535,12 +604,17 @@ int main(int argc, char **argv) {
             force = 1;
         } else if (strcmp(argv[i], "--init-timeout") == 0 && i + 1 < argc) {
             init_timeout = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--serialize") == 0 && i + 1 < argc) {
+            serialize_path = argv[++i];
+        } else if (strcmp(argv[i], "--load") == 0 && i + 1 < argc) {
+            load_path = argv[++i];
         } else if (strcmp(argv[i], "--json") == 0) {
             json = 1;
         } else {
             fprintf(stderr, "usage: %s --lib libtpu.so [--challenge HEX] "
                             "[--difficulty BITS] [--window LANES] "
-                            "[--bench-hashes N] [--json] [--force] "
+                            "[--bench-hashes N] [--serialize F] [--load F] "
+                            "[--json] [--force] "
                             "[--init-timeout S]\n", argv[0]);
             return 2;
         }
@@ -593,7 +667,15 @@ int main(int argc, char **argv) {
         return 2;
     }
     module = build_module(lanes, words, (int)raw_len, use_le, difficulty);
-    ex = compile(module, &compile_ms);
+    if (load_path != NULL) {
+        ex = load_executable(load_path);
+        printf("loaded %s (no compile)\n", load_path);
+    } else {
+        ex = compile(module, &compile_ms);
+        if (serialize_path != NULL) {
+            serialize_executable(ex, serialize_path);
+        }
+    }
     out = malloc((size_t)lanes); /* one flag byte per lane */
     if (out == NULL) {
         return 1;

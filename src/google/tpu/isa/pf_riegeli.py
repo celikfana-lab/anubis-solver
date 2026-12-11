@@ -54,7 +54,10 @@ def _hh():
         # The pip package has no wheel for Python 3.13; this is a pure-Python
         # port of the same algorithm, validated against libtpu's own chunks.
         from pf_highway import riegeli_hash
-        return riegeli_hash
+        # The reader compares against the stored 8 bytes and the writer assigns
+        # into the header, so the interface is little-endian bytes, matching
+        # what the pip package returns.
+        return lambda b: riegeli_hash(b).to_bytes(8, "little")
     except ImportError:
         return None
 

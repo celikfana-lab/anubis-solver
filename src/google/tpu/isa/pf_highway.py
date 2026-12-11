@@ -107,7 +107,9 @@ def riegeli_hash(data):
 
 
 def _main(argv):
+    """Recompute the chunk hashes of a Riegeli file and compare with what is stored."""
     sys.path.insert(0, __file__.rsplit("/", 1)[0])
+    import struct as _struct
     import pf_riegeli
 
     if len(argv) < 2:
@@ -115,18 +117,11 @@ def _main(argv):
         return 2
     rc = 0
     for path in argv[1:]:
-        data = open(path, "rb").read()
-        bad = 0
-        total = 0
-        hh = riegeli_hash
-        for header, payload in pf_riegeli._chunks(data):  # type: ignore[attr-defined]
-            total += 1
-            if hh(header[8:40]) != struct.unpack_from("<Q", header, 0)[0]:
-                bad += 1
-            if hh(payload) != struct.unpack_from("<Q", header, 16)[0]:
-                bad += 1
-        print(f"{path}: {total} chunks, {bad} hashes wrong")
-        rc |= (1 if bad or total == 0 else 0)
+        _, chunks = pf_riegeli.chunks(path)
+        ok = sum(1 for c in chunks if c["header_ok"] and c["data_ok"])
+        print(f"{path}: {len(chunks)} chunks, {ok} verified")
+        if ok != len(chunks) or not chunks:
+            rc = 1
     return rc
 
 

@@ -1,0 +1,45 @@
+{
+ "date": "2026-12-11",
+ "device": "Tesla T4, Colab free tier (1 GPU)",
+ "arch": "sm_75",
+ "toolchain": "driver JIT on the Colab image (no ptxas needed at run time)",
+ "harness": "src/nvidia/ptx/altcha_gpu_selftest.py (ctypes CUDA driver, checked-in PTX, no build)",
+ "block": 256,
+ "source": "printed by the harness in one session; counters/s is count/ms, compressions/s is counters/s x cost",
+ "correctness": "ok for all three: K[0..3] read through const, cost 1/2 x 31/120-byte base (16 counters each) vs hashlib, and an odd 5-nibble prefix hit",
+ "note": "One thread per counter, so cost lengthens a thread instead of filling the grid: the cost=1000 rows are latency-bound. SHA-256 compressions are 32-bit (64 rounds, 64-byte blocks); SHA-384/512 share the 64-bit kernel (80 rounds, 128-byte blocks), which is why the cost=1 counters/s for the latter are the same row.",
+ "kernels": [
+  {
+   "algorithm": "SHA-256",
+   "kernel": "src/nvidia/ptx/altcha_sha256.ptx",
+   "kernel_bytes": 11097,
+   "kernel_sha256": "2a1f50464ab0011e4f9f748a3e91820419ce0f0ed6c65da729d9f1a2af5870f3",
+   "registers": 63,
+   "local_bytes_per_thread": 1024,
+   "spills": 0
+  },
+  {
+   "algorithm": "SHA-384/SHA-512",
+   "kernel": "src/nvidia/ptx/altcha_sha512.ptx",
+   "kernel_bytes": 15936,
+   "kernel_sha256": "a35f4da4427f1c2a57d3d7ad8474e558c5898794f7c02b3d47e28e49239487ca",
+   "registers": 64,
+   "local_bytes_per_thread": 1408,
+   "spills": 0
+  }
+ ],
+ "rows": [
+  {"algorithm": "SHA-256", "cost": 1, "counters_per_s": 269815391, "compressions_per_s": 269815391, "ms": 0.2},
+  {"algorithm": "SHA-256", "cost": 10, "counters_per_s": 30455456, "compressions_per_s": 304554563, "ms": 1.1},
+  {"algorithm": "SHA-256", "cost": 100, "counters_per_s": 5376101, "compressions_per_s": 537610063, "ms": 1.5},
+  {"algorithm": "SHA-256", "cost": 1000, "counters_per_s": 148906, "compressions_per_s": 148905580, "ms": 13.8},
+  {"algorithm": "SHA-384", "cost": 1, "counters_per_s": 95713933, "compressions_per_s": 95713933, "ms": 0.7},
+  {"algorithm": "SHA-384", "cost": 10, "counters_per_s": 10224883, "compressions_per_s": 102248831, "ms": 3.2},
+  {"algorithm": "SHA-384", "cost": 100, "counters_per_s": 1734647, "compressions_per_s": 173464725, "ms": 4.7},
+  {"algorithm": "SHA-384", "cost": 1000, "counters_per_s": 57656, "compressions_per_s": 57656039, "ms": 35.5},
+  {"algorithm": "SHA-512", "cost": 1, "counters_per_s": 95947529, "compressions_per_s": 95947529, "ms": 0.7},
+  {"algorithm": "SHA-512", "cost": 10, "counters_per_s": 10024504, "compressions_per_s": 100245045, "ms": 3.3},
+  {"algorithm": "SHA-512", "cost": 100, "counters_per_s": 1700685, "compressions_per_s": 170068451, "ms": 4.8},
+  {"algorithm": "SHA-512", "cost": 1000, "counters_per_s": 55829, "compressions_per_s": 55829370, "ms": 36.7}
+ ]
+}

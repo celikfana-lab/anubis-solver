@@ -62,8 +62,8 @@ kernel.
 - [x] **SHA-256 Altcha on the PTX tier**: `altcha_sha256.ptx` (32-bit words,
   64 rounds) plus the loader picking a module by algorithm; the core's
   `algorithm != ALTCHA_SHA256` guard is gone. Kernel and loader are checked in
-  `ptxsim` (K table, digests) and by `altcha_gpu_selftest.py`; the T4 rows need
-  one session to land in `results/`.
+  `ptxsim` (K table, digests) and on a T4: 270M counters/s at cost 1, 538M
+  compressions/s at cost 100 (`results/altcha-t4-2026-12-11.json`).
 - [ ] **v1 decimal counters on the GPU** (probably never): an ASCII counter
   needs a per-thread division loop; the CPU already covers v1.
 - [ ] **Kernel headroom** (medium, numbers only): one thread per counter, the

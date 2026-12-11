@@ -137,10 +137,19 @@ Every GPU hit is re-derived by the CPU path before it is accepted, so a kernel
 bug costs one chunk, never a wrong answer; if the re-derivation disagrees the
 search falls back to the CPU.
 
-Measured on a Colab T4 (`results/altcha-sha512-t4-2026-12-10.json`): 94M
-counters/s at `cost=1`, ~100M compressions/s at `cost=10`, and 47k/46k
-counters/s at `cost=1000` — one thread per counter, so high `cost` is a serial
-chain and the kernel becomes latency-bound rather than throughput-bound.
+Measured on a Colab T4 (`results/altcha-t4-2026-12-11.json`):
+
+| algorithm | cost 1 | cost 10 | cost 100 | cost 1000 |
+|---|---:|---:|---:|---:|
+| SHA-256 | 270M counters/s | 305M compressions/s | 538M compressions/s | 149k counters/s |
+| SHA-384 | 96M | 102M | 173M | 58k |
+| SHA-512 | 96M | 100M | 170M | 56k |
+
+One thread per counter, so high `cost` is a serial chain and the kernel becomes
+latency-bound rather than throughput-bound. SHA-256 wins per compression by
+~3x because its rounds are 32-bit and there are 64 of them against 80 rounds
+over 128-byte blocks; at `cost=1` its per-counter lead (270M vs 96M) is mostly
+the smaller digest and block.
 
 One const-addressing trap, learned the hard way: `ld.const` wants the address
 *in the const state space*, which is what `mov.u64 %rd, c_k512` produces.

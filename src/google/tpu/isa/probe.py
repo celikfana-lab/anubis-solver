@@ -109,8 +109,21 @@ def setup(args):
         print(f"  pip highwayhash: rc={rc}")
         rc, _ = run([sys.executable, "-c", "import highwayhash"])
         if rc != 0:
-            print("  WARNING: highwayhash unavailable; patching will fail.")
-            print("           try: pip install --only-binary :all: highwayhash")
+            print("  no HighwayHash wheel for this Python; chunk hashes are")
+            print("  left as they are and libtpu decides whether it cares.")
+
+    asm_src = os.path.join(HERE, "pfasm.c")
+    if args.rebuild or not os.path.exists(PFASM) or \
+            os.path.getmtime(asm_src) > os.path.getmtime(PFASM):
+        print("  building pfasm")
+        rc, out = run(["cc", "-O2", "-std=c11", "-o", PFASM, asm_src])
+        if rc != 0:
+            print(out[-1500:])
+            raise SystemExit("pfasm build failed")
+    rc, out = run([PFASM, "--selftest"])
+    print("  " + (out.strip().splitlines() or ["?"])[-1])
+    if rc != 0:
+        raise SystemExit("pfasm selftest failed")
 
     binary = os.path.join(TPU, "hashx_pjrt")
     src = os.path.join(TPU, "hashx_pjrt.c")

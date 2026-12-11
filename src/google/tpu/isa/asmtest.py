@@ -104,47 +104,56 @@ def main():
 
     # --- T2: changing an immediate through pfasm must change the result -----
     print("\n== T2 control: the assembler drives the arithmetic ==")
-    pick = None
+    # Try several ALU records: not every record is live in the kernel's output,
+    # and the point is to find one whose immediate reaches the result.
+    candidates = []
     for rec in range(records):
         rec_w = body[rec * probe.RECORD:(rec + 1) * probe.RECORD]
-        if rec_w[probe.RECORD - 1] != probe.MAGIC:
+        if rec_w[probe.RECORD - 1] != probe.MAGIC or not rec_w[probe.OPCODE_OFF]:
             continue
-        # an ALU record with room to bump the immediate
+        word, _ = probe.assemble_word(rec_w, "")
+        if word == rec_w:
+            candidates.append((rec, rec_w))
+        if len(candidates) >= 8:
+            break
+
+    bumped_ok = False
+    tried = []
+    for rec, rec_w in candidates:
         imm = (rec_w[53] | (rec_w[54] << 8)) >> 6
-        if rec_w[probe.OPCODE_OFF] and imm < 1000:
-            word, _ = probe.assemble_word(rec_w, "")
-            if word == rec_w:
-                pick = (rec, rec_w, imm)
-                break
-    if pick is None:
-        print("  SKIP no reproducible ALU record with a bumpable immediate")
-    else:
-        rec, rec_w, imm = pick
         op = (rec_w[probe.OPCODE_OFF] >> 3) + 2
-        bumped = imm + 1
-        word = None
-        for attempt in (f"imm={bumped}", f"imm={max(0, imm - 1)}"):
-            word, note = probe.assemble_word(rec_w, attempt)
-            if word is not None:
-                asm_line = note
-                break
-        if word is None:
-            print(f"  SKIP could not assemble the bumped word ({note})")
-        else:
+        for delta in (1, -1):
+            new_imm = imm + delta
+            if new_imm < 0 or new_imm > 1023:
+                continue
+            word, asm_line = probe.assemble_word(rec_w, f"imm={new_imm}")
+            if word is None:
+                continue
             out_path = os.path.join(probe.WORK, "asmtest_bump.bin")
             probe.splice_word(donor, body_path, body, rec, word, out_path)
             ok, out, line = probe.run_loaded(lib, out_path, args.window)
             if not ok:
-                print(f"  FAIL bumped word does not run: {line}")
-                return 1
+                tried.append(f"{rec}: does not run")
+                continue
             if out == base_out:
-                print(f"  FAIL record {rec} ({op_name(op)}) imm {imm}->{bumped} "
-                      f"did not change the output")
-                return 1
-            print(f"  record {rec:4d} {op_name(op):<28} imm {imm} -> {bumped}")
+                note = f"record {rec}: imm did not reach the output"
+                if note not in tried:
+                    tried.append(note)
+                continue
+            print(f"  record {rec:4d} {op_name(op):<30} imm {imm} -> {new_imm}")
             print(f"  asm: {asm_line}")
-            print(f"  output changed to {out}")
-            print("  the assembler controls what the device computes")
+            print(f"  output {out[:64]}{'...' if len(str(out)) > 64 else ''}")
+            print("  the assembler changed what the device computes")
+            bumped_ok = True
+            break
+        if bumped_ok:
+            break
+
+    if not bumped_ok:
+        print(f"  FAIL none of {len(candidates)} ALU records changed the output")
+        for note in tried[:8]:
+            print(f"    {note}")
+        return 1
 
     # --- T3: naming --------------------------------------------------------
     print("\n== T3 disassembly of the donor body ==")

@@ -247,6 +247,19 @@ class Backend:
             ]
             self.sweep_fn.restype = ctypes.c_int
 
+        # cpu_first_nonce() asks solve_bits() for the first nonce, and
+        # solve_bits() hands the work to the PTX kernel once the expected
+        # search passes ANUBIS_PTX_MIN_WORK (default 2**16, i.e. difficulty
+        # 16) -- on a GPU box, on threads=1, silently.  That kernel reports
+        # the smallest of up to eight hits in the first chunk that had any,
+        # which is not the first nonce.  Pin sha256 to the CPU: the direct
+        # anubis_ptx_solve() calls below bypass this preference anyway.
+        fn = getattr(self.lib, "anubis_set_preferred_backend", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            fn.restype = ctypes.c_int
+            fn(b"sha256", b"cpu")
+
         available = bool(self.lib.anubis_ptx_available())
         if engine == "gpu" and not available:
             raise SystemExit("--engine gpu requested but anubis_ptx_available() is 0")
@@ -459,6 +472,16 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
         if log:
             log(f"    d={d:2d} nonce={nonce:<12d} {source:<3s} "
                 f"zeros={bits:2d} {digest.hex()}")
+
+    # A rarer event is found later, so answer[d] >= answer[d-1] always.  If a
+    # level answers before the one below it, that backend returned some nonce
+    # that merely satisfies d, not the first one: the row is not what it says.
+    for d in range(2, max_difficulty + 1):
+        if (table.get(d) is not None and table.get(d - 1) is not None
+                and table[d] < table[d - 1]):
+            print(f"  warning: d={d} nonce={table[d]} < d={d - 1} "
+                  f"nonce={table[d - 1]}: {source} answered out of order, "
+                  f"so one of them is not the first nonce")
     return table, zeros, response, use_le
 
 

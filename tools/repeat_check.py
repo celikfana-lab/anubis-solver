@@ -546,6 +546,8 @@ def run_random(backend: Backend, args) -> int:
     total_pairs = total_repeats = done_count = 0
     lengths: dict = {}
     per_diff = [0] * (args.max_difficulty + 1)
+    per_seen = [0] * (args.max_difficulty + 1)   # d-1 and d both answered
+    missing_by_d = [0] * (args.max_difficulty + 1)
     t_start = time.time()
 
     for i, challenge in random_challenges(args.seed, args.challenges,
@@ -558,13 +560,16 @@ def run_random(backend: Backend, args) -> int:
             log=(lambda s: print(s)) if args.verbose else None)
         groups = repeat_groups(table, args.max_difficulty)
         repeats = sum(b - a for a, b, _n in groups)
-        for a, b, _n in groups:
-            lengths[b - a + 1] = lengths.get(b - a + 1, 0) + 1
+        for a, b, n in groups:
+            # a missing difficulty is not a run of one, it is no data at all
+            if n is not None:
+                lengths[b - a + 1] = lengths.get(b - a + 1, 0) + 1
         comparable = 0
         for d in range(2, args.max_difficulty + 1):
             if table[d] is None or table[d - 1] is None:
                 continue
             comparable += 1
+            per_seen[d] += 1
             if table[d] == table[d - 1]:
                 per_diff[d] += 1
         total_repeats += repeats
@@ -572,6 +577,8 @@ def run_random(backend: Backend, args) -> int:
         done_count += 1
 
         missing = [d for d in table if table[d] is None]
+        for d in missing:
+            missing_by_d[d] += 1
         miss = f"  missing={missing}" if missing else ""
         print(f"#{i:06d} {challenge.hex()[:16]}..  repeats={repeats:2d}/"
               f"{args.max_difficulty - 1}  {row_text(groups)}{miss}  "
@@ -607,11 +614,18 @@ def run_random(backend: Backend, args) -> int:
         print(f"  length {length:2d}       : {lengths[length]:6d} "
               f"({100.0 * lengths[length] / runs:5.1f}%)  "
               f"theory {100.0 / 2 ** length:5.1f}%")
+    for d in range(2, args.max_difficulty + 1):
+        if missing_by_d[d]:
+            print(f"no answer at d={d:<2d}: {missing_by_d[d]}/{done_count} "
+                  f"challenges ({100.0 * missing_by_d[d] / done_count:.0f}%), "
+                  f"left out of the d={d} rate")
     if done_count:
         print("repeat rate by difficulty (d answers with the same nonce as d-1):")
         for d in range(2, args.max_difficulty + 1):
-            print(f"  d={d:2d} {100.0 * per_diff[d] / done_count:5.1f}%  "
-                  f"({per_diff[d]}/{done_count})")
+            # the denominator is every challenge that answered at both d-1 and
+            # d, not every challenge: d=32 has no answer in ~37% of them
+            print(f"  d={d:2d} {100.0 * per_diff[d] / max(per_seen[d], 1):5.1f}%  "
+                  f"({per_diff[d]}/{per_seen[d]})")
     return 0
 
 
@@ -631,22 +645,29 @@ def report(path: str) -> int:
     total_pairs = total_repeats = 0
     lengths: dict = {}
     per_diff: dict = {}
+    per_seen: dict = {}
+    missing_by_d: dict = {}
     for rec in rows:
         maxd = rec["max_difficulty"]
         table = {int(d): v[0] for d, v in rec["table"].items()}
         groups = repeat_groups(table, maxd)
         repeats = sum(b - a for a, b, _n in groups)
-        for a, b, _n in groups:
-            lengths[b - a + 1] = lengths.get(b - a + 1, 0) + 1
+        for a, b, n in groups:
+            # a missing difficulty is not a run of one, it is no data at all
+            if n is not None:
+                lengths[b - a + 1] = lengths.get(b - a + 1, 0) + 1
         comparable = 0
         for d in range(2, maxd + 1):
             if table.get(d) is None or table.get(d - 1) is None:
                 continue
             comparable += 1
+            per_seen[d] = per_seen.get(d, 0) + 1
             per_diff[d] = per_diff.get(d, 0) + (table[d] == table[d - 1])
         total_repeats += repeats
         total_pairs += comparable
         missing = [d for d in table if table[d] is None]
+        for d in missing:
+            missing_by_d[d] = missing_by_d.get(d, 0) + 1
         miss = f"  missing={missing}" if missing else ""
         print(f"#{rec.get('index', 0):06d} {rec['challenge'][:16]}..  "
               f"repeats={repeats:2d}/{maxd - 1}  {row_text(groups)}{miss}")
@@ -662,10 +683,16 @@ def report(path: str) -> int:
         print(f"  run length {length:2d}  : {lengths[length]:6d} "
               f"({100.0 * lengths[length] / runs:5.1f}%)  "
               f"theory {100.0 / 2 ** length:5.1f}%")
+    for d in sorted(missing_by_d):
+        print(f"no answer at d={d:<2d}: {missing_by_d[d]}/{len(rows)} challenges "
+              f"({100.0 * missing_by_d[d] / len(rows):.0f}%), "
+              f"left out of the d={d} rate")
     print("repeat rate by difficulty:")
     for d in sorted(per_diff):
-        print(f"  d={d:2d} {100.0 * per_diff[d] / len(rows):5.1f}%  "
-              f"({per_diff[d]}/{len(rows)})")
+        # the denominator is every challenge that answered at both d-1 and d,
+        # not every challenge: d=32 has no answer in ~37% of them
+        print(f"  d={d:2d} {100.0 * per_diff[d] / max(per_seen.get(d, 0), 1):5.1f}%  "
+              f"({per_diff[d]}/{per_seen.get(d, 0)})")
     return 0
 
 

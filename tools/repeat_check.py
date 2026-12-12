@@ -44,8 +44,14 @@ randomData and exactly the prefix shape the PTX kernel hashes
 32-byte vector the console ports use is a one-block message the PTX kernel
 cannot express, so --verify-table checks that one on the CPU.
 
+A difficulty can also have no answer at all: the nonce is a u32, so difficulty
+32 asks for a hit in a 2**32-nonce space that expects one 32-bit hit, and about
+37% of challenges have none.  Those rows are written as null and left out of
+the statistics; --report prints them as missing.
+
 Cost: one challenge needs the sum of its 32 first-hit search lengths, which is
-about 2**33 hashes and is dominated by difficulty 32.  One T4: ~3.4 s.
+about 2**33 hashes and is dominated by difficulty 32.  The default proves each
+GPU first hit with a second, capped scan (2x); --no-prove skips that.  One T4: ~3.4 s.
 So 100 challenges are minutes, 1000 about an hour, 100000 about four days --
 use --jsonl plus --resume and spread that over Colab sessions.
 """
@@ -269,10 +275,17 @@ class Backend:
         return mid
 
     # -- CPU ------------------------------------------------------------
-    def cpu_first_nonce(self, challenge_hex: str, difficulty: int) -> int:
+    def cpu_first_nonce(self, challenge_hex: str, difficulty: int):
         """threads=1: the batch lanes cover consecutive nonces in order, so
-        this is the true first nonce, not just the first one found."""
-        nonce, _hex, _ms = self.native.solve_bits(challenge_hex, difficulty, 1, 0.0)
+        this is the true first nonce, not just the first one found.  None when
+        the whole u32 nonce space has no answer."""
+        try:
+            nonce, _hex, _ms = self.native.solve_bits(
+                challenge_hex, difficulty, 1, 0.0)
+        except Exception as exc:        # SolverError: search space exhausted
+            if "unsolved" in repr(exc).lower() or "exhaust" in repr(exc).lower():
+                return None
+            raise
         return nonce
 
 
@@ -282,9 +295,13 @@ class Backend:
 
 
 def repeat_groups(table: dict, max_difficulty: int):
-    """[(first_difficulty, last_difficulty, nonce), ...]"""
+    """[(first_difficulty, last_difficulty, nonce), ...]  nonce None = no answer."""
     groups, d = [], 1
     while d <= max_difficulty:
+        if table[d] is None:
+            groups.append((d, d, None))
+            d += 1
+            continue
         end = d
         while end < max_difficulty and table[end + 1] == table[d]:
             end += 1
@@ -308,14 +325,25 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
                 mid, len(challenge), use_le, d, prove=prove)
             if rc == 0:
                 nonce, source = candidate, "ptx"
+            elif rc == 1:
+                # rc=1 after the full-range retry means the whole u32 nonce
+                # space has no answer.  For difficulty 32 that is normal
+                # (~37% of challenges), for lower d it is vanishingly rare.
+                nonce, source = None, "none"
             else:
-                # one bad call is enough: stop paying for launches that fail
+                # rc=-1: a launch or copy failed.  Stop paying for that.
                 print(f"  note: anubis_ptx_solve returned rc={rc} after "
                       f"{ms:.0f} ms at d={d}; switching this run to the CPU")
                 backend.gpu = False
                 gpu_ok = False
         if nonce is None:
             nonce = backend.cpu_first_nonce(hex_challenge, d)
+
+        if nonce is None:               # the whole u32 space, and nothing
+            table[d], zeros[d], response[d] = None, None, None
+            if log:
+                log(f"    d={d:2d} no answer in 2**32 nonces")
+            continue
 
         digest = digest_for(challenge, nonce, use_le)
         bits = leading_zero_bits(digest)
@@ -481,7 +509,7 @@ def load_done(path: str) -> set:
 
 
 def row_text(groups) -> str:
-    parts = [f"[{a}-{b}] nonce={n}" for a, b, n in groups if b > a]
+    parts = [f"[{a}-{b}] nonce={n}" for a, b, n in groups if b > a and n is not None]
     return "  ".join(parts) if parts else "(no repeats)"
 
 
@@ -508,15 +536,21 @@ def run_random(backend: Backend, args) -> int:
         repeats = sum(b - a for a, b, _n in groups)
         for a, b, _n in groups:
             lengths[b - a + 1] = lengths.get(b - a + 1, 0) + 1
+        comparable = 0
         for d in range(2, args.max_difficulty + 1):
+            if table[d] is None or table[d - 1] is None:
+                continue
+            comparable += 1
             if table[d] == table[d - 1]:
                 per_diff[d] += 1
         total_repeats += repeats
-        total_pairs += args.max_difficulty - 1
+        total_pairs += comparable
         done_count += 1
 
+        missing = [d for d in table if table[d] is None]
+        miss = f"  missing={missing}" if missing else ""
         print(f"#{i:06d} {challenge.hex()[:16]}..  repeats={repeats:2d}/"
-              f"{args.max_difficulty - 1}  {row_text(groups)}  "
+              f"{args.max_difficulty - 1}  {row_text(groups)}{miss}  "
               f"{time.time() - t0:5.1f}s")
         sys.stdout.flush()
 
@@ -580,12 +614,18 @@ def report(path: str) -> int:
         repeats = sum(b - a for a, b, _n in groups)
         for a, b, _n in groups:
             lengths[b - a + 1] = lengths.get(b - a + 1, 0) + 1
+        comparable = 0
         for d in range(2, maxd + 1):
+            if table.get(d) is None or table.get(d - 1) is None:
+                continue
+            comparable += 1
             per_diff[d] = per_diff.get(d, 0) + (table[d] == table[d - 1])
         total_repeats += repeats
-        total_pairs += maxd - 1
+        total_pairs += comparable
+        missing = [d for d in table if table[d] is None]
+        miss = f"  missing={missing}" if missing else ""
         print(f"#{rec.get('index', 0):06d} {rec['challenge'][:16]}..  "
-              f"repeats={repeats:2d}/{maxd - 1}  {row_text(groups)}")
+              f"repeats={repeats:2d}/{maxd - 1}  {row_text(groups)}{miss}")
 
     print()
     print(f"challenges        : {len(rows)}" + (f"  ({bad} unreadable lines)" if bad else ""))

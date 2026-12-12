@@ -219,17 +219,14 @@ class Backend:
             self.ptx_info = (self.lib.anubis_ptx_info() or b"").decode("utf-8", "replace")
 
     # -- GPU ------------------------------------------------------------
-    def ptx_first_nonce(self, mid, prefix_len: int, use_le: bool, difficulty: int,
-                        max_nonce: int = 0xFFFFFFFF, budget_ms: float = 0.0):
-        """Return (rc, nonce). rc 0 hit, 1 exhausted, -1 backend failure.
+    def ptx_any_nonce(self, mid, prefix_len: int, use_le: bool, difficulty: int,
+                      max_nonce: int = 0xFFFFFFFF, budget_ms: float = 0.0):
+        """Return (rc, nonce, ms). rc 0 hit, 1 exhausted, -1 backend failure.
 
-        The kernel stores at most eight hits per launch.  A chunk of
-        2**(d-8) means the first chunk that holds a hit holds about 1/256 of
-        one, so "the smallest of the eight" is the first nonce (the chance a
-        chunk overflows the slots is ~1e-15).
+        No ANUBIS_PTX_CHUNK override here: the loader's 2**22 default is the
+        value the repo's own benchmarks and tests drive.
         """
-        chunk = 1 << max(12, min(24, difficulty - 8))
-        os.environ["ANUBIS_PTX_CHUNK"] = str(chunk)
+        os.environ.pop("ANUBIS_PTX_CHUNK", None)
         nonce = ctypes.c_uint32(0)
         out = ctypes.create_string_buffer(65)
         ms = ctypes.c_double(0.0)
@@ -238,7 +235,31 @@ class Backend:
             max_nonce, budget_ms, ctypes.byref(nonce),
             ctypes.cast(out, ctypes.POINTER(ctypes.c_char)), ctypes.byref(ms),
         )
-        return rc, nonce.value
+        return rc, nonce.value, ms.value
+
+    def ptx_first_nonce(self, mid, prefix_len: int, use_le: bool, difficulty: int,
+                        prove: bool = True):
+        """The first nonce of `difficulty`, exactly.
+
+        Find any hit with a generous cap, then ask "is there anything below
+        this nonce?" until the answer is no.  That proof does not depend on
+        how many hits a launch can store, which is the one part of the
+        loader's contract that is easy to get wrong.
+        """
+        cap = min(0xFFFFFFFF, 8 * (1 << difficulty))
+        rc, nonce, ms = self.ptx_any_nonce(mid, prefix_len, use_le, difficulty, cap)
+        if rc != 0:
+            rc, nonce, ms = self.ptx_any_nonce(mid, prefix_len, use_le, difficulty)
+        if rc != 0:
+            return rc, None, ms
+        while prove and nonce > 0:
+            rc, smaller, ms2 = self.ptx_any_nonce(
+                mid, prefix_len, use_le, difficulty, nonce - 1)
+            ms += ms2
+            if rc != 0:
+                break
+            nonce = smaller
+        return 0, nonce, ms
 
     def midstate(self, prefix: bytes):
         mid = (ctypes.c_uint32 * 8)()
@@ -273,7 +294,7 @@ def repeat_groups(table: dict, max_difficulty: int):
 
 
 def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
-                check_minimal: bool = False, log=None):
+                prove: bool = True, log=None):
     use_le = use_le_for(challenge)
     hex_challenge = challenge.hex()
     gpu_ok = backend.gpu and len(challenge) % 64 == 0
@@ -283,14 +304,16 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
     for d in range(1, max_difficulty + 1):
         nonce, source = None, "cpu"
         if gpu_ok and d >= GPU_MIN_DIFFICULTY:
-            rc, candidate = backend.ptx_first_nonce(mid, len(challenge), use_le, d)
+            rc, candidate, ms = backend.ptx_first_nonce(
+                mid, len(challenge), use_le, d, prove=prove)
             if rc == 0:
                 nonce, source = candidate, "ptx"
             else:
-                if not backend.fallback_warned:
-                    print("  note: anubis_ptx_solve returned no hit; "
-                          "falling back to the CPU for this and later rows")
-                    backend.fallback_warned = True
+                # one bad call is enough: stop paying for launches that fail
+                print(f"  note: anubis_ptx_solve returned rc={rc} after "
+                      f"{ms:.0f} ms at d={d}; switching this run to the CPU")
+                backend.gpu = False
+                gpu_ok = False
         if nonce is None:
             nonce = backend.cpu_first_nonce(hex_challenge, d)
 
@@ -301,27 +324,14 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
             if source == "ptx":
                 print(f"  note: PTX nonce {nonce} failed verification at d={d}; "
                       "using the CPU answer")
-                backend.fallback_warned = True
+                backend.gpu = False
+                gpu_ok = False
                 nonce = backend.cpu_first_nonce(hex_challenge, d)
                 digest = digest_for(challenge, nonce, use_le)
                 bits = leading_zero_bits(digest)
                 source = "cpu"
             if bits < d:
                 raise RuntimeError(f"no valid nonce for difficulty {d}")
-
-        if check_minimal and source == "ptx" and nonce > 0:
-            rc, smaller = backend.ptx_first_nonce(
-                mid, len(challenge), use_le, d, max_nonce=nonce - 1)
-            while rc == 0 and smaller < nonce:
-                nonce = smaller
-                digest = digest_for(challenge, nonce, use_le)
-                bits = leading_zero_bits(digest)
-                if nonce == 0:
-                    break
-                rc, smaller = backend.ptx_first_nonce(
-                    mid, len(challenge), use_le, d, max_nonce=nonce - 1)
-            if rc == 0:
-                raise RuntimeError(f"could not prove minimality at difficulty {d}")
 
         table[d], zeros[d], response[d] = nonce, bits, digest.hex()
         if log:
@@ -367,24 +377,43 @@ def probe(backend: Backend, difficulty: int = 20) -> None:
     if backend.ptx_info:
         print(f"ptx           : {backend.ptx_info}")
     print(f"backends      : {', '.join(backend.native.backends_available())}")
-    print(f"default thr   : {backend.native.default_threads()}")
     print(f"challenge     : {challenge.hex()}  use_le={int(use_le)}")
+
+    if not backend.gpu:
+        print("no device: nothing to probe")
+        return
+
+    # 1. fixed work, no hit possible: does the loader run at all?
+    iv = (ctypes.c_uint32 * 8)(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+                               0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
     t0 = time.time()
-    if backend.gpu:
-        mid = backend.midstate(challenge)
-        rc, nonce = backend.ptx_first_nonce(mid, len(challenge), use_le, difficulty)
-        dt = time.time() - t0
-        ok = leading_zero_bits(digest_for(challenge, nonce, use_le)) >= difficulty
-        print(f"ptx d={difficulty:<2d}      : rc={rc} nonce={nonce} "
-              f"{dt:.2f}s ~{nonce / max(dt, 1e-9) / 1e6:.0f} MH/s "
-              f"{'verified' if ok else 'DID NOT VERIFY'}")
+    rc, _n, ms = backend.ptx_any_nonce(iv, 0, True, 64, (1 << 20) - 1)
+    wall = time.time() - t0
+    print(f"fixed scan    : rc={rc} {ms:.1f} ms (wall {wall:.2f} s) "
+          f"{(1 << 20) / max(ms, 1e-9) / 1e3:.0f} MH/s")
+
+    # 2. the real shape: prefix(64) || nonce, find a hit
+    mid = backend.midstate(challenge)
+    t0 = time.time()
+    rc, nonce, ms = backend.ptx_first_nonce(mid, 64, use_le, difficulty,
+                                            prove=False)
+    wall = time.time() - t0
+    if rc == 0:
+        good = leading_zero_bits(digest_for(challenge, nonce, use_le)) >= difficulty
+        print(f"prefix64 d={difficulty:<2d}: rc=0 nonce={nonce} {ms:.1f} ms "
+              f"(wall {wall:.2f} s) {'verified' if good else 'DID NOT VERIFY'}")
     else:
-        nonce = backend.cpu_first_nonce(challenge.hex(), difficulty)
-        dt = time.time() - t0
-        ok = leading_zero_bits(digest_for(challenge, nonce, use_le)) >= difficulty
-        print(f"cpu d={difficulty:<2d}      : nonce={nonce} {dt:.2f}s "
-              f"~{nonce / max(dt, 1e-9) / 1e6:.0f} MH/s "
-              f"{'verified' if ok else 'DID NOT VERIFY'}")
+        print(f"prefix64 d={difficulty:<2d}: rc={rc} {ms:.1f} ms "
+              f"(wall {wall:.2f} s) -- no hit")
+
+    # 3. what the library's own dispatch does with the same challenge
+    t0 = time.time()
+    nonce2, _hex, _ms = backend.native.solve_bits(challenge.hex(), difficulty, 1, 0.0)
+    wall = time.time() - t0
+    good = leading_zero_bits(digest_for(challenge, nonce2, use_le)) >= difficulty
+    print(f"solve_bits    : nonce={nonce2} wall {wall:.2f} s "
+          f"{'verified' if good else 'DID NOT VERIFY'} "
+          f"(kernel={backend.native.active_kernel()})")
 
 
 def selftest(backend: Backend) -> bool:
@@ -473,7 +502,7 @@ def run_random(backend: Backend, args) -> int:
             continue
         t0 = time.time()
         table, _zeros, response, use_le = build_table(
-            backend, challenge, args.max_difficulty, args.check_minimal,
+            backend, challenge, args.max_difficulty, not args.no_prove,
             log=(lambda s: print(s)) if args.verbose else None)
         groups = repeat_groups(table, args.max_difficulty)
         repeats = sum(b - a for a, b, _n in groups)
@@ -596,8 +625,9 @@ def main() -> int:
                     help="skip the challenges already in --jsonl")
     ap.add_argument("--report", metavar="JSONL",
                     help="show the repeats of an existing --jsonl file")
-    ap.add_argument("--check-minimal", action="store_true",
-                    help="prove every PTX first hit is minimal (2x GPU time)")
+    ap.add_argument("--no-prove", action="store_true",
+                    help="skip the capped rescan that proves each PTX first "
+                         "hit is minimal (faster; relies on <=8 hits per launch)")
     ap.add_argument("--verify-table", action="store_true",
                     help="recompute the shipped 32-byte TEST_ANSWERS table")
     ap.add_argument("--selftest", action="store_true",

@@ -29,6 +29,27 @@ int anubis_ptx_solve(const uint32_t mid[8], uint32_t prefix_len, int mode,
 /* Kernel-only time of the most recent anubis_ptx_solve(), from CUDA events. */
 double anubis_ptx_last_kernel_ms(void);
 
+/* Sentinel for "no nonce reached this level" in an anubis_ptx_sweep() table.
+ * 0xFFFFFFFF is a real nonce, so the sentinel is one past it. */
+#define ANUBIS_PTX_NO_NONCE 0x100000000ull
+
+/*
+ * Scan nonces [0, max_nonce] once, in order, and record for every leading-zero
+ * level in [min_bits, 32] the first nonce that reached it: levels[d] is that
+ * nonce, or ANUBIS_PTX_NO_NONCE.  Returns 0 when the sweep ran, -1 on backend
+ * failure.  *out_complete is 0 when more hits were produced than the kernel's
+ * eight result slots could hold, which makes the table untrustworthy (rescan
+ * with a smaller ANUBIS_PTX_CHUNK, or fall back to anubis_ptx_solve()).
+ */
+int anubis_ptx_sweep(const uint32_t mid[8], uint32_t prefix_len, int use_le,
+                     int min_bits, int top_bits, uint64_t max_nonce,
+                     uint64_t levels[33], int *out_complete, double *out_ms);
+
+/* Fold one (nonce, digest) hit into a sweep table.  Exposed for tests: it is
+ * the whole accumulation rule, and it needs no device. */
+void anubis_ptx_levels_add(uint64_t levels[33], int min_bits,
+                           uint32_t nonce, const uint32_t digest[8]);
+
 /* Altcha SHA-256/384/512, one thread per counter. base is salt || nonce.
  * algorithm is 256, 384 or 512; each size has its own kernel module.
  * Same return convention as anubis_ptx_solve(); the caller re-derives the

@@ -811,6 +811,234 @@ double anubis_ptx_last_kernel_ms(void) {
 }
 
 /* ------------------------------------------------------------------ *
+ * One ordered sweep instead of one search per difficulty.
+ *
+ * answer[d] is the first nonce whose SHA-256 has at least d leading zero
+ * bits, so scanning the nonce range once, in order, and keeping the first
+ * nonce seen at each level answers all 32 difficulties at the cost of the
+ * single largest one.  A per-difficulty search costs sum(2**d) hashes and a
+ * second pass each to prove minimality; the sweep costs answer[32], about
+ * 2**32, once.
+ *
+ * The kernel cannot do this itself: sha256_opt_kernel reports up to eight
+ * hits per launch and the host loop stops at the first launch that produced
+ * any.  Here the loop keeps going and folds every hit into levels[].
+ * ------------------------------------------------------------------ */
+
+/* Leading zero bits of a digest held as eight big-endian words. */
+static int lz_words(const uint32_t w[8]) {
+    int n = 0;
+
+    for (int i = 0; i < 8; i++) {
+        uint32_t x = w[i];
+
+        if (x == 0) {
+            n += 32;
+            continue;
+        }
+        while ((x & 0x80000000u) == 0) {
+            x <<= 1;
+            n++;
+        }
+        break;
+    }
+    return n;
+}
+
+/* Fold one hit into the per-level table.  levels[d] is the smallest nonce seen
+ * so far whose digest reaches d leading zero bits, or ANUBIS_PTX_NO_NONCE.
+ * Kept separate from the launch loop so a test can drive it with known digests
+ * on a machine with no device. */
+void anubis_ptx_levels_add(uint64_t levels[33], int min_bits,
+                           uint32_t nonce, const uint32_t digest[8]) {
+    int k;
+
+    if (levels == NULL || digest == NULL) {
+        return;
+    }
+    if (min_bits < 0) {
+        min_bits = 0;
+    }
+    k = lz_words(digest);
+    if (k > 32) {
+        k = 32;            /* levels[] has 33 slots, 0..32 */
+    }
+    for (int d = min_bits; d <= k; d++) {
+        if (levels[d] == ANUBIS_PTX_NO_NONCE || (uint64_t)nonce < levels[d]) {
+            levels[d] = (uint64_t)nonce;
+        }
+    }
+}
+
+int anubis_ptx_sweep(const uint32_t mid[8], uint32_t prefix_len, int use_le,
+                     int min_bits, int top_bits, uint64_t max_nonce,
+                     uint64_t levels[33], int *out_complete, double *out_ms) {
+    int mode = 1;
+    int check_bits = 1;
+    uint64_t maxn;
+    uint64_t base = 0;
+    uint32_t chunk;
+    double t0;
+    int rc = 0;
+    int overflow = 0;
+    int use_opt;
+
+    if (mid == NULL || levels == NULL) {
+        return -1;
+    }
+    if (out_complete != NULL) {
+        *out_complete = 0;
+    }
+    if (min_bits < 1) {
+        min_bits = 1;
+    }
+    if (top_bits < min_bits || top_bits > 32) {
+        top_bits = 32;
+    }
+    if (!ptx_init()) {
+        return -1;
+    }
+    pthread_mutex_lock(&g_ptx.mu);
+    t0 = ptx_now();
+
+    maxn = max_nonce > 0xFFFFFFFFull ? 0xFFFFFFFFull : max_nonce;
+    chunk = env_u32("ANUBIS_PTX_CHUNK", 1u << 22);
+    if (chunk < 4096u) {
+        chunk = 4096u;
+    }
+    if (chunk > (1u << 24)) {
+        chunk = 1u << 24;
+    }
+    use_opt = (mode == 1 && g_ptx.have_opt);
+
+    while (base <= maxn) {
+        int launched = 0;
+        uint32_t per;
+
+        for (int d = 0; d < g_ptx.ndev; d++) {
+            uint64_t dev_base = base + (uint64_t)d * (uint64_t)chunk;
+            uint64_t remaining;
+            uint32_t cnt;
+            uint32_t dbase;
+            uint32_t m[8];
+            uint64_t resptr;
+            unsigned blocks;
+            void *args[18];
+            uint32_t one = 1;
+
+            if (dev_base > maxn) {
+                break;
+            }
+            remaining = maxn - dev_base + 1;
+            cnt = (uint32_t)(remaining < (uint64_t)chunk ? remaining : (uint64_t)chunk);
+            if (cnt == 0) {
+                break;
+            }
+            dbase = (uint32_t)dev_base;
+            memcpy(m, mid, sizeof(m));
+            resptr = (uint64_t)g_ptx.d_res[d];
+
+            if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS ||
+                cuMemsetD8(g_ptx.d_res[d], 0, sizeof(ptx_results)) != CUDA_SUCCESS) {
+                rc = -1;
+                goto done;
+            }
+            if (g_ptx.have_ev && g_ptx.ev0[d] != NULL) {
+                (void)cuEventRecord(g_ptx.ev0[d], NULL);
+            }
+
+            args[0] = &m[0];  args[1] = &m[1];  args[2] = &m[2];  args[3] = &m[3];
+            args[4] = &m[4];  args[5] = &m[5];  args[6] = &m[6];  args[7] = &m[7];
+            args[8] = &prefix_len;
+            args[9] = &mode;
+            args[10] = &use_le;
+            args[11] = &min_bits;
+            args[12] = &check_bits;
+            args[13] = &dbase;
+            args[14] = &cnt;
+            if (g_ptx.imad) {
+                args[15] = &one;
+                args[16] = &resptr;
+            } else {
+                args[15] = &resptr;
+            }
+
+            if (use_opt) {
+                per = (uint32_t)g_ptx.block * (uint32_t)g_ptx.ilp;
+                if (g_ptx.have_loop) {
+                    per *= (uint32_t)g_ptx.loop;
+                }
+            } else {
+                per = (uint32_t)g_ptx.block;
+            }
+            blocks = (cnt + per - 1u) / per;
+            if (blocks == 0) {
+                blocks = 1;
+            }
+            if (cuLaunchKernel(use_opt ? g_ptx.fn_opt[d] : g_ptx.fn_pow[d],
+                               blocks, 1, 1, (unsigned)g_ptx.block, 1, 1,
+                               0, NULL, args, NULL) != CUDA_SUCCESS) {
+                rc = -1;
+                goto done;
+            }
+            launched++;
+        }
+        if (launched == 0) {
+            break;
+        }
+
+        for (int d = 0; d < launched; d++) {
+            uint32_t hits;
+
+            if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS ||
+                cuCtxSynchronize() != CUDA_SUCCESS ||
+                cuMemcpyDtoH(&g_ptx.h_res, g_ptx.d_res[d],
+                             sizeof(ptx_results)) != CUDA_SUCCESS) {
+                rc = -1;
+                goto done;
+            }
+            /* count is the number of threads that claimed a slot, including
+             * the ones past the eighth: more than eight means hits were
+             * dropped and this launch cannot be trusted to be minimal. */
+            if (g_ptx.h_res.count > PTX_RESULT_SLOTS) {
+                overflow = 1;
+            }
+            hits = g_ptx.h_res.count;
+            if (hits > PTX_RESULT_SLOTS) {
+                hits = PTX_RESULT_SLOTS;
+            }
+            for (uint32_t s = 0; s < hits; s++) {
+                anubis_ptx_levels_add(levels, min_bits,
+                                      g_ptx.h_res.nonces[s],
+                                      g_ptx.h_res.hashes[s]);
+            }
+        }
+
+        if (overflow) {
+            break;
+        }
+        if (levels[top_bits] != ANUBIS_PTX_NO_NONCE) {
+            break;              /* the top level is answered: everything below it
+                                 * was recorded on the way here */
+        }
+        base += (uint64_t)launched * (uint64_t)chunk;
+    }
+
+done:
+    if (out_ms != NULL) {
+        *out_ms = (ptx_now() - t0) * 1000.0;
+    }
+    if (out_complete != NULL) {
+        *out_complete = (rc == 0 && !overflow) ? 1 : 0;
+    }
+    for (int d = 0; d < g_ptx.ndev; d++) {
+        (void)cuCtxSetCurrent(g_ptx.ctx[d]);
+    }
+    pthread_mutex_unlock(&g_ptx.mu);
+    return rc;
+}
+
+/* ------------------------------------------------------------------ *
  * Altcha SHA-384 / SHA-512
  *
  * One thread per counter. The device buffer holds the results block at 0,

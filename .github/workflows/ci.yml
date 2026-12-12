@@ -32,6 +32,11 @@ jobs:
       - name: Unit tests (cross-checked against hashlib and argon2-cffi)
         run: python3 tests/test_core.py
 
+      # The sweep's accumulation rule needs no device, and it is the whole
+      # correctness argument for anubis_ptx_sweep().
+      - name: Sweep level fold
+        run: python3 tests/test_sweep_levels.py
+
       - name: The gate's pure-JavaScript solvers
         run: |
           node betterAnusbis/tests_js_sha256.mjs

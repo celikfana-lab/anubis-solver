@@ -49,20 +49,31 @@ A difficulty can also have no answer at all: the nonce is a u32, so difficulty
 37% of challenges have none.  Those rows are written as null and left out of
 the statistics; --report prints them as missing.
 
-Cost: one challenge needs the sum of its 32 first-hit search lengths, which is
-about 2**33 hashes and is dominated by difficulty 32.  The default proves each
-GPU first hit with a second, capped scan, so it is really about 2**34 hashes:
-~7 s on one T4 at the 2.4 GH/s SPEED.md measures for a sustained scan, not the
-3.4 s the expected-value sum suggests.  The ~37% of challenges with no
-difficulty-32 answer pay a further 2**32 hashes, because the GPU has to exhaust
-the whole nonce space to know there is nothing there.  On top of that the
-scans are broken into launches of ANUBIS_PTX_CHUNK nonces (the loader's
-default 2**22): use --chunk 16777216, the value SPEED.md's sustained number was
-measured with, to spend a quarter as many sync round trips.
+Cost: on the GPU the whole table comes from one ordered pass
+(anubis_ptx_sweep(), levels 22..32) rather than one search per difficulty.  A
+per-difficulty search costs the sum of the first-hit lengths, about 2**33
+hashes, and a second capped scan each to prove minimality, so about 2**34:
+~7 s on one T4 at the 2.4 GH/s SPEED.md measures for a sustained scan.  The
+sweep costs the largest search once -- it stops at the first difficulty-32
+nonce, or after the whole nonce space when there is none -- so about 0.63 *
+2**32 hashes, ~1.5 s on one T4 and under a second on two.  --no-sweep restores
+the old shape for comparison; they must produce the same table.
 
-So 10 challenges are a few minutes on one T4, 100 are tens of minutes, 1000
-about three hours, 100000 about two weeks -- use --jsonl plus --resume and
-spread that over Colab sessions.
+Levels below 22 stay on the per-difficulty path: at 2**-18 a 2**22-nonce
+launch produces ~16 hits and the kernel has eight result slots, so the sweep
+would have to detect the loss and rescan.  Those four levels are 0.1% of the
+work, so this costs nothing.
+
+Scans are broken into launches of ANUBIS_PTX_CHUNK nonces (the loader's
+default 2**22): --chunk 16777216 is the value SPEED.md's sustained number was
+measured with, and needs a quarter as many sync round trips.
+
+So 10 challenges are well under a minute on one T4, 1000 about 20 minutes,
+100000 about a day -- use --jsonl plus --resume and spread that over sessions.
+
+The sweep and the per-difficulty path must agree: run the same seed with and
+without --no-sweep and diff the JSONL -- every nonce should be identical and
+only the clock should move.
 """
 
 from __future__ import annotations
@@ -84,6 +95,9 @@ BITS_MAX = 32
 GPU_MIN_DIFFICULTY = 18     # below this a CPU scan is cheaper than a GPU launch
 CHALLENGE_BYTES = 64        # Anubis randomData is 64 bytes / 128 hex chars
 CHUNK = 0                   # --chunk: nonces per launch, 0 = the loader default
+NO_NONCE = 0x100000000      # anubis_ptx_sweep()'s "level not reached"
+SWEEP_MIN_BITS = 22         # below this one chunk holds more hits than 8 slots
+SWEEP = True                # --no-sweep: one per-difficulty search instead
 
 # The 32-byte vector the DOS/PS1/PS2 ports ship (last byte 0xef -> LE nonce).
 # Verbatim from src/ms-dos/main.c and src/sony/ps2/main.c.
@@ -223,6 +237,15 @@ class Backend:
             ctypes.POINTER(ctypes.c_char), ctypes.POINTER(ctypes.c_double),
         ]
         self.lib.anubis_ptx_solve.restype = ctypes.c_int
+        self.sweep_fn = getattr(self.lib, "anubis_ptx_sweep", None)
+        if self.sweep_fn is not None:
+            self.sweep_fn.argtypes = [
+                ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            self.sweep_fn.restype = ctypes.c_int
 
         available = bool(self.lib.anubis_ptx_available())
         if engine == "gpu" and not available:
@@ -296,6 +319,34 @@ class Backend:
             raise RuntimeError(f"anubis_sha256_midstate failed: {rc}")
         return mid
 
+    # -- one pass, all difficulties --------------------------------------
+    def sweep(self, mid, prefix_len: int, use_le: bool, top_bits: int,
+              max_nonce: int = 0xFFFFFFFF, min_bits: int = SWEEP_MIN_BITS):
+        """One ordered pass: levels[d] = the first nonce whose digest has at
+        least d leading zero bits, for min_bits <= d <= top_bits.
+
+        Returns (levels, complete, ms).  levels is None when the backend or the
+        library has no sweep; complete is 0 when a launch produced more hits
+        than the kernel's eight result slots could hold, which means some level
+        may have been answered by a later nonce than it should be, so the table
+        cannot be trusted.
+        """
+        if self.sweep_fn is None:
+            return None, 0, 0.0
+        top_bits = min(int(top_bits), 32)
+        mid_bits = max(1, min(int(min_bits), top_bits))
+        lv = (ctypes.c_uint64 * 33)(*([NO_NONCE] * 33))
+        complete = ctypes.c_int(0)
+        ms = ctypes.c_double(0.0)
+        rc = self.sweep_fn(mid, prefix_len, 1 if use_le else 0, mid_bits,
+                           top_bits, max_nonce, lv, ctypes.byref(complete),
+                           ctypes.byref(ms))
+        if rc != 0:
+            return None, 0, ms.value
+        levels = {d: (None if lv[d] == NO_NONCE else lv[d])
+                  for d in range(mid_bits, top_bits + 1)}
+        return levels, complete.value, ms.value
+
     # -- CPU ------------------------------------------------------------
     def cpu_first_nonce(self, challenge_hex: str, difficulty: int):
         """threads=1: the batch lanes cover consecutive nonces in order, so
@@ -339,10 +390,29 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
     gpu_ok = backend.gpu and len(challenge) % 64 == 0
     mid = backend.midstate(challenge) if gpu_ok else None
 
+    # One ordered pass answers every level from SWEEP_MIN_BITS up, for the cost
+    # of the largest single search instead of the sum of all of them.  The
+    # levels below it are cheap enough to keep on the per-difficulty path.
+    swept = {}
+    if gpu_ok and SWEEP and max_difficulty > SWEEP_MIN_BITS:
+        levels, complete, _ms = backend.sweep(mid, len(challenge), use_le,
+                                              max_difficulty)
+        if levels is not None and complete:
+            swept = levels
+        elif levels is not None and log:
+            log("    sweep dropped hits (more than 8 per launch); "
+                "falling back to one search per difficulty")
+
     table, zeros, response = {}, {}, {}
     for d in range(1, max_difficulty + 1):
         nonce, source, no_answer = None, "cpu", False
-        if gpu_ok and d >= GPU_MIN_DIFFICULTY:
+        if d in swept:
+            if swept[d] is None:
+                # the sweep covered the whole nonce space for this level
+                nonce, source, no_answer = None, "none", True
+            else:
+                nonce, source = swept[d], "ptx"
+        elif gpu_ok and d >= GPU_MIN_DIFFICULTY:
             rc, candidate, ms = backend.ptx_first_nonce(
                 mid, len(challenge), use_le, d, prove=prove)
             if rc == 0:
@@ -716,6 +786,9 @@ def main() -> int:
                     help="skip the challenges already in --jsonl")
     ap.add_argument("--report", metavar="JSONL",
                     help="show the repeats of an existing --jsonl file")
+    ap.add_argument("--no-sweep", action="store_true",
+                    help="one search per difficulty instead of the single "
+                         "ordered pass that answers all of them at once")
     ap.add_argument("--no-prove", action="store_true",
                     help="skip the capped rescan that proves each PTX first "
                          "hit is minimal (faster; relies on <=8 hits per launch)")
@@ -736,8 +809,9 @@ def main() -> int:
     if args.report:
         return report(args.report)
 
-    global CHUNK
+    global CHUNK, SWEEP
     CHUNK = args.chunk
+    SWEEP = not args.no_sweep
 
     backend = Backend(args.engine)
     if backend.gpu:
@@ -760,16 +834,27 @@ def main() -> int:
               "multiple of 64; the PTX kernel cannot hash them, using the CPU")
         backend.gpu = False
 
-    work = 2 ** (args.max_difficulty + 1)   # sum of the 2**d first-hit lengths
     rate = 2.5e9 if backend.gpu else 2.3e8
+    sweeping = (backend.gpu and SWEEP and backend.sweep_fn is not None
+                and args.max_difficulty > SWEEP_MIN_BITS)
     print(f"plan: {args.challenges} x {args.challenge_bytes}-byte challenges, "
           f"difficulty 1..{args.max_difficulty}, engine="
           f"{'ptx' if backend.gpu else 'cpu'}")
-    if not args.no_prove:
-        work *= 2                          # every first hit is proved minimal
+    if sweeping:
+        # one ordered pass, so the cost is the largest search, not their sum:
+        # it stops at the first d=max_difficulty hit, or after the whole space
+        # (~63% of the space on average, 100% when the top level has none)
+        work = 0.63 * 2 ** min(args.max_difficulty, 32) + 2 ** SWEEP_MIN_BITS
+        print(f"method: one sweep, d={SWEEP_MIN_BITS}..{args.max_difficulty} in a "
+              f"single pass; d<{SWEEP_MIN_BITS} per difficulty")
+    else:
+        work = 2 ** (args.max_difficulty + 1)   # sum of the 2**d first-hit lengths
+        if not args.no_prove:
+            work *= 2                          # every first hit is proved minimal
+        print("method: one search per difficulty")
     print(f"      ~{work:.2e} hashes per challenge, "
           f"~{args.challenges * work / rate / 3600:.2f} h at {rate / 1e9:.1f} GH/s")
-    if backend.gpu and 8 * (1 << args.max_difficulty) > 0xFFFFFFFF:
+    if not sweeping and backend.gpu and 8 * (1 << args.max_difficulty) > 0xFFFFFFFF:
         # 37% of challenges have no 32-bit hit at all; proving that costs the
         # whole space once per challenge, on top of the sum above.
         print(f"      plus ~{0.37 * 2 ** 32:.2e} hashes when d={args.max_difficulty} "

@@ -20,6 +20,12 @@ jobs:
       - name: Install Python dependencies
         run: pip install requests argon2-cffi
 
+      # Every embedded cubin needs its PTX text beside it: the loader asks
+      # anubis_ptx_embedded_has() before it picks a kernel, so a cubin-only
+      # kernel (sha256_opt_imad was one) is never selected on any device.
+      - name: Generated PTX header is current
+        run: python3 tools/embed_ptx.py --check
+
       - name: Compile-check the Python API
         run: python3 -m py_compile anubis_solver.py tests/*.py tools/*.py examples/*.py
 

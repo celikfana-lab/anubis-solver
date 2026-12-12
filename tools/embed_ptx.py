@@ -25,6 +25,7 @@ OUT = os.path.join(PTXDIR, "ptx_embedded.h")
 KERNELS = [
     ("sha256_pow", "sha256_pow.ptx"),
     ("sha256_opt", "sha256_opt.ptx"),
+    ("sha256_opt_imad", "sha256_opt_imad.ptx"),
     ("sha256_opt_loop", "sha256_opt_loop.ptx"),
     ("hashx_interp", "hashx_interp.ptx"),
     ("altcha_sha512", "altcha_sha512.ptx"),
@@ -170,6 +171,14 @@ def build(allow_stale_cubin=False):
             manifest = json.load(f)
     except (OSError, ValueError):
         pass
+
+    ptx_stems = {name[:-len(".ptx")] for _symbol, name in KERNELS}
+    for key, name, ptx_name in CUBINS:
+        if ptx_name[:-len(".ptx")] not in ptx_stems:
+            sys.exit("error: cubin %s has no PTX text in KERNELS (%s): the "
+                     "loader tests anubis_ptx_embedded_has() before it picks "
+                     "the kernel, so a cubin-only kernel is never selected"
+                     % (name, ptx_name))
 
     ctable = []
     for key, name, ptx_name in CUBINS:

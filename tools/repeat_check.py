@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+"""repeat_check.py -- which difficulties of a challenge answer with the same nonce?
+
+For one challenge the solver answers, for difficulty 1..32, with the first
+nonce whose SHA-256 starts with that many zero bits.  Several difficulties
+share one nonce, e.g. the 32-byte port KAT:
+
+    [17]..[22] = 91880
+    [24]..[27] = 26992369
+    [30]..[32] = 966232523
+
+That is not a bug: when the winning hash for difficulty d happens to have more
+than d zero bits, the same nonce is also the first hit for d+1, d+2, ... until
+the extra zeros run out.  Half the time the hash has one zero bit more than
+needed, a quarter two more, and so on, so runs of equal nonces are expected
+about 50% / 25% / 12.5% ...
+
+This tool does exactly what you would do by hand:
+
+    for each random Anubis challenge:
+        solve difficulty 1..32, keep (nonce, response) for every difficulty
+        append the whole row to a JSONL file
+        print which difficulties repeat, like [17-22] nonce=91880
+
+and, after the run (or on any earlier file), `--report FILE` re-reads the
+JSONL and shows the repeats again, no hashing needed.
+
+    python3 tools/repeat_check.py --selftest         # SHA-256 layout vs hashlib
+    python3 tools/repeat_check.py --verify-table     # the shipped 32-byte KAT
+    python3 tools/repeat_check.py --challenges 100 --jsonl rows.jsonl
+    python3 tools/repeat_check.py --challenges 100000 --jsonl rows.jsonl --resume
+    python3 tools/repeat_check.py --report rows.jsonl
+
+GPU: the library's PTX SHA-256 kernel, through anubis_ptx_solve() (SPEED.md:
+~2.5 GH/s wall on one Colab T4, ~2x on two).  The PTX is embedded in
+libanubis_solver.so, so no CUDA toolkit is needed at run time.  Without a
+device the same scan runs on the CPU backend.  Every result is re-hashed with
+hashlib before it counts; a PTX answer that fails the check is replaced by the
+CPU answer instead of being written.
+
+Challenges are 64 random bytes (128 hex chars), which is what Anubis puts in
+randomData and exactly the prefix shape the PTX kernel hashes
+(`prefix || u32 nonce`, prefix a whole number of SHA-256 blocks).  The
+32-byte vector the console ports use is a one-block message the PTX kernel
+cannot express, so --verify-table checks that one on the CPU.
+
+Cost: one challenge needs the sum of its 32 first-hit search lengths, which is
+about 2**33 hashes and is dominated by difficulty 32.  One T4: ~3.4 s.
+So 100 challenges are minutes, 1000 about an hour, 100000 about four days --
+use --jsonl plus --resume and spread that over Colab sessions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import struct
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+BITS_MAX = 32
+GPU_MIN_DIFFICULTY = 18     # below this a CPU scan is cheaper than a GPU launch
+CHALLENGE_BYTES = 64        # Anubis randomData is 64 bytes / 128 hex chars
+
+# The 32-byte vector the DOS/PS1/PS2 ports ship (last byte 0xef -> LE nonce).
+# Verbatim from src/ms-dos/main.c and src/sony/ps2/main.c.
+TEST_VECTOR_HEX = (
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+TEST_ANSWERS = {
+    1: (1, "45468928bc0d62a4ad4edf1e001b792f263359455a18d8ccdea88ed390bb759f"),
+    2: (3, "1f880b1657ce907deae6da65f87adb412d191ef0c204433f93383d55b484d6af"),
+    3: (3, "1f880b1657ce907deae6da65f87adb412d191ef0c204433f93383d55b484d6af"),
+    4: (8, "0c824ebe7ee33821d14f18ccc20ec90c84877f86f5b4254b74ff733665e180b8"),
+    5: (40, "06d0999f12f22a98f2beab39a2bb5439b15939829211ee3b9a7064b9480d754f"),
+    6: (122, "0199f20f74552aed89bde8e6eb4c2df0d23ab89f8c9c2cdfcce1ab6688cfccf4"),
+    7: (122, "0199f20f74552aed89bde8e6eb4c2df0d23ab89f8c9c2cdfcce1ab6688cfccf4"),
+    8: (802, "0075a2713d1f712b20912ecc86e0aee3e7b4701fc95b4d2acb9df733c649816c"),
+    9: (802, "0075a2713d1f712b20912ecc86e0aee3e7b4701fc95b4d2acb9df733c649816c"),
+    10: (877, "0039a58027fe3ac22c61695aca5b55d9b4d21d8221bdc5a03140e82d5a13006e"),
+    11: (972, "001ae9378e53277b0ad06596f58765ee2d223818bfea075f45bf84aa215de189"),
+    12: (1206, "00062e31d834e96a68e8095f4ffb2dc2aa07aa92ebeef233110f9b176f3a2eee"),
+    13: (1206, "00062e31d834e96a68e8095f4ffb2dc2aa07aa92ebeef233110f9b176f3a2eee"),
+    14: (33547, "0001c3a17a85fd96d2dbd2002a22e99309a2a44d97b9aaaa76ef45cfe2e641b8"),
+    15: (33547, "0001c3a17a85fd96d2dbd2002a22e99309a2a44d97b9aaaa76ef45cfe2e641b8"),
+    16: (88446, "000081e2b0b9706220737407c47baa30470ac4f670ae1b8a9c5a464e4e01bb68"),
+    17: (91880, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738"),
+    18: (91880, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738"),
+    19: (91880, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738"),
+    20: (91880, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738"),
+    21: (91880, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738"),
+    22: (91880, "0000035e8dc8ade2fcb30232d8d7c18eeed996f5a3c1c132eb5589449ca8e738"),
+    23: (21259689, "0000016094edcbc4bc8bbd2a0e4fa8daef4844afce12a434a4bda45d515026b0"),
+    24: (26992369, "0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0"),
+    25: (26992369, "0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0"),
+    26: (26992369, "0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0"),
+    27: (26992369, "0000001395051a12f6598d8f8bf6ef73bc91a0ffce1ad8a3ce5b83d78de4c4e0"),
+    28: (103494139, "000000059bc92597c96568cf4b2119e413cb36bb69c2921addfd84bc780a2835"),
+    29: (103494139, "000000059bc92597c96568cf4b2119e413cb36bb69c2921addfd84bc780a2835"),
+    30: (966232523, "0000000002fff3c25e1f08d7e56d965f9aad32353d96004d7adaf0326d86cde2"),
+    31: (966232523, "0000000002fff3c25e1f08d7e56d965f9aad32353d96004d7adaf0326d86cde2"),
+    32: (966232523, "0000000002fff3c25e1f08d7e56d965f9aad32353d96004d7adaf0326d86cde2"),
+}
+
+
+# ---------------------------------------------------------------------------
+# hashing helpers
+# ---------------------------------------------------------------------------
+
+
+def leading_zero_bits(digest: bytes) -> int:
+    n = 0
+    for byte in digest:
+        if byte == 0:
+            n += 8
+            continue
+        n += 8 - byte.bit_length()
+        break
+    return n
+
+
+def nonce_bytes(nonce: int, use_le: bool) -> bytes:
+    return int(nonce).to_bytes(4, "little" if use_le else "big")
+
+
+def digest_for(challenge: bytes, nonce: int, use_le: bool) -> bytes:
+    return hashlib.sha256(challenge + nonce_bytes(nonce, use_le)).digest()
+
+
+def use_le_for(challenge: bytes) -> bool:
+    """Anubis' rule, as anubis_solve_bits() applies it."""
+    return bool(challenge) and challenge[-1] >= 0x80
+
+
+# ---------------------------------------------------------------------------
+# SHA-256 compression, only for --selftest: proves the PTX kernel's block
+# layout (midstate(prefix64) || nonce || pad) against hashlib.
+# ---------------------------------------------------------------------------
+
+_K = (
+    0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1,
+    0x923F82A4, 0xAB1C5ED5, 0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3,
+    0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174, 0xE49B69C1, 0xEFBE4786,
+    0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+    0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147,
+    0x06CA6351, 0x14292967, 0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13,
+    0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85, 0xA2BFE8A1, 0xA81A664B,
+    0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+    0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A,
+    0x5B9CCA4F, 0x682E6FF3, 0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208,
+    0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
+)
+
+
+def _rotr(x: int, n: int) -> int:
+    return ((x >> n) | (x << (32 - n))) & 0xFFFFFFFF
+
+
+def compress(state, block: bytes):
+    w = list(struct.unpack(">16I", block))
+    for i in range(16, 64):
+        s0 = _rotr(w[i - 15], 7) ^ _rotr(w[i - 15], 18) ^ (w[i - 15] >> 3)
+        s1 = _rotr(w[i - 2], 17) ^ _rotr(w[i - 2], 19) ^ (w[i - 2] >> 10)
+        w.append((w[i - 16] + s0 + w[i - 7] + s1) & 0xFFFFFFFF)
+    a, b, c, d, e, f, g, h = state
+    for i in range(64):
+        s1 = _rotr(e, 6) ^ _rotr(e, 11) ^ _rotr(e, 25)
+        ch = (e & f) ^ ((~e) & g)
+        t1 = (h + s1 + ch + _K[i] + w[i]) & 0xFFFFFFFF
+        s0 = _rotr(a, 2) ^ _rotr(a, 13) ^ _rotr(a, 22)
+        maj = (a & b) ^ (a & c) ^ (b & c)
+        t2 = (s0 + maj) & 0xFFFFFFFF
+        h, g, f, e = g, f, e, (d + t1) & 0xFFFFFFFF
+        d, c, b, a = c, b, a, (t1 + t2) & 0xFFFFFFFF
+    return [(x + y) & 0xFFFFFFFF for x, y in zip(state, (a, b, c, d, e, f, g, h))]
+
+
+# ---------------------------------------------------------------------------
+# The library: anubis_solve_bits() and anubis_ptx_solve()
+# ---------------------------------------------------------------------------
+
+
+class Backend:
+    """CPU search plus the PTX kernel, both with every answer re-verified."""
+
+    def __init__(self, engine: str = "auto"):
+        import anubis_solver as A  # imported here so --report needs no .so
+
+        self.native = A._Native()
+        self.lib = self.native.lib
+        self.lib.anubis_sha256_midstate.argtypes = [
+            ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32)
+        ]
+        self.lib.anubis_sha256_midstate.restype = ctypes.c_int
+        self.lib.anubis_ptx_available.restype = ctypes.c_int
+        self.lib.anubis_ptx_solve.argtypes = [
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+            ctypes.c_double, ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_char), ctypes.POINTER(ctypes.c_double),
+        ]
+        self.lib.anubis_ptx_solve.restype = ctypes.c_int
+
+        available = bool(self.lib.anubis_ptx_available())
+        if engine == "gpu" and not available:
+            raise SystemExit("--engine gpu requested but anubis_ptx_available() is 0")
+        self.gpu = available and engine in ("auto", "gpu")
+        self.fallback_warned = False
+        self.ptx_info = ""
+        if available:
+            self.lib.anubis_ptx_info.restype = ctypes.c_char_p
+            self.ptx_info = (self.lib.anubis_ptx_info() or b"").decode("utf-8", "replace")
+
+    # -- GPU ------------------------------------------------------------
+    def ptx_first_nonce(self, mid, prefix_len: int, use_le: bool, difficulty: int,
+                        max_nonce: int = 0xFFFFFFFF, budget_ms: float = 0.0):
+        """Return (rc, nonce). rc 0 hit, 1 exhausted, -1 backend failure.
+
+        The kernel stores at most eight hits per launch.  A chunk of
+        2**(d-8) means the first chunk that holds a hit holds about 1/256 of
+        one, so "the smallest of the eight" is the first nonce (the chance a
+        chunk overflows the slots is ~1e-15).
+        """
+        chunk = 1 << max(12, min(24, difficulty - 8))
+        os.environ["ANUBIS_PTX_CHUNK"] = str(chunk)
+        nonce = ctypes.c_uint32(0)
+        out = ctypes.create_string_buffer(65)
+        ms = ctypes.c_double(0.0)
+        rc = self.lib.anubis_ptx_solve(
+            mid, prefix_len, 1, 1 if use_le else 0, difficulty, 1,
+            max_nonce, budget_ms, ctypes.byref(nonce),
+            ctypes.cast(out, ctypes.POINTER(ctypes.c_char)), ctypes.byref(ms),
+        )
+        return rc, nonce.value
+
+    def midstate(self, prefix: bytes):
+        mid = (ctypes.c_uint32 * 8)()
+        rc = self.lib.anubis_sha256_midstate(prefix, len(prefix), mid)
+        if rc != 0:
+            raise RuntimeError(f"anubis_sha256_midstate failed: {rc}")
+        return mid
+
+    # -- CPU ------------------------------------------------------------
+    def cpu_first_nonce(self, challenge_hex: str, difficulty: int) -> int:
+        """threads=1: the batch lanes cover consecutive nonces in order, so
+        this is the true first nonce, not just the first one found."""
+        nonce, _hex, _ms = self.native.solve_bits(challenge_hex, difficulty, 1, 0.0)
+        return nonce
+
+
+# ---------------------------------------------------------------------------
+# One challenge -> the 32 (nonce, response) rows
+# ---------------------------------------------------------------------------
+
+
+def repeat_groups(table: dict, max_difficulty: int):
+    """[(first_difficulty, last_difficulty, nonce), ...]"""
+    groups, d = [], 1
+    while d <= max_difficulty:
+        end = d
+        while end < max_difficulty and table[end + 1] == table[d]:
+            end += 1
+        groups.append((d, end, table[d]))
+        d = end + 1
+    return groups
+
+
+def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
+                check_minimal: bool = False, log=None):
+    use_le = use_le_for(challenge)
+    hex_challenge = challenge.hex()
+    gpu_ok = backend.gpu and len(challenge) % 64 == 0
+    mid = backend.midstate(challenge) if gpu_ok else None
+
+    table, zeros, response = {}, {}, {}
+    for d in range(1, max_difficulty + 1):
+        nonce, source = None, "cpu"
+        if gpu_ok and d >= GPU_MIN_DIFFICULTY:
+            rc, candidate = backend.ptx_first_nonce(mid, len(challenge), use_le, d)
+            if rc == 0:
+                nonce, source = candidate, "ptx"
+            else:
+                if not backend.fallback_warned:
+                    print("  note: anubis_ptx_solve returned no hit; "
+                          "falling back to the CPU for this and later rows")
+                    backend.fallback_warned = True
+        if nonce is None:
+            nonce = backend.cpu_first_nonce(hex_challenge, d)
+
+        digest = digest_for(challenge, nonce, use_le)
+        bits = leading_zero_bits(digest)
+        if bits < d:
+            # a GPU answer that does not verify is replaced, never written
+            if source == "ptx":
+                print(f"  note: PTX nonce {nonce} failed verification at d={d}; "
+                      "using the CPU answer")
+                backend.fallback_warned = True
+                nonce = backend.cpu_first_nonce(hex_challenge, d)
+                digest = digest_for(challenge, nonce, use_le)
+                bits = leading_zero_bits(digest)
+                source = "cpu"
+            if bits < d:
+                raise RuntimeError(f"no valid nonce for difficulty {d}")
+
+        if check_minimal and source == "ptx" and nonce > 0:
+            rc, smaller = backend.ptx_first_nonce(
+                mid, len(challenge), use_le, d, max_nonce=nonce - 1)
+            while rc == 0 and smaller < nonce:
+                nonce = smaller
+                digest = digest_for(challenge, nonce, use_le)
+                bits = leading_zero_bits(digest)
+                if nonce == 0:
+                    break
+                rc, smaller = backend.ptx_first_nonce(
+                    mid, len(challenge), use_le, d, max_nonce=nonce - 1)
+            if rc == 0:
+                raise RuntimeError(f"could not prove minimality at difficulty {d}")
+
+        table[d], zeros[d], response[d] = nonce, bits, digest.hex()
+        if log:
+            log(f"    d={d:2d} nonce={nonce:<12d} {source:<3s} "
+                f"zeros={bits:2d} {digest.hex()}")
+    return table, zeros, response, use_le
+
+
+# ---------------------------------------------------------------------------
+# Modes
+# ---------------------------------------------------------------------------
+
+
+def verify_table(backend: Backend, max_difficulty: int) -> bool:
+    challenge = bytes.fromhex(TEST_VECTOR_HEX)
+    use_le = use_le_for(challenge)
+    print(f"challenge {TEST_VECTOR_HEX}")
+    print(f"use_le={int(use_le)}  difficulty 1..{max_difficulty}")
+    print("a 32-byte challenge is one SHA-256 block the PTX kernel cannot hash, "
+          "so this scan is on the CPU")
+    bad, t_start = 0, time.time()
+    for d in range(1, max_difficulty + 1):
+        t0 = time.time()
+        nonce = backend.cpu_first_nonce(TEST_VECTOR_HEX, d)
+        digest = digest_for(challenge, nonce, use_le)
+        claimed_nonce, claimed_hex = TEST_ANSWERS[d]
+        ok = nonce == claimed_nonce and digest.hex() == claimed_hex
+        bad += not ok
+        print(f"  d={d:2d} nonce={nonce:<12d} zeros={leading_zero_bits(digest):2d} "
+              f"{'PASS' if ok else 'FAIL expected ' + str(claimed_nonce)} "
+              f"({time.time() - t0:.1f}s)")
+        sys.stdout.flush()
+    print(f"table: {'PASS' if not bad else f'FAIL ({bad} entries)'} "
+          f"in {time.time() - t_start:.0f}s")
+    return bad == 0
+
+
+def probe(backend: Backend, difficulty: int = 20) -> None:
+    challenge = hashlib.sha256(b"repeat-check probe").digest()       # 32 bytes
+    challenge += hashlib.sha256(b"repeat-check probe 2").digest()    # 64 bytes
+    use_le = use_le_for(challenge)
+    print(f"engine        : {'gpu' if backend.gpu else 'cpu'}")
+    if backend.ptx_info:
+        print(f"ptx           : {backend.ptx_info}")
+    print(f"backends      : {', '.join(backend.native.backends_available())}")
+    print(f"default thr   : {backend.native.default_threads()}")
+    print(f"challenge     : {challenge.hex()}  use_le={int(use_le)}")
+    t0 = time.time()
+    if backend.gpu:
+        mid = backend.midstate(challenge)
+        rc, nonce = backend.ptx_first_nonce(mid, len(challenge), use_le, difficulty)
+        dt = time.time() - t0
+        ok = leading_zero_bits(digest_for(challenge, nonce, use_le)) >= difficulty
+        print(f"ptx d={difficulty:<2d}      : rc={rc} nonce={nonce} "
+              f"{dt:.2f}s ~{nonce / max(dt, 1e-9) / 1e6:.0f} MH/s "
+              f"{'verified' if ok else 'DID NOT VERIFY'}")
+    else:
+        nonce = backend.cpu_first_nonce(challenge.hex(), difficulty)
+        dt = time.time() - t0
+        ok = leading_zero_bits(digest_for(challenge, nonce, use_le)) >= difficulty
+        print(f"cpu d={difficulty:<2d}      : nonce={nonce} {dt:.2f}s "
+              f"~{nonce / max(dt, 1e-9) / 1e6:.0f} MH/s "
+              f"{'verified' if ok else 'DID NOT VERIFY'}")
+
+
+def selftest(backend: Backend) -> bool:
+    """Check the block layout the PTX kernel implements, against hashlib."""
+    print("selftest: SHA-256 block layout of the PTX kernel")
+    ok = True
+    challenge = bytes.fromhex(TEST_VECTOR_HEX)
+
+    for nonce, expect in ((1, "45468928bc0d62a4ad4edf1e001b792f"),
+                          (3, "1f880b1657ce907deae6da65f87adb41")):
+        got = digest_for(challenge, nonce, True).hex()
+        good = got.startswith(expect)
+        ok &= good
+        print(f"  32B nonce={nonce:<3d} {got[:32]}  {'ok' if good else 'FAIL'}")
+
+    prefix = bytes(range(64))
+    mid = backend.midstate(prefix)
+    for nonce, use_le in ((0, True), (1234567, False), (0xFFFFFFFF, True)):
+        block = bytearray(64)
+        block[0:4] = nonce_bytes(nonce, use_le)
+        block[4] = 0x80
+        block[62:64] = ((64 + 4) * 8).to_bytes(2, "big")
+        state = compress(list(mid), bytes(block))
+        got = b"".join(x.to_bytes(4, "big") for x in state).hex()
+        want = hashlib.sha256(prefix + nonce_bytes(nonce, use_le)).hexdigest()
+        good = got == want
+        ok &= good
+        print(f"  64B nonce={nonce:<10d} {'ok' if good else 'FAIL'}")
+
+    for d in (1, 2, 4, 8, 10):
+        nonce = backend.cpu_first_nonce(TEST_VECTOR_HEX, d)
+        good = nonce == TEST_ANSWERS[d][0]
+        ok &= good
+        print(f"  vector d={d:<2d} nonce={nonce:<6d} {'ok' if good else 'FAIL'}")
+
+    print("selftest:", "PASS" if ok else "FAIL")
+    return ok
+
+
+def random_challenges(seed: int, count: int, size: int):
+    """Deterministic challenge i, so a resumed run sees the same rows."""
+    for i in range(count):
+        material = hashlib.sha256(f"repeat-check:{seed}:{i}".encode()).digest()
+        out = bytearray()
+        counter = 0
+        while len(out) < size:
+            out += hashlib.sha256(material + counter.to_bytes(4, "big")).digest()
+            counter += 1
+        yield i, bytes(out[:size])
+
+
+def load_done(path: str) -> set:
+    done = set()
+    if path and os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    done.add(json.loads(line)["challenge"])
+                except (ValueError, KeyError):
+                    continue
+    return done
+
+
+def row_text(groups) -> str:
+    parts = [f"[{a}-{b}] nonce={n}" for a, b, n in groups if b > a]
+    return "  ".join(parts) if parts else "(no repeats)"
+
+
+def run_random(backend: Backend, args) -> int:
+    done = load_done(args.jsonl) if args.resume else set()
+    if done:
+        print(f"resume: {len(done)} challenges already in {args.jsonl}")
+
+    out = open(args.jsonl, "a", encoding="utf-8") if args.jsonl else None
+    total_pairs = total_repeats = done_count = 0
+    lengths: dict = {}
+    per_diff = [0] * (args.max_difficulty + 1)
+    t_start = time.time()
+
+    for i, challenge in random_challenges(args.seed, args.challenges,
+                                          args.challenge_bytes):
+        if challenge.hex() in done:
+            continue
+        t0 = time.time()
+        table, _zeros, response, use_le = build_table(
+            backend, challenge, args.max_difficulty, args.check_minimal,
+            log=(lambda s: print(s)) if args.verbose else None)
+        groups = repeat_groups(table, args.max_difficulty)
+        repeats = sum(b - a for a, b, _n in groups)
+        for a, b, _n in groups:
+            lengths[b - a + 1] = lengths.get(b - a + 1, 0) + 1
+        for d in range(2, args.max_difficulty + 1):
+            if table[d] == table[d - 1]:
+                per_diff[d] += 1
+        total_repeats += repeats
+        total_pairs += args.max_difficulty - 1
+        done_count += 1
+
+        print(f"#{i:06d} {challenge.hex()[:16]}..  repeats={repeats:2d}/"
+              f"{args.max_difficulty - 1}  {row_text(groups)}  "
+              f"{time.time() - t0:5.1f}s")
+        sys.stdout.flush()
+
+        if out:
+            out.write(json.dumps({
+                "index": i,
+                "challenge": challenge.hex(),
+                "use_le": use_le,
+                "max_difficulty": args.max_difficulty,
+                "table": {str(d): [table[d], response[d]] for d in table},
+                "groups": [[a, b] for a, b, _n in groups],
+                "repeats": repeats,
+            }) + "\n")
+            out.flush()
+
+        avg = (time.time() - t_start) / done_count
+        print(f"         {avg:.2f}s/challenge, "
+              f"{(args.challenges - i - 1) * avg / 60:.1f} min left")
+
+    if out:
+        out.close()
+
+    print()
+    print(f"challenges        : {done_count}")
+    print(f"adjacent repeats  : {total_repeats}/{total_pairs} = "
+          f"{100.0 * total_repeats / max(total_pairs, 1):.2f}%  (theory 50%)")
+    print("run length        : observed vs theory (1/2, 1/4, 1/8, ...)")
+    runs = sum(lengths.values())
+    for length in sorted(lengths)[:8]:
+        print(f"  length {length:2d}       : {lengths[length]:6d} "
+              f"({100.0 * lengths[length] / runs:5.1f}%)  "
+              f"theory {100.0 / 2 ** length:5.1f}%")
+    if done_count:
+        print("repeat rate by difficulty (d answers with the same nonce as d-1):")
+        for d in range(2, args.max_difficulty + 1):
+            print(f"  d={d:2d} {100.0 * per_diff[d] / done_count:5.1f}%  "
+                  f"({per_diff[d]}/{done_count})")
+    return 0
+
+
+def report(path: str) -> int:
+    """Re-read a JSONL written by --jsonl and show the repeats, no hashing."""
+    rows, bad = [], 0
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                bad += 1
+
+    total_pairs = total_repeats = 0
+    lengths: dict = {}
+    per_diff: dict = {}
+    for rec in rows:
+        maxd = rec["max_difficulty"]
+        table = {int(d): v[0] for d, v in rec["table"].items()}
+        groups = repeat_groups(table, maxd)
+        repeats = sum(b - a for a, b, _n in groups)
+        for a, b, _n in groups:
+            lengths[b - a + 1] = lengths.get(b - a + 1, 0) + 1
+        for d in range(2, maxd + 1):
+            per_diff[d] = per_diff.get(d, 0) + (table[d] == table[d - 1])
+        total_repeats += repeats
+        total_pairs += maxd - 1
+        print(f"#{rec.get('index', 0):06d} {rec['challenge'][:16]}..  "
+              f"repeats={repeats:2d}/{maxd - 1}  {row_text(groups)}")
+
+    print()
+    print(f"challenges        : {len(rows)}" + (f"  ({bad} unreadable lines)" if bad else ""))
+    if not rows:
+        return 1
+    print(f"adjacent repeats  : {total_repeats}/{total_pairs} = "
+          f"{100.0 * total_repeats / max(total_pairs, 1):.2f}%  (theory 50%)")
+    runs = sum(lengths.values())
+    for length in sorted(lengths)[:8]:
+        print(f"  run length {length:2d}  : {lengths[length]:6d} "
+              f"({100.0 * lengths[length] / runs:5.1f}%)  "
+              f"theory {100.0 / 2 ** length:5.1f}%")
+    print("repeat rate by difficulty:")
+    for d in sorted(per_diff):
+        print(f"  d={d:2d} {100.0 * per_diff[d] / len(rows):5.1f}%  "
+              f"({per_diff[d]}/{len(rows)})")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="repeated nonces across difficulties 1..32 of one challenge")
+    ap.add_argument("--challenges", type=int, default=100,
+                    help="random challenges to solve (default 100; 10..100000)")
+    ap.add_argument("--max-difficulty", type=int, default=BITS_MAX,
+                    help="highest difficulty in bits (default 32)")
+    ap.add_argument("--challenge-bytes", type=int, default=CHALLENGE_BYTES,
+                    help="randomData size (default 64; the PTX kernel needs a "
+                         "multiple of 64 and Anubis sends 64)")
+    ap.add_argument("--seed", type=int, default=0xA5B15,
+                    help="challenge generator seed (default 0xA5B15)")
+    ap.add_argument("--engine", choices=("auto", "gpu", "cpu"), default="auto",
+                    help="auto uses anubis_ptx_solve when a device is present")
+    ap.add_argument("--jsonl", help="append one JSON line per challenge; also "
+                                    "the checkpoint for --resume")
+    ap.add_argument("--resume", action="store_true",
+                    help="skip the challenges already in --jsonl")
+    ap.add_argument("--report", metavar="JSONL",
+                    help="show the repeats of an existing --jsonl file")
+    ap.add_argument("--check-minimal", action="store_true",
+                    help="prove every PTX first hit is minimal (2x GPU time)")
+    ap.add_argument("--verify-table", action="store_true",
+                    help="recompute the shipped 32-byte TEST_ANSWERS table")
+    ap.add_argument("--selftest", action="store_true",
+                    help="check the SHA-256 block layout against hashlib")
+    ap.add_argument("--probe", action="store_true",
+                    help="print the backends and time one difficulty")
+    ap.add_argument("--verbose", action="store_true",
+                    help="print every difficulty row")
+    args = ap.parse_args()
+
+    if args.report:
+        return report(args.report)
+
+    backend = Backend(args.engine)
+    if backend.gpu:
+        print(f"GPU: {backend.ptx_info or 'anubis_ptx_solve'}")
+    else:
+        print("GPU: none (anubis_ptx_available() is 0); using the CPU backend")
+        print("     a full 1..32 challenge takes roughly 30-60 s here; "
+              "about 3 s on a T4")
+
+    if args.selftest:
+        return 0 if selftest(backend) else 1
+    if args.probe:
+        probe(backend)
+        return 0
+    if args.verify_table:
+        return 0 if verify_table(backend, args.max_difficulty) else 1
+
+    if args.challenge_bytes % 64 != 0 and backend.gpu:
+        print(f"warning: {args.challenge_bytes}-byte challenges are not a "
+              "multiple of 64; the PTX kernel cannot hash them, using the CPU")
+        backend.gpu = False
+
+    work = 2 ** (args.max_difficulty + 1)   # sum of the 2**d first-hit lengths
+    rate = 2.5e9 if backend.gpu else 2.3e8
+    print(f"plan: {args.challenges} x {args.challenge_bytes}-byte challenges, "
+          f"difficulty 1..{args.max_difficulty}, engine="
+          f"{'ptx' if backend.gpu else 'cpu'}")
+    print(f"      ~{work:.2e} hashes per challenge, "
+          f"~{args.challenges * work / rate / 3600:.2f} h at {rate / 1e9:.1f} GH/s")
+    return run_random(backend, args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

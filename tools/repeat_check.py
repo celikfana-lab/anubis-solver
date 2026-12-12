@@ -332,6 +332,26 @@ class Backend:
             raise RuntimeError(f"anubis_sha256_midstate failed: {rc}")
         return mid
 
+    def provenance(self) -> dict:
+        """What answered the questions, in a form a stranger can check."""
+        import hashlib as _h
+
+        lib = self.native.lib
+        path = getattr(lib, "_name", None) or getattr(lib, "name", None)
+        try:
+            with open(path, "rb") as f:          # type: ignore[arg-type]
+                digest = _h.sha256(f.read()).hexdigest()[:16]
+        except (OSError, TypeError):
+            digest = ""
+        return {
+            "engine": "ptx" if self.gpu else "cpu",
+            "ptx": self.ptx_info,
+            "lib": str(path) if path else "",
+            "lib_sha256_16": digest,
+            "backends": self.native.backends_available(),
+            "sweep": self.sweep_fn is not None,
+        }
+
     # -- one pass, all difficulties --------------------------------------
     def sweep(self, mid, prefix_len: int, use_le: bool, top_bits: int,
               max_nonce: int = 0xFFFFFFFF, min_bits: int = SWEEP_MIN_BITS):
@@ -397,7 +417,7 @@ def repeat_groups(table: dict, max_difficulty: int):
 
 
 def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
-                prove: bool = True, log=None):
+                prove: bool = True, log=None, sources: dict | None = None):
     use_le = use_le_for(challenge)
     hex_challenge = challenge.hex()
     gpu_ok = backend.gpu and len(challenge) % 64 == 0
@@ -424,7 +444,7 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
                 # the sweep covered the whole nonce space for this level
                 nonce, source, no_answer = None, "none", True
             else:
-                nonce, source = swept[d], "ptx"
+                nonce, source = swept[d], "swp"
         elif gpu_ok and d >= GPU_MIN_DIFFICULTY:
             rc, candidate, ms = backend.ptx_first_nonce(
                 mid, len(challenge), use_le, d, prove=prove)
@@ -456,7 +476,7 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
         bits = leading_zero_bits(digest)
         if bits < d:
             # a GPU answer that does not verify is replaced, never written
-            if source == "ptx":
+            if source in ("ptx", "swp"):
                 print(f"  note: PTX nonce {nonce} failed verification at d={d}; "
                       "using the CPU answer")
                 backend.gpu = False
@@ -469,6 +489,8 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
                 raise RuntimeError(f"no valid nonce for difficulty {d}")
 
         table[d], zeros[d], response[d] = nonce, bits, digest.hex()
+        if sources is not None:
+            sources[d] = source
         if log:
             log(f"    d={d:2d} nonce={nonce:<12d} {source:<3s} "
                 f"zeros={bits:2d} {digest.hex()}")
@@ -635,6 +657,21 @@ def run_random(backend: Backend, args) -> int:
     if done:
         print(f"resume: {len(done)} challenges already in {args.jsonl}")
 
+    if args.jsonl:
+        meta = args.jsonl + ".meta.json"
+        if not os.path.exists(meta):
+            prov = backend.provenance()
+            prov.update({
+                "argv": sys.argv,
+                "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "challenges": args.challenges,
+                "max_difficulty": args.max_difficulty,
+                "seed": args.seed,
+                "sweep_min_bits": SWEEP_MIN_BITS,
+            })
+            with open(meta, "w", encoding="utf-8") as f:
+                json.dump(prov, f, indent=1, sort_keys=True)
+                f.write("\n")
     out = open(args.jsonl, "a", encoding="utf-8") if args.jsonl else None
     total_pairs = total_repeats = done_count = 0
     lengths: dict = {}
@@ -648,9 +685,10 @@ def run_random(backend: Backend, args) -> int:
         if challenge.hex() in done:
             continue
         t0 = time.time()
+        src = {}
         table, _zeros, response, use_le = build_table(
             backend, challenge, args.max_difficulty, not args.no_prove,
-            log=(lambda s: print(s)) if args.verbose else None)
+            log=(lambda s: print(s)) if args.verbose else None, sources=src)
         groups = repeat_groups(table, args.max_difficulty)
         repeats = sum(b - a for a, b, _n in groups)
         for a, b, n in groups:
@@ -687,6 +725,13 @@ def run_random(backend: Backend, args) -> int:
                 "table": {str(d): [table[d], response[d]] for d in table},
                 "groups": [[a, b] for a, b, _n in groups],
                 "repeats": repeats,
+                # one letter per difficulty: p = sweep, g = per-difficulty
+                # PTX, c = CPU, - = no answer.  A row is checkable without
+                # trusting the run that wrote it.
+                "source": "".join(
+                    {"swp": "p", "ptx": "g", "cpu": "c", "none": "-"}.get(
+                        src.get(d), ".") for d in range(1, 33)),
+                "engine": "ptx" if backend.gpu else "cpu",
             }) + "\n")
             out.flush()
 

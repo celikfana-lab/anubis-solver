@@ -51,9 +51,18 @@ the statistics; --report prints them as missing.
 
 Cost: one challenge needs the sum of its 32 first-hit search lengths, which is
 about 2**33 hashes and is dominated by difficulty 32.  The default proves each
-GPU first hit with a second, capped scan (2x); --no-prove skips that.  One T4: ~3.4 s.
-So 100 challenges are minutes, 1000 about an hour, 100000 about four days --
-use --jsonl plus --resume and spread that over Colab sessions.
+GPU first hit with a second, capped scan, so it is really about 2**34 hashes:
+~7 s on one T4 at the 2.4 GH/s SPEED.md measures for a sustained scan, not the
+3.4 s the expected-value sum suggests.  The ~37% of challenges with no
+difficulty-32 answer pay a further 2**32 hashes, because the GPU has to exhaust
+the whole nonce space to know there is nothing there.  On top of that the
+scans are broken into launches of ANUBIS_PTX_CHUNK nonces (the loader's
+default 2**22): use --chunk 16777216, the value SPEED.md's sustained number was
+measured with, to spend a quarter as many sync round trips.
+
+So 10 challenges are a few minutes on one T4, 100 are tens of minutes, 1000
+about three hours, 100000 about two weeks -- use --jsonl plus --resume and
+spread that over Colab sessions.
 """
 
 from __future__ import annotations
@@ -74,6 +83,7 @@ if ROOT not in sys.path:
 BITS_MAX = 32
 GPU_MIN_DIFFICULTY = 18     # below this a CPU scan is cheaper than a GPU launch
 CHALLENGE_BYTES = 64        # Anubis randomData is 64 bytes / 128 hex chars
+CHUNK = 0                   # --chunk: nonces per launch, 0 = the loader default
 
 # The 32-byte vector the DOS/PS1/PS2 ports ship (last byte 0xef -> LE nonce).
 # Verbatim from src/ms-dos/main.c and src/sony/ps2/main.c.
@@ -229,10 +239,15 @@ class Backend:
                       max_nonce: int = 0xFFFFFFFF, budget_ms: float = 0.0):
         """Return (rc, nonce, ms). rc 0 hit, 1 exhausted, -1 backend failure.
 
-        No ANUBIS_PTX_CHUNK override here: the loader's 2**22 default is the
-        value the repo's own benchmarks and tests drive.
+        ANUBIS_PTX_CHUNK sizes one launch: the loader reads it per call, so
+        --chunk takes effect here and nowhere else.  0 leaves the loader's
+        2**22 default, which is 4x more sync round trips than the sustained
+        benchmark in SPEED.md uses (it sets 2**24).
         """
-        os.environ.pop("ANUBIS_PTX_CHUNK", None)
+        if CHUNK:
+            os.environ["ANUBIS_PTX_CHUNK"] = str(CHUNK)
+        else:
+            os.environ.pop("ANUBIS_PTX_CHUNK", None)
         nonce = ctypes.c_uint32(0)
         out = ctypes.create_string_buffer(65)
         ms = ctypes.c_double(0.0)
@@ -251,11 +266,18 @@ class Backend:
         this nonce?" until the answer is no.  That proof does not depend on
         how many hits a launch can store, which is the one part of the
         loader's contract that is easy to get wrong.
+
+        rc=1 therefore always means the whole u32 nonce space was scanned and
+        holds no answer: from difficulty 29 on the 8x cap is already the whole
+        space, and a retry there would scan the identical range a second time
+        for nothing.
         """
-        cap = min(0xFFFFFFFF, 8 * (1 << difficulty))
+        full = 0xFFFFFFFF
+        cap = min(full, 8 * (1 << difficulty))
         rc, nonce, ms = self.ptx_any_nonce(mid, prefix_len, use_le, difficulty, cap)
-        if rc != 0:
-            rc, nonce, ms = self.ptx_any_nonce(mid, prefix_len, use_le, difficulty)
+        if rc != 0 and cap < full:
+            # the cap ran out, not the nonce space: ask again without one
+            rc, nonce, ms = self.ptx_any_nonce(mid, prefix_len, use_le, difficulty, full)
         if rc != 0:
             return rc, None, ms
         while prove and nonce > 0:
@@ -319,24 +341,26 @@ def build_table(backend: Backend, challenge: bytes, max_difficulty: int,
 
     table, zeros, response = {}, {}, {}
     for d in range(1, max_difficulty + 1):
-        nonce, source = None, "cpu"
+        nonce, source, no_answer = None, "cpu", False
         if gpu_ok and d >= GPU_MIN_DIFFICULTY:
             rc, candidate, ms = backend.ptx_first_nonce(
                 mid, len(challenge), use_le, d, prove=prove)
             if rc == 0:
                 nonce, source = candidate, "ptx"
             elif rc == 1:
-                # rc=1 after the full-range retry means the whole u32 nonce
-                # space has no answer.  For difficulty 32 that is normal
-                # (~37% of challenges), for lower d it is vanishingly rare.
-                nonce, source = None, "none"
+                # rc=1 means the whole u32 nonce space was scanned.  For
+                # difficulty 32 that is normal (~37% of challenges), for lower
+                # d it is rare.  Re-scanning those 2**32 nonces on one CPU
+                # thread would cost tens of seconds and could not find
+                # anything the GPU just missed, so do not.
+                nonce, source, no_answer = None, "none", True
             else:
                 # rc=-1: a launch or copy failed.  Stop paying for that.
                 print(f"  note: anubis_ptx_solve returned rc={rc} after "
                       f"{ms:.0f} ms at d={d}; switching this run to the CPU")
                 backend.gpu = False
                 gpu_ok = False
-        if nonce is None:
+        if nonce is None and not no_answer:
             nonce = backend.cpu_first_nonce(hex_challenge, d)
 
         if nonce is None:               # the whole u32 space, and nothing
@@ -668,6 +692,10 @@ def main() -> int:
     ap.add_argument("--no-prove", action="store_true",
                     help="skip the capped rescan that proves each PTX first "
                          "hit is minimal (faster; relies on <=8 hits per launch)")
+    ap.add_argument("--chunk", type=int, default=0, metavar="NONCES",
+                    help="nonces per PTX launch (default: the loader's 2**22; "
+                         "2**24 = 16777216 is what SPEED.md's rate was measured "
+                         "with, and costs 4x fewer sync round trips)")
     ap.add_argument("--verify-table", action="store_true",
                     help="recompute the shipped 32-byte TEST_ANSWERS table")
     ap.add_argument("--selftest", action="store_true",
@@ -680,6 +708,9 @@ def main() -> int:
 
     if args.report:
         return report(args.report)
+
+    global CHUNK
+    CHUNK = args.chunk
 
     backend = Backend(args.engine)
     if backend.gpu:
@@ -707,8 +738,15 @@ def main() -> int:
     print(f"plan: {args.challenges} x {args.challenge_bytes}-byte challenges, "
           f"difficulty 1..{args.max_difficulty}, engine="
           f"{'ptx' if backend.gpu else 'cpu'}")
+    if not args.no_prove:
+        work *= 2                          # every first hit is proved minimal
     print(f"      ~{work:.2e} hashes per challenge, "
           f"~{args.challenges * work / rate / 3600:.2f} h at {rate / 1e9:.1f} GH/s")
+    if backend.gpu and 8 * (1 << args.max_difficulty) > 0xFFFFFFFF:
+        # 37% of challenges have no 32-bit hit at all; proving that costs the
+        # whole space once per challenge, on top of the sum above.
+        print(f"      plus ~{0.37 * 2 ** 32:.2e} hashes when d={args.max_difficulty} "
+              f"has no answer at all (about 37% of challenges)")
     return run_random(backend, args)
 
 

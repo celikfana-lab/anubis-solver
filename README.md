@@ -742,6 +742,11 @@ src/brainfuck/             SHA-256 as a generated Brainfuck program (bit cells,
                            with a built-in Anubis nonce search; ~307 MB of BF,
                            ~38 ms/hash, corrected against hashlib; see
                            src/brainfuck/README.md
+src/dna/                   SHA-256 as a DNA strand-displacement threshold
+                           circuit: 661,996 gates over 663,086 unique 20-nt
+                           domains, executed in silico by `simdna` with a
+                           64-lane Anubis search; ideal threshold semantics,
+                           verified against hashlib; see src/dna/README.md
 src/ms-dos/                the solver on MS-DOS: 16-bit real mode, VGA mode 13h,
                            the PS1/PS2 320-wide UI as rectangles and an 8x8
                            font, one-block SHA-256, Open Watcom build; see

@@ -121,6 +121,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/espressif/s3/` | the solver on an ESP32-S3: ESP-IDF, UART line protocol, the SHA accelerator in Typical SHA mode, progress logs and a full solved-challenge JSON; `make hosttest` runs the core KATs on the host |
 | `src/malbolge/` | SHA-256 in the Malbolge20 C subset plus `fast20`, an x86-64 Malbolge20 engine; `make check` runs the native known answers, `make bench` compares against the vendored reference interpreter in `3rd_party/malbolge20-interpreter/` |
 | `src/brainfuck/` | SHA-256 as a generated Brainfuck program plus `fastbf`, a run-length engine with an Anubis nonce search; `make check` verifies digests and searches against hashlib |
+| `src/dna/` | SHA-256 as a DNA strand-displacement threshold circuit (`gen_dna.py`, 661,996 gates over unique 20-nt domains) plus `simdna`, a 64-lane in-silico test-tube simulator with an Anubis nonce search; `make check` verifies domains, digests and searches against hashlib |
 | `include/anubis-solver.h` | public C/C++ header — keep in sync with exports |
 | `anubis_solver.py` | Python library, requests client, CLI |
 | `docs/` | user and developer documentation |

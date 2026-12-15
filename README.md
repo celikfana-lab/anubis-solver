@@ -428,6 +428,7 @@ results that came out negative.
 | Gate server footprint | **~21x less RAM** (2.1 vs 44-46 MB), ~1.9x less CPU per request | `python3 tools/bench-server-resources.py` |
 | Client memory | wasm kernel 0.13 MiB vs Anubis's 1.06 MiB | `node tools/bench-client-resources.mjs` |
 | SHA-256 in pure Scratch blocks | **25 H/s** interpreted, **1,708 H/s** in TurboWarp — difficulty 20 solved in 9m56s, difficulty 21 in ~20.5 min | `cd scratch && make test` |
+| Solver in raw CPython 3.15 bytecode | **1.4 kH/s** scalar SHA-256, **~57 kH/s** 64-lane packed SHA-256 solve, **2.7 kH/s** fast, **2.8 kH/s** HashX, **0.59 kH/s** meatrider, Argon2id ~20-26 s/hash | `cd src/python && make bench PYTHON=/path/to/cpython315/python` |
 | `meatrider` (SHA-256d, Bitcoin header) | **0.91 MHash/s** native one core, **0.76-1.04 MHash/s** in wasm — two compressions per hash, no SHA-NI path | `python3 tools/bench_tiers.py --reps 5`, `node wasm/verify-meatrider.mjs` |
 | `tensor-v` server audit | **3.6 ms** at difficulty 16, against 538 ms of client wasm commit (~1:150) | `python3 tools/bench_tensor_v.py` |
 | The wall, end to end | six server x client combinations | `node tools/bench-endtoend.mjs` |
@@ -747,6 +748,14 @@ src/dna/                   SHA-256 as a DNA strand-displacement threshold
                            domains, executed in silico by `simdna` with a
                            64-lane Anubis search; ideal threshold semantics,
                            verified against hashlib; see src/dna/README.md
+src/python/                the solver as raw CPython 3.15 bytecode: a
+                           sourceless `anubis315.pyc` hand-assembled by
+                           `asm315.py` (opcodes + inline caches, no solver .py),
+                           with SHA-256/fast/slow/meatrider (64-lane big-int
+                           packing), HashX (BLAKE2b + SipHash + program
+                           generator + VM) and Argon2id (BLAKE2b + BlaMka
+                           fill) from scratch; needs CPython 3.15 to build/run;
+                           see src/python/README.md
 src/ms-dos/                the solver on MS-DOS: 16-bit real mode, VGA mode 13h,
                            the PS1/PS2 320-wide UI as rectangles and an 8x8
                            font, one-block SHA-256, Open Watcom build; see

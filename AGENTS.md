@@ -122,6 +122,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/malbolge/` | SHA-256 in the Malbolge20 C subset plus `fast20`, an x86-64 Malbolge20 engine; `make check` runs the native known answers, `make bench` compares against the vendored reference interpreter in `3rd_party/malbolge20-interpreter/` |
 | `src/brainfuck/` | SHA-256 as a generated Brainfuck program plus `fastbf`, a run-length engine with an Anubis nonce search; `make check` verifies digests and searches against hashlib |
 | `src/dna/` | SHA-256 as a DNA strand-displacement threshold circuit (`gen_dna.py`, 661,996 gates over unique 20-nt domains) plus `simdna`, a 64-lane in-silico test-tube simulator with an Anubis nonce search; `make check` verifies domains, digests and searches against hashlib |
+| `src/python/` | the solver as raw CPython 3.15 bytecode: a sourceless `anubis315.pyc` assembled by `asm315.py` from generated opcodes (no solver `.py`), with SHA-256/fast/slow/meatrider (64-lane big-int packing), HashX (BLAKE2b + SipHash + generated 512-instruction VM) and Argon2id (BLAKE2b + BlaMka fill) from scratch; `make check` needs CPython 3.15 and verifies against hashlib/the C library |
 | `include/anubis-solver.h` | public C/C++ header — keep in sync with exports |
 | `anubis_solver.py` | Python library, requests client, CLI |
 | `docs/` | user and developer documentation |

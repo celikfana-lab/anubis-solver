@@ -42,6 +42,7 @@ between algorithms is what matters.
 | `fast`, `slow` (pure JS, browser) | ~0.36 M/s |
 | `sha256` (Scratch blocks, TurboWarp) | ~1.7 k/s | the same tier written in Scratch blocks; 410,000x below the TPU kernel — see [SHA-256 in Scratch blocks](#sha-256-in-scratch-blocks-the-slow-end) |
 | `sha256` (Brainfuck, `src/brainfuck`) | **~30 H/s** | 306.9 MB of generated Brainfuck, 9.0M tokens; 30-38 ms per 68-byte hash on the same i7, ~57x slower than the Scratch project — see [SHA-256 in Brainfuck](#sha-256-in-brainfuck-the-other-slow-end) |
+| solver as raw CPython 3.15 bytecode (`src/python`) | **~111 k/s** 64-lane `sha256` solve, 3.2 k/s `fast`, 3.0 k/s `hashx`, 0.81 k/s `meatrider`, ~0.05/s `argon2id` | hand-assembled 3.15 bytecode (26 base opcodes, correct cache slots); same source compiled by CPython measured at parity — see [raw CPython 3.15 bytecode](#raw-cpython-315-bytecode-the-same-source-without-the-compiler) |
 | `sha256` (PlayStation 1, 33 MHz MIPS R3000A) | **3.8 k/s** | real PAL console, 2 MB RAM, one 64-byte block per candidate; see [SHA-256 on a PlayStation 1](#sha256-on-a-playstation-1-the-slow-end-with-a-controller) |
 | `sha256` (DuckStation, software renderer) | 4.6 k/s | the same binary in an emulator: **20% faster than the console**, because the number is host-bound |
 | `sha256` (ESP32-S3, SHA accelerator, H0-only scan) | **372.5 k/s** | 240 MHz LX7 + the S3 SHA block engine, one 64-byte block per candidate; 237.3 k/s when the full digest is read. See [SHA-256 on an ESP32-S3](#sha256-on-an-esp32-s3-the-one-block-hardware-engine) |
@@ -1049,6 +1050,68 @@ cd src/brainfuck && make bench      # 20 hashes through the engine
 head -c 68 /dev/zero | ./src/brainfuck/fastbf src/brainfuck/sha256.b | xxd -p -c 256
 ```
 
+
+## Raw CPython 3.15 bytecode (the same source without the compiler)
+
+`src/python/` is the solver as raw CPython 3.15 bytecode: a sourceless
+`anubis315.pyc` assembled by `asm315.py` from opcodes, inline cache slots,
+`EXTENDED_ARG`s and constant tables. It implements `sha256`/`wasm-sha256`,
+`fast`/`slow`, `meatrider`, `hashx` and `argon2id` from scratch (no
+`hashlib`/`libanubis_solver.so` in the runtime path), including BLAKE2b,
+SipHash, the HashX program generator + VM, and Argon2id's BlaMka memory fill.
+
+To separate "hand-written bytecode" from "the algorithm got optimised", two
+normal Python source versions live in `src/python/pysrc/`:
+
+- `anubis_pure.py` — readable loop-based Python with scalar 32/64-bit words
+- `anubis_text.py` — the exact optimized source the bytecode was assembled
+  from, compiled by CPython's own compiler (same unrolled rounds and 64-lane
+  packing)
+
+Measured 2026-12-15 with CPython 3.15.3+dev built from the local `cpython`
+checkout on the i7-1260P, one core, `cd src/python && make compare` (best of
+3 interleaved repetitions for short workloads; Argon2id is one hash per
+implementation because it takes ~20 s):
+
+| workload | bytecode | text-py | pure-py | bytecode vs pure | bytecode vs text |
+|---|---:|---:|---:|---:|---:|
+| `sha256_hash` | 1,754 H/s | 1,757 H/s | 1,503 H/s | 1.17x | 1.00x |
+| `sha256_solve` (64-lane, 4096 nonces) | 110,667 H/s | 109,996 H/s | 1,376 H/s | **80.4x** | 1.01x |
+| `fast_hash` | 3,235 H/s | 3,057 H/s | 2,582 H/s | 1.25x | 1.06x |
+| `meatrider_hash` | 810 H/s | 812 H/s | 656 H/s | 1.24x | 1.00x |
+| `hashx_hash` | 2,997 H/s | 2,713 H/s | 2,867 H/s | 1.05x | 1.10x |
+| `argon2id` (one hash) | 18.7 s | 18.6 s | 28.8 s | 1.54x | 0.99x |
+
+What this says, without rounding in our favour:
+
+- **Hand-assembled bytecode is not faster than CPython's compiler on the same
+  source.** It is at parity (0.99-1.10x, inside the ±10 % noise of this
+  powersave laptop). CPython 3.15 already emits borrowed fast locals and
+  superinstructions that a conservative assembler does not.
+- The speed comes from the algorithm work, not from skipping the compiler:
+  packing 64 candidate nonces into one Python big-int with 36-bit lanes makes
+  the SHA-256/SHA-256d search **~80x faster** than the readable scalar Python
+  version. That is the same trick a SIMD kernel uses, expressed in bytecode.
+- HashX and Argon2id are close to pure Python (1.05x / 1.54x) because those
+  tiers are already loops over large state; Argon2id is dominated by 38,912
+  BlaMka block compressions. At ~19 s per hash it is a correctness tier, not a
+  practical one: a difficulty-16 challenge is ~2^16 hashes, i.e. weeks, and a
+  difficulty-24 challenge is not a human lifetime.
+- The pure scalar Argon2id is 28.8 s/hash; the bytecode's unrolled BlaMka
+  rounds shave that to ~19 s, while CPython's compiler gets the same ~19 s
+  from the text version.
+
+Reproduce:
+
+```bash
+cd src/python
+make check   PYTHON=/path/to/cpython315/python   # vectors vs hashlib + C lib; Argon2id ~20 s
+make bench   PYTHON=/path/to/cpython315/python   # quick hash-rate table
+make compare PYTHON=/path/to/cpython315/python   # the three-way table above (~1.5 min)
+```
+
+The bytecode audit in `check.py` also verifies that every emitted opcode is a
+base 3.15 opcode and that every instruction has its exact inline-cache slots.
 
 ## SHA-256 on a PlayStation 1 (the slow end, with a controller)
 

@@ -442,6 +442,154 @@ to go to the Nightshade/GLAZE maintainers or a CNA.
 
 ---
 
+## 16. Glaze 2.2 executes the targeted style cloak from the Glaze paper
+
+**The claim**, from the paper (arXiv:2302.04222v6) and from the app's name: Glaze
+2.2 style-transfers the artwork to a target style `T`, matches the cloaked image's
+features to `Phi(Omega(x, T))`, chooses `T` from the 1,119 WikiArt candidates, and
+optimises with Adam for 500 steps.
+
+**Verdict: falsified for the shipped 2.2 binary. The production optimizer is
+untargeted sign-PGD.**
+
+The recovered module constant is explicit:
+
+```python
+TARGETED = False
+```
+
+`Optimizer.__init__` defaults `is_targeted=TARGETED`, `Core.run_protection_prod`
+calls `generate_perturbation(..., target_params=None)`, and
+`generate_perturbation` only calls `get_target_image` when `self.is_targeted` is
+true. The shipped loss is
+
+```text
+loss = -|| roundtrip(x + delta) - roundtrip(x) ||
+```
+
+with `roundtrip` being VAE encode, add noise at timestep 50, VAE decode. The
+update is sign-PGD, not Adam. The paper's target pipeline is present in the
+binary as dead code: no style transfer, no BLIP/CLIP `ImageAnalyzer`, no target
+mask, and the GUI's `mode="glaze"` downloader requests only three resources
+(`base2.zip`, the SD-2.1 VAE safetensors, and `lpips_fn.p`) — never the target
+table, CLIP, BLIP, or the SD-1.5 UNet/text encoder. The `"nightshade"` mode
+only changes the post-run text file name.
+
+The settings differ in both directions too: the app's LOW/DEFAULT/HIGH LPIPS
+budgets are 0.012/0.022/0.07, so DEFAULT is *below* the paper's 0.05 while HIGH
+is above it; the step counts are 80/150/150/300 (+50 for HIGH), not Adam 500.
+At 60 MB of closed-source Windows binary, "Glaze 2.2" is not evidence that any
+given paper number describes the shipped program.
+
+**Local receipt (not committed — the decompilation contains proprietary
+implementation details):**
+`/media/miku6/kubuntu_2404/home/miku/DOWN/pyani/tmp/glaze-re/README.md`,
+against `Glaze.exe` SHA-256
+`848ff952b193ef13362ae0e9aa196673a42af5bdefed071f242a639967f0604a`
+(PyInstaller 2.1+, Python 3.11, PyQt6). This is static analysis; no
+end-to-end GPU run was performed.
+
+---
+
+## 17. Nightshade 1.1 is the implementation from the Nightshade paper
+
+**The claim**, from the app's name and arXiv:2310.13828v3: the attacker picks a
+source concept `C` and a same-category destination `A`; anchors are generated
+text-only from `"a photo of A"`; SDXL/SD-2.1 is used; optimisation is Adam for
+500 steps at LPIPS `p=0.07`.
+
+**Verdict: falsified. The shipped Nightshade 1.1 binary is the Glaze desktop
+engine with a Nightshade layer, and its target selection is a deterministic
+CLIP-neighbour lookup backed by a 178-word table.**
+
+The fingerprints are not subtle: the GUI class is still `GlazeAPP`, the logger
+is `webglaze`, the update URL is `glaze_version.json`, and the asset bundle is
+Glaze's. The Nightshade layer itself:
+
+- captions the image with BLIP on CPU, extracts nouns with NLTK, and re-ranks
+  them with CLIP to pick the **source** concept;
+- picks the **destination** with `sims.reshape(-1).argsort()[::-1][4:10]` and
+  `random.seed(678121)`; the fixed seed turns that six-candidate slice into the
+  deterministic rank-8 neighbour, not a human-chosen same-category target;
+- always builds the prompt as `"a photo of a {target}"`, including for style
+  concepts;
+- generates the target with SD 1.5 **img2img on the user's own image**
+  (`strength=0.8`, 30 steps), not text-only anchors from SDXL/SD-2.1;
+- optimises with raw-gradient PGD (100/150/300/500 steps, +200 for HIGH), not
+  Adam 500, using VAE-latent L2 plus a soft LPIPS penalty.
+
+The decrypted target table is the funniest part. It holds 178 target words,
+178×512 CLIP embeddings and 393 source→target mappings. Only 78 of the 178
+targets are ever used by those mappings; 101 are unused. The values include
+abstract words and names (`a photo of a year`, `a photo of a credit`,
+`a photo of a paul`), and `cat -> paul` is the only mapping value absent from
+the target vocabulary. Whatever the paper's results measured, it was not this
+app's target distribution. `--target` exists in the CLI but is not propagated
+by the GUI, and the target-mask code is passed `None` and never read.
+
+The public research release is not the binary either: it uses SD 2.1 txt2img,
+Linf `eps=0.04`, and a sign-step update, while the closed app uses SD 1.5
+img2img, LPIPS, and a raw-gradient clamp. It is a productised Glaze engine with
+Nightshade semantics.
+
+**Local receipt (not committed — proprietary decompilation):**
+`/media/miku6/kubuntu_2404/home/miku/DOWN/pyani/tmp/nightshade-re/README.md`,
+against `Nightshade.exe` SHA-256
+`07723b4c5890b9cd948551055e5256b58f148839d061639dec0d48367c6cd6f9`
+(63,380,224 bytes, PyInstaller, Python 3.11). Static analysis; no runtime
+execution on Windows.
+
+---
+
+## 18. They are slow because the models are big
+
+**The implicit claim**, in the UI's “Faster (5 mins)” through “Slowest (~20
+mins)” labels and in treating the runtime as the price of the paper's algorithm:
+the wall clock is a property of the model and the required optimisation.
+
+**Verdict: much of it is avoidable work the loop does to itself.**
+
+The decompiled loop in Nightshade 1.1:
+
+1. Re-encodes the **unchanging target image** through the VAE inside every
+   step and every EOT crop, with autograd enabled: 100 redundant encodes at the
+   default setting, and up to 4,200 at 500 steps + 200 HIGH × `eot=6`.
+2. Upscales the adversarial tensor to the original full resolution
+   (`resizerlarge`) and immediately downscales it to ~512 (`resizer_`) inside
+   the step/crop loop. For a 4000×3000 image those two large resizes are done
+   per crop per step and the high-resolution tensor is discarded.
+3. Calls `torch.autograd.grad` separately for each EOT crop (up to six VAE
+   backward passes per step at `eot=6`) instead of accumulating losses.
+4. Unloads the ~4 GB Stable Diffusion 1.5 pipeline after every image whenever
+   the GPU has ≤10 GB or the device is CPU, then reloads it for the next image.
+5. On a single image in the GUI, runs BLIP captioning synchronously on the Qt
+   thread when the image is selected, then again in `Worker`; a custom tag does
+   not skip the analysis, its result is just overwritten. `ImageAnalyzer` is
+   always CPU even when diffusion is on a GPU.
+
+Glaze 2.2 escapes some of this only because the targeted pipeline is absent
+(entry 16), not because its loop is clean: its VAE round-trip encode/noise/decode
+runs for every crop and step, it repeats the same full-resolution
+upscale/downscale, and its low-memory mode halves the crop to 256 while doubling
+`eot` (four crops for a 512×512 image).
+
+Startup is its own stall: `requests.get` in the downloader and update check has
+no timeout, `nltk.download()` runs at import, and the hard-coded mirror host is
+offline, so “Checking resources…” can look hung forever.
+
+The highest-value fixes are correspondingly boring: cache the target latent,
+delete the full-res round-trip from the loop, accumulate EOT losses into one
+backward, keep the pipeline loaded across a batch, reuse one `ImageAnalyzer`,
+and add timeouts to every network call.
+
+**Local receipt (static analysis, not a profile):**
+`/media/miku6/kubuntu_2404/home/miku/DOWN/chobore/nightshade-poc/performance-analysis.md`,
+with decompiled line references against the Nightshade 1.1 and Glaze 2.2
+artifacts. The Windows binaries were not profiled; the findings come from the
+recovered control flow and constants.
+
+---
+
 ## Rules this repository took from the above
 
 1. Count attempts, not calls. The search stops when it wins, and the count is

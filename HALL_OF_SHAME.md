@@ -369,6 +369,79 @@ not survive is the word "browser" in the claim.
 
 ---
 
+## 15. Nightshade 1.1 loads its own downloads as executable pickle
+
+**The implicit claim**, in the way the Nightshade 1.1 desktop app is distributed:
+the files it downloads into `%USERPROFILE%\.nightshade` are model/asset data, and
+loading them is just loading data. This is the app whose pitch is protecting
+artists' files from being copied or scraped.
+
+**Verdict: falsified. They are executable code fetched over plain HTTP, and
+Nightshade executes them with the user's privileges.**
+
+The decompiled Python 3.11 app reaches an unpickling primitive at four places,
+all before any shading work happens:
+
+| file | load site | trigger |
+|---|---|---|
+| `saved_params.p` | `app.py` `GlazeAPP.__init__`, `pickle.load()` | launch Nightshade |
+| `lpips_fn.p` | `opt.py` `Optimizer.__init__`, `pickle.load()` | Run Nightshade |
+| `full_asset3.p` | `utils.py` `load_pickle()`, Fernet decrypt then `pickle.loads()` | select an image |
+| `clip_model.p` | `utils.py` `CLIP.__init__`, `torch.load(..., weights_only=False)` | select one image |
+
+Pickle is an execution format, not a data format. `weights_only=False` is the
+same hole for torch checkpoints. The files come from plain HTTP URLs under
+`http://mirror.cs.uchicago.edu/fawkes/files/glaze/`; `downloader.get_file()`
+checks an MD5 only for an existing cached file before deciding to re-download,
+not for the freshly downloaded bytes. The Fernet key
+`ZmDfcTF7_60GrrY167zsiPd67pE2f0aGOv2oasOM1Pg=` is hard-coded in the client, so
+the encryption on `full_asset3.p` is obfuscation, not a signature: anyone can
+mint a valid one.
+
+**Why this is so bad, in order:**
+
+1. **A network attacker gets code execution, not a popup.** ARP-spoof the
+   gateway, redirect the target's port 80, and Nightshade's resource check
+   downloads whatever pickle the attacker serves. The payload runs inside the
+   desktop app as the logged-in Windows user, before the app has done any work.
+   The Windows PyInstaller build even bundles `_tkinter.pyd` and Tcl/Tk, so the
+   payload can draw a full GUI and run arbitrary Python without a separate
+   Python install.
+2. **The cache is user-writable and loads at startup.** `saved_params.p` is
+   unpickled the moment the app starts. A local process, a sync client, or a
+   confused deputy that can write `%USERPROFILE%\.nightshade` gets the same
+   execution. The app's own "resources" are indistinguishable from its exploit
+   payloads.
+3. **It fails the audience it is for.** Artists run Nightshade to stop their
+   work being taken. A tool that hands any same-LAN attacker arbitrary code
+   execution on their machine can lose the art, the wallet, the browser
+   credentials, or the machine itself. That is a worse deal than not running
+   it.
+4. **It is not a subtle memory-safety edge case.** The fix is not a bounds
+   check; it is "do not call pickle on downloads", plus HTTPS and, ideally,
+   signed assets. The hard-coded symmetric key is not that.
+
+The proof lives in [`src/python/nightshade-exploit/`](src/python/nightshade-exploit/):
+[`make_payload.py`](src/python/nightshade-exploit/make_payload.py) generates the
+four payloads, [`mitm_nightshade.py`](src/python/nightshade-exploit/mitm_nightshade.py)
+is the ARP-spoofing HTTP server that serves them, and
+[`README.md`](src/python/nightshade-exploit/README.md) has the LAN runbook.
+The payloads were loaded through all four paths under a
+`PyQt6.QtWidgets.QApplication` on Linux and each executed and returned a valid
+placeholder; the MITM handler served every payload byte-for-byte. The actual
+Windows `Nightshade.exe` was not run in this environment.
+
+**CVE status: none assigned.** This repository cannot allocate one, and an
+invented `CVE-2026-NNNNN` would be a lie in the same document that complains
+about other people's unsupported claims. GitHub's CNA issues CVEs through
+security advisories for code hosted on GitHub; Nightshade is distributed from
+`nightshade.cs.uchicago.edu` / `mirror.cs.uchicago.edu`, not from a Nightshade
+repository here. The request draft, CWE list and suggested CVSS vector are in
+[`CVE-REQUEST.md`](src/python/nightshade-exploit/CVE-REQUEST.md); it still has
+to go to the Nightshade/GLAZE maintainers or a CNA.
+
+---
+
 ## Rules this repository took from the above
 
 1. Count attempts, not calls. The search stops when it wins, and the count is

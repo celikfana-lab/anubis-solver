@@ -25,6 +25,8 @@ project; the import name is `anubis_solver` either way).
 
 **2.100 "AnswerCorrectlyAnswerMepleaseYouAreMyFriendArentYouContempt?2.0"** — the raw CPython 3.15 bytecode tier. `src/python/` ships a sourceless `anubis315.pyc` whose code objects are assembled directly from 3.15 opcodes, inline-cache slots, `EXTENDED_ARG`s and constant tables, with `sha256`/`wasm-sha256`, `fast`/`slow`, `meatrider`, `hashx` and `argon2id` implemented from scratch (BLAKE2b, SipHash, the HashX program generator + VM, and Argon2id's BlaMka fill). `check.py` audits every emitted opcode and cache slot and verifies vectors against hashlib, `tools/meatrider_ref.py` and the C library; `bench_compare.py` compares the bytecode with a readable pure-Python implementation and with the same source compiled by CPython. The bytecode is at parity with CPython's compiler on identical source; the 64-lane packed SHA-256/SHA-256d search is ~80x the readable scalar Python version. [SPEED.md](SPEED.md) has the three-way table.
 
+**Also in this tree:** `src/ddlc/` is a live memory debugger for the 32-bit Windows Doki Doki Literature Club 1.1.1 running under Wine. It injects a payload into the running game's Python 2.7 without touching game files; at Sayori's `Haaahhh...haaahhh...` line the anti-anti-ai mascot takes over as Piret, solves an Anubis `sha256` challenge with a live `[####...----]` progress bar and ETA inside the dialogue box, and prints the solved digest. See [src/ddlc/README.md](src/ddlc/README.md).
+
 The previous release, **2.95 "IThinkMyParrentsAreAbusiveIFeelHorribleButAtleastIHaveIntelI350T2V2_2.0"**, was the Old 3DS port. A bare-metal FIRM for the Old 3DS / Old 3DS XL / 2DS: no libctru, no 3DSX, no Luma. The ARM9 drives the `0x1000A000` SHA engine on odd nonces and the ARM11 core runs software SHA-256 on the even ones; hits cross an AXI WRAM mailbox and every candidate is re-hashed by the portable core before it is accepted. `X` switches the ARM9 from the engine to CPU-only software. The top LCD shows the anti-anti-ai mascot and the bottom LCD is a 40x30 console with a 4x4 hex keyboard, the 64-digit challenge and separate total/ARM11/ARM9 rates; the built-in vector finds nonce 1206. The ARM9 section loads at `0x08006000`, which is what makes fastboot3DS accept the FIRM (its earlier `0x08000000` layout returned error -15). Both `tools/mkfirm.py` and Luma's `firmtool` path pack it. First hardware boot: **92,766 H/s** total on an Old 3DS XL; [SPEED.md](SPEED.md) does not have a 3DS tier yet.
 
 The previous release, **2.90 "ScottIsAnFuckingCryBabyWhoCrysOverThierParrentsInPiecesWhenTheyScammedMeOutOf16Bucks?2.0"**, was the ESP32-S3 port. A `sha256` solver in plain C on ESP-IDF, driving the S3's SHA accelerator in Typical SHA mode, with a UART/USB line protocol, one-second progress logs, and a final JSON carrying the whole solved challenge. On the DevKitC-1 used for bring-up the H0-only scan holds **372.5 kH/s** for a sustained 5 seconds (237.3 kH/s when the full digest is read), 8.3x the 44.7 kH/s software fallback; a live difficulty-16 solve is hashlib-verified. The SHA register interface is little-endian and the driver byte-swaps both sides; `SHADBG` exists because that cost a bring-up cycle. [SPEED.md](SPEED.md) has the tier table.
@@ -777,6 +779,13 @@ src/intel/xe/              Intel Xe (gen12lp) assembly for the SHA-256 kernel,
 src/nvidia/sass/           NVIDIA SASS for the Tesla T4 SHA-256 kernel, and the
                            Kaggle job that produces and benchmarks it; see
                            src/nvidia/sass/README.md
+src/ddlc/                  live memory debugger for the 32-bit Windows Doki Doki
+                           Literature Club 1.1.1 under Wine: injects into the
+                           running game's Python 2.7, hooks Sayori's line, replaces
+                           her with the anti-anti-ai mascot (Piret), solves an Anubis
+                           sha256 challenge with an in-dialogue ASCII progress bar and
+                           ETA, and prints the solved digest; no game files are
+                           modified; see src/ddlc/README.md
 third_party/argon2/      reference Argon2id (CC0-1.0 / Apache-2.0)
 tests/                   unit, local end-to-end, version matrix, CVE harness
 examples/                samples in every supported language + run_all.sh

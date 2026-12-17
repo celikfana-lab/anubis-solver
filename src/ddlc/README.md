@@ -24,8 +24,9 @@ player through the Anubis `sha256` challenge:
    ```
 
    plus the difficulty on the first line.
-5. On a hit Piret says `done! your HEX code is <challenge+nonce>` and Sayori is
-   restored where she was.
+5. On a hit Piret says `done! your HEX code is <solved sha256 digest>` (the
+   64-hex hash with its leading zero bits) and Sayori is restored where she
+   was.
 
 ```
 DDLC.exe --(live hook)--> Sayori line
@@ -36,7 +37,7 @@ DDLC.exe --(live hook)--> Sayori line
                               |
                               +--> [############--------] progress + ETA
                               |
-                              +--> challenge+nonce, Sayori restored
+                              +--> solved digest, Sayori restored
 ```
 
 ## Usage
@@ -74,7 +75,7 @@ and the same file can be run with the game's Python 2.7 under Wine.
 |---|---|
 | `CartmanKidnapsAllNonGingerKidsBecuaseTheyPaintedMySkinPale.py` | Linux-side launcher: finds DDLC, the Wine prefix, `python27.dll` and injects the payload |
 | `inject_wine.py` | Python 2.7/Win32 injector run by the game's `python.exe` under Wine: `OpenProcess`, `VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread`; the stub takes the GIL with `PyGILState_Ensure`, calls `PyRun_SimpleString`, releases the GIL |
-| `ddlc_payload.py` | the payload that runs inside DDLC: pure-Python Anubis sha256 solver, live `ADVCharacter` hook, runtime-defined screens via `renpy.define_screen` + `ui`, dialogue and input |
+| `ddlc_payload.py` | the payload that runs inside DDLC: pure-Python Anubis sha256 solver (final code = solved digest), live `ADVCharacter` hook, runtime-defined screens via `renpy.define_screen` + `ui`, dialogue and input |
 | `anti-anti-ai.png` | the mascot sprite, resized from `../../mascot/anti-anti-ai.png` |
 | `test_solver.py` | known-answer checks (same vectors as `tests/test_solve_bits.py`) |
 | `.gitignore` | keeps Python 2/3 bytecode created by the tests out of git |
@@ -91,8 +92,10 @@ hash = sha256(raw_challenge || uint32_nonce)
 The nonce is little-endian when the last challenge byte is `>= 0x80` and
 big-endian otherwise (the same rule as `anubis_solve_bits` in the C core). A
 solution needs `difficulty` leading zero bits. The progress bar and ETA are
-based on the expected work `2^difficulty`, and the final code is the challenge
-hex followed by the nonce in wire byte order.
+based on the expected work `2^difficulty`. The final code shown in-game is the
+solved digest itself (`sha256(raw_challenge || nonce_bytes)` as 64 hex digits);
+the challenge+nonce concatenation is still kept internally as
+`search.challenge_nonce`.
 
 `test_solver.py` checks the fixed vector `0123456789abcdef` repeated four
 times: difficulty 8 finds nonce 802, difficulty 12 finds nonce 1206, difficulty

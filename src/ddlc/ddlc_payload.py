@@ -128,6 +128,7 @@ class Sha256Search(object):
         self.digest_hex = ""
         self.nonce_hex = ""
         self.code = ""
+        self.challenge_nonce = ""
 
         self.expected = float(1 << self.difficulty) if self.difficulty < 64 else 1e300
         self.rate = 0.0
@@ -174,7 +175,12 @@ class Sha256Search(object):
                     self.digest = h
                     self.digest_hex = binascii.hexlify(h).decode("ascii")
                     self.nonce_hex = nonce_hex(self.nonce, little)
-                    self.code = self.challenge_hex + self.nonce_hex
+                    # The final "HEX code" shown in-game is the solved hash:
+                    # sha256(raw_challenge || nonce_bytes), including its
+                    # leading zero bits.  challenge_nonce keeps the other
+                    # representation for callers that want to submit it.
+                    self.code = self.digest_hex
+                    self.challenge_nonce = self.challenge_hex + self.nonce_hex
                     self._update_stats()
                     return True
                 nonce += 1

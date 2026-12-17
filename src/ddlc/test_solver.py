@@ -40,7 +40,8 @@ def main():
             search.nonce == want_nonce
             and search.digest_hex == want_digest
             and search.nonce_hex == want_nonce_hex
-            and search.code == VECTOR + want_nonce_hex
+            and search.code == want_digest
+            and search.challenge_nonce == VECTOR + want_nonce_hex
             and search.progress == 1.0
         )
         print("%s d=%d nonce=%d digest=%s code=%s" % (

@@ -32,6 +32,15 @@ char *anubis_hashx_sass_generate(const uint64_t keys[4],
                                  size_t *out_len);
 void anubis_hashx_sass_free(char *cubin);
 
+/*
+ * Emit the SM75 optimized SHA-256 (mode 1, u32 nonce) kernel as a direct
+ * SASS cubin.  The entry point is "sha256_opt_kernel" and uses the same
+ * parameter layout as the PTX optimized kernel.  No ptxas is involved.
+ * Free the result with anubis_sha256_sass_free().
+ */
+char *anubis_sha256_sass_generate(size_t *out_len);
+void anubis_sha256_sass_free(char *cubin);
+
 #ifdef __cplusplus
 }
 #endif

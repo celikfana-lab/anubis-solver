@@ -1,0 +1,64 @@
+{
+  "tool": "sha256-sass-vs-ptx-t4",
+  "date": "2026-12-19",
+  "gpu": "Tesla T4 (sm_75)",
+  "sm_clock_mhz": 1200,
+  "sm_clock_locked": true,
+  "max_nonce": 268435455,
+  "work_hashes": 268435456,
+  "benchmark": {
+    "method": "CUDA-event kernel_ms, fixed-work no-hit harness, 2^28 nonces",
+    "sass_ilp1": [
+      {"kernel_ms": 104.19, "kernel_mh_s": 2576.3},
+      {"kernel_ms": 104.49, "kernel_mh_s": 2568.9},
+      {"kernel_ms": 104.61, "kernel_mh_s": 2566.0}
+    ],
+    "ptx_imad_ilp2": [
+      {"kernel_ms": 98.70, "kernel_mh_s": 2719.8},
+      {"kernel_ms": 98.96, "kernel_mh_s": 2712.6},
+      {"kernel_ms": 99.02, "kernel_mh_s": 2710.9}
+    ],
+    "sass_mean_kernel_ms": 104.43,
+    "ptx_imad_mean_kernel_ms": 98.89,
+    "sass_mean_kernel_mh_s": 2570.4,
+    "ptx_imad_mean_kernel_mh_s": 2714.4,
+    "sass_vs_ptx_imad_percent": -5.31
+  },
+  "instruction_comparison_per_hash": {
+    "sass_ilp1": {
+      "instructions": 1624,
+      "alu_pipe": 1037,
+      "fma_pipe": 562,
+      "avg_stall": 2.028,
+      "reuse_hinted_operands": 0,
+      "nonces_per_thread": 1
+    },
+    "ptx_imad_ilp2": {
+      "instructions": 1648,
+      "alu_pipe": 1027.5,
+      "fma_pipe": 571.5,
+      "avg_stall": 1.988,
+      "reuse_hinted_operands": 327.5,
+      "nonces_per_thread": 2
+    }
+  },
+  "correctness": {
+    "harness": "tests/test_sha_sass.c",
+    "prefix_lengths": [0, 64, 128, 192],
+    "use_le": [0, 1],
+    "difficulties": [0, 8, 12, 16, 20, 24],
+    "edge_cases": [
+      "no-hit difficulty 33 and 64",
+      "sweep min_bits=12 top_bits=16 checked against CPU minimality"
+    ],
+    "repeated_full_runs": 5,
+    "result": "pass",
+    "bench_ptx_verified": true
+  },
+  "notes": [
+    "PTX IMAD ILP=2 is 5.3% faster in sustained kernel-only rate.",
+    "The remaining gap is primarily ILP=2: 1624 vs 1648 instructions per hash, similar ALU/FMA mix, avg stall 2.028 vs 1.988.",
+    "Uniform datapath usage and simple source-bank-conflict counts do not explain the gap.",
+    "Operand reuse hints were disabled: naive next-use reuse corrupts results when the source register is overwritten."
+  ]
+}

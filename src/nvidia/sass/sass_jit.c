@@ -158,7 +158,8 @@ enum {
     SHF_L_U32 = 0x0600,
     SHF_L_U64_HI = 0x10200,
     SHF_R_U64 = 0x1200,
-    SHF_R_U32_HI = 0x11600
+    SHF_R_U32_HI = 0x11600,
+    SHF_R_W_U32 = 0x1e00 /* ROTR by immediate: SHF.R.W.U32 Rd, x, n, x */
 };
 
 /* ISETP low-16-bit variant patterns (high word). */
@@ -279,6 +280,20 @@ static void imad(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
     low = field(low, 24, 8, ra);
     low = field(low, 32, 8, rb);
     high = field(high, 0, 8, rc);
+    emit_ctrl(s, low, high, guard, wait, 7);
+}
+
+/* IMAD Rd, Ra, Rb, Sc.  SASS form used for \`\`IMAD d, a, one, K\`\` with an
+ * immediate addend; Rb is the runtime one register. */
+static void imad_imm(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
+                     uint32_t imm, unsigned guard, unsigned wait)
+{
+    uint64_t low = 0x0000000000007424ULL;
+    uint64_t high = 0x00000000078e0000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 32, imm);
+    high = field(high, 0, 8, rb);
     emit_ctrl(s, low, high, guard, wait, 7);
 }
 
@@ -530,6 +545,20 @@ static void isetp_c(sass_buf *s, unsigned variant, unsigned ra, uint32_t byte_of
     emit(s, low, high, guard);
 }
 
+/* ISETP immediate-B form.  The compare immediate lives in low bits 32..63. */
+static void isetp_imm(sass_buf *s, unsigned variant, unsigned ra, uint32_t imm,
+                      unsigned pout, unsigned pout2, unsigned pin, unsigned guard)
+{
+    uint64_t low = 0x000000000000780cULL;
+    uint64_t high = variant;
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 32, imm);
+    high = field(high, 81 - 64, 3, pout);
+    high = field(high, 84 - 64, 3, pout2);
+    high = field(high, 87 - 64, 3, pin);
+    emit(s, low, high, guard);
+}
+
 static void s2r(sass_buf *s, unsigned rd, unsigned sr)
 {
     uint64_t low = 0x0000000000007919ULL;
@@ -610,6 +639,7 @@ static void bssy(sass_buf *s, uint32_t off)
     uint64_t low = 0x0000000000007945ULL;
     uint64_t high = 0x0000000003800000ULL;
     low = field(low, 32, 32, off);
+    high = field(high, 0, 18, (int32_t)off < 0 ? 0x3ffffu : 0u);
     emit(s, low, high, PT);
 }
 
@@ -621,8 +651,12 @@ static void bsync(sass_buf *s)
 static void bra(sass_buf *s, int32_t off, unsigned guard)
 {
     uint64_t low = 0x0000000000001947ULL;
-    uint64_t high = 0x000000000383ffffULL;
+    uint64_t high = 0x0000000003800000ULL;
     low = field(low, 32, 32, (uint32_t)off);
+    /* The displacement is a 50-bit signed byte offset: the low 32 bits are
+     * in the instruction word and the upper 18 bits are sign-extension in
+     * the high word.  A positive forward branch must not inherit 0x3ffff. */
+    high = field(high, 0, 18, off < 0 ? 0x3ffffu : 0u);
     emit(s, low, high, guard);
 }
 
@@ -871,6 +905,12 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
         d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
         d->known = 1u;
         break;
+    case 0x424u: /* IMAD, immediate C */
+        d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
+        d->known = 1u;
+        break;
     case 0x225u: /* IMAD.WIDE, register C */
     case 0x625u: /* IMAD.WIDE, constant-bank C */
         d_add_dst_pair(d, (unsigned)((low >> 16) & 0xffu));
@@ -942,6 +982,17 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
         if (op == 0x20cu) {
             d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
         }
+        d_add_pred(d->src_p_alu, &d->n_src_p_alu, pin);
+        d_add_dst_pred(d, pout);
+        d_add_dst_pred(d, pout2);
+        d->known = 1u;
+        break;
+    }
+    case 0x80cu: { /* ISETP, immediate B */
+        unsigned pout = (unsigned)((high >> 17) & 7u);
+        unsigned pout2 = (unsigned)((high >> 20) & 7u);
+        unsigned pin = (unsigned)((high >> 23) & 7u);
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
         d_add_pred(d->src_p_alu, &d->n_src_p_alu, pin);
         d_add_dst_pred(d, pout);
         d_add_dst_pred(d, pout2);
@@ -1062,7 +1113,7 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
     }
 }
 
-static void patch_stall_yield(uint64_t *high, unsigned gap)
+static void patch_stall_yield(uint64_t *high, unsigned gap, unsigned yield_max)
 {
     if (gap < 1u) {
         gap = 1u;
@@ -1073,7 +1124,7 @@ static void patch_stall_yield(uint64_t *high, unsigned gap)
     *high &= ~(0xfULL << 41);
     *high |= (uint64_t)(gap & 0xfu) << 41;
     *high &= ~(1ULL << 45);
-    if (gap <= 11u) {
+    if (gap <= yield_max) {
         *high |= 1ULL << 45;
     }
 }
@@ -1088,7 +1139,7 @@ static void set_wait_mask(sass_buf *s, size_t index, unsigned mask)
     *high = field(*high, 52, 6, mask);
 }
 
-static int schedule_code(sass_buf *s)
+static int schedule_code(sass_buf *s, unsigned yield_max)
 {
     dep_info *deps;
     uint32_t ready_reg[256];
@@ -1174,7 +1225,7 @@ static int schedule_code(sass_buf *s)
             uint32_t earliest = prev_issue + gap_floor;
             issue = (need > earliest) ? need : earliest;
             patch_stall_yield(&s->code[2u * (i - 1u) + 1u],
-                              issue - prev_issue);
+                              issue - prev_issue, yield_max);
         }
 
         for (j = 0; j < d->n_dst_reg; j++) {
@@ -1192,7 +1243,7 @@ static int schedule_code(sass_buf *s)
     if (prev_gap < g_min_stall) {
         prev_gap = g_min_stall;
     }
-    patch_stall_yield(&s->code[2u * (s->n - 1u) + 1u], prev_gap);
+    patch_stall_yield(&s->code[2u * (s->n - 1u) + 1u], prev_gap, yield_max);
     free(deps);
     return 1;
 }
@@ -2075,6 +2126,938 @@ done:
     return result;
 }
 
+
+/* ================================================================== */
+/* Direct SM75 SASS SHA-256 kernel (mode 1, one nonce per thread)      */
+/* ================================================================== */
+#define SHA_NUM_REGS 56u
+
+enum {
+    SH_A = 0, SH_B = 1, SH_C = 2, SH_D = 3,
+    SH_E = 4, SH_F = 5, SH_G = 6, SH_H = 7,
+    SH_W0 = 8, SH_W15 = 23,
+    SH_T1 = 24, SH_T2 = 25, SH_T3 = 26, SH_T4 = 27,
+    SH_T5 = 28, SH_T6 = 29, SH_T7 = 30, SH_T8 = 31,
+    SH_T9 = 32, SH_T10 = 33, SH_T11 = 34, SH_T12 = 35,
+    SH_NONCE = 36, SH_T13 = 40, SH_T14 = 41, SH_ONE = 39
+};
+
+/* Finalization reuses the now-dead schedule registers. */
+#define SH_TOT     SH_W0
+#define SH_LZ      (SH_W0 + 1u)
+#define SH_C31     (SH_W0 + 2u)
+#define SH_C32     (SH_W0 + 3u)
+#define SH_NBITS   (SH_W0 + 4u)
+#define SH_TMPF    (SH_W0 + 5u)
+#define SH_RES_LO  44u
+#define SH_RES_HI  45u
+#define SH_ADDR_LO 46u
+#define SH_ADDR_HI 47u
+#define SH_ADDR2_LO 48u
+#define SH_SLOT    (SH_W0 + 10u)
+#define SH_FOUR    (SH_W0 + 11u)
+
+static const unsigned sha_wreg[16] = {
+    SH_W0, SH_W0 + 1u, SH_W0 + 2u, SH_W0 + 3u,
+    SH_W0 + 4u, SH_W0 + 5u, SH_W0 + 6u, SH_W0 + 7u,
+    SH_W0 + 8u, SH_W0 + 9u, SH_W0 + 10u, SH_W0 + 11u,
+    SH_W0 + 12u, SH_W0 + 13u, SH_W0 + 14u, SH_W0 + 15u
+};
+
+static const uint32_t sha_k[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+    0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+    0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+    0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+    0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+    0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+    0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+    0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+    0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
+
+static uint32_t sha_rotr32(uint32_t x, unsigned n)
+{
+    return (x >> n) | (x << (32u - n));
+}
+
+static uint32_t sha_sigma0_small_c(uint32_t x)
+{
+    return sha_rotr32(x, 7u) ^ sha_rotr32(x, 18u) ^ (x >> 3u);
+}
+
+static uint32_t sha_sigma1_small_c(uint32_t x)
+{
+    return sha_rotr32(x, 17u) ^ sha_rotr32(x, 19u) ^ (x >> 10u);
+}
+
+static void sha_sigma0_small_shf(sass_buf *s, unsigned dst, unsigned t1,
+                                 unsigned t2, unsigned src)
+{
+    shf(s, dst, src, 7u, src, SHF_R_W_U32, PT);
+    shf(s, t1, src, 18u, src, SHF_R_W_U32, PT);
+    shf(s, t2, RZ, 3u, src, SHF_R_U32_HI, PT);
+}
+
+static void sha_sigma0_small_finish(sass_buf *s, unsigned dst, unsigned t1,
+                                    unsigned t2)
+{
+    lop3(s, dst, dst, t1, t2, 0x96u, PT);
+}
+
+static void sha_sigma1_small_shf(sass_buf *s, unsigned dst, unsigned t1,
+                                 unsigned t2, unsigned src)
+{
+    shf(s, dst, src, 17u, src, SHF_R_W_U32, PT);
+    shf(s, t1, src, 19u, src, SHF_R_W_U32, PT);
+    shf(s, t2, RZ, 10u, src, SHF_R_U32_HI, PT);
+}
+
+static void sha_sigma1_small_finish(sass_buf *s, unsigned dst, unsigned t1,
+                                    unsigned t2)
+{
+    lop3(s, dst, dst, t1, t2, 0x96u, PT);
+}
+
+static void sha_sigma0_big_shf(sass_buf *s, unsigned dst, unsigned t1,
+                               unsigned t2, unsigned src)
+{
+    shf(s, dst, src, 2u, src, SHF_R_W_U32, PT);
+    shf(s, t1, src, 13u, src, SHF_R_W_U32, PT);
+    shf(s, t2, src, 22u, src, SHF_R_W_U32, PT);
+}
+
+static void sha_sigma0_big_finish(sass_buf *s, unsigned dst, unsigned t1,
+                                  unsigned t2)
+{
+    lop3(s, dst, dst, t1, t2, 0x96u, PT);
+}
+
+static void sha_sigma1_big_shf(sass_buf *s, unsigned dst, unsigned t1,
+                               unsigned t2, unsigned src)
+{
+    shf(s, dst, src, 6u, src, SHF_R_W_U32, PT);
+    shf(s, t1, src, 11u, src, SHF_R_W_U32, PT);
+    shf(s, t2, src, 25u, src, SHF_R_W_U32, PT);
+}
+
+static void sha_sigma1_big_finish(sass_buf *s, unsigned dst, unsigned t1,
+                                  unsigned t2)
+{
+    lop3(s, dst, dst, t1, t2, 0x96u, PT);
+}
+
+enum { SHA_W_ZERO = 0, SHA_W_CONST = 1, SHA_W_REG = 2 };
+
+/* One schedule-word add.  kind 0 initialises from a register, 1 adds a
+ * register, 2 adds an immediate, 3 initialises from an immediate, 4 zeroes. */
+typedef struct {
+    int kind;
+    unsigned r1;
+    uint32_t imm;
+} sha_sop;
+
+static void sha_emit_sop(sass_buf *s, const sha_sop *op, unsigned wj,
+                         unsigned one)
+{
+    switch (op->kind) {
+    case 0:
+        imad_c(s, wj, op->r1, 0x19c, RZ, PT, 0);
+        break;
+    case 1:
+        imad_c(s, wj, wj, 0x19c, op->r1, PT, 0);
+        break;
+    case 2:
+        imad_imm(s, wj, wj, one, op->imm, PT, 0);
+        break;
+    case 3:
+        imad_imm(s, wj, RZ, one, op->imm, PT, 0);
+        break;
+    default:
+        mov_i(s, wj, 0u, PT);
+        break;
+    }
+}
+
+/* Emit one SHA-256 round, and for i >= 16 also the schedule word w[i].
+ * Independent SHFs are emitted first, then the LOP3s, then the two serial
+ * add chains are interleaved with each other.  This keeps the fixed-order
+ * warp from stalling on a producer immediately followed by its consumer. */
+static void sha_emit_round(sass_buf *s, unsigned i,
+                           const unsigned *wreg, int *wkind,
+                           uint32_t *wconst, unsigned *sreg, unsigned one)
+{
+    unsigned a = sreg[0], b = sreg[1], c = sreg[2], d = sreg[3];
+    unsigned e = sreg[4], f = sreg[5], g = sreg[6], h = sreg[7];
+    unsigned wslot = i & 15u;
+    int sched = (i >= 15u && i < 63u);
+    unsigned j = (i + 1u) & 15u;       /* schedule word w[i+1] */
+    unsigned j1 = (i + 2u) & 15u;
+    unsigned j9 = (i + 10u) & 15u;
+    unsigned j14 = (i + 15u) & 15u;
+    int oldk = 0, need_s0 = 0, need_s1 = 0, w9_reg = 0;
+    uint32_t csum = 0u;
+    unsigned rterms[4];
+    sha_sop ops[6];
+    int nr = 0, nops = 0, oi = 0;
+    int k;
+    int wk_round = wkind[wslot];
+    uint32_t wc_round = wconst[wslot];
+
+    if (sched) {
+        oldk = wkind[j];
+        need_s0 = (wkind[j1] == SHA_W_REG);
+        need_s1 = (wkind[j14] == SHA_W_REG);
+        w9_reg = (wkind[j9] == SHA_W_REG);
+        if (oldk == SHA_W_CONST) {
+            csum += wconst[j];
+        }
+        if (wkind[j1] == SHA_W_CONST) {
+            csum += sha_sigma0_small_c(wconst[j1]);
+        }
+        if (wkind[j9] == SHA_W_CONST) {
+            csum += wconst[j9];
+        }
+        if (wkind[j14] == SHA_W_CONST) {
+            csum += sha_sigma1_small_c(wconst[j14]);
+        }
+        if (need_s0) {
+            rterms[nr++] = SH_T1;
+        }
+        if (w9_reg) {
+            rterms[nr++] = wreg[j9];
+        }
+        if (need_s1) {
+            rterms[nr++] = SH_T4;
+        }
+        if (oldk == SHA_W_REG) {
+            for (k = 0; k < nr; k++) {
+                ops[nops].kind = 1;
+                ops[nops].r1 = rterms[k];
+                ops[nops].imm = 0u;
+                nops++;
+            }
+            if (csum != 0u) {
+                ops[nops].kind = 2;
+                ops[nops].r1 = 0u;
+                ops[nops].imm = csum;
+                nops++;
+            }
+        } else if (nr > 0) {
+            ops[nops].kind = 0;
+            ops[nops].r1 = rterms[0];
+            ops[nops].imm = 0u;
+            nops++;
+            for (k = 1; k < nr; k++) {
+                ops[nops].kind = 1;
+                ops[nops].r1 = rterms[k];
+                ops[nops].imm = 0u;
+                nops++;
+            }
+            if (csum != 0u) {
+                ops[nops].kind = 2;
+                ops[nops].r1 = 0u;
+                ops[nops].imm = csum;
+                nops++;
+            }
+        } else if (csum != 0u) {
+            ops[nops].kind = 3;
+            ops[nops].r1 = 0u;
+            ops[nops].imm = csum;
+            nops++;
+        } else {
+            ops[nops].kind = 4;
+            ops[nops].r1 = 0u;
+            ops[nops].imm = 0u;
+            nops++;
+        }
+    }
+
+    /* Independent rotate/shift work for both sigmas, then their LOP3s. */
+    if (sched && need_s0) {
+        sha_sigma0_small_shf(s, SH_T1, SH_T2, SH_T3, wreg[j1]);
+    }
+    if (sched && need_s1) {
+        sha_sigma1_small_shf(s, SH_T4, SH_T5, SH_T6, wreg[j14]);
+    }
+    sha_sigma1_big_shf(s, SH_T7, SH_T8, SH_T9, e);
+    sha_sigma0_big_shf(s, SH_T10, SH_T11, SH_T12, a);
+
+    lop3(s, SH_T13, e, f, g, 0xCAu, PT); /* Ch in T13 */
+    lop3(s, SH_T14, a, b, c, 0xE8u, PT); /* Maj in T14 */
+    if (sched && need_s0) {
+        sha_sigma0_small_finish(s, SH_T1, SH_T2, SH_T3);
+    }
+    if (sched && need_s1) {
+        sha_sigma1_small_finish(s, SH_T4, SH_T5, SH_T6);
+    }
+    sha_sigma1_big_finish(s, SH_T7, SH_T8, SH_T9);
+    sha_sigma0_big_finish(s, SH_T10, SH_T11, SH_T12);
+
+    /* t1 = h + Sigma1(e), t2 = Sigma0(a) + Maj.  Then interleave the
+     * schedule-word accumulation with the t1 chain. */
+    imad_c(s, SH_T5, h, 0x19c, SH_T7, PT, 0);
+    imad_c(s, SH_T14, SH_T10, 0x19c, SH_T14, PT, 0);
+    if (sched && oi < nops) {
+        sha_emit_sop(s, &ops[oi++], wreg[j], one);
+    }
+    imad_c(s, SH_T5, SH_T5, 0x19c, SH_T13, PT, 0);
+    if (sched && oi < nops) {
+        sha_emit_sop(s, &ops[oi++], wreg[j], one);
+    }
+    if (wk_round == SHA_W_REG) {
+        imad_imm(s, SH_T5, SH_T5, one, sha_k[i], PT, 0);
+    } else if (wk_round == SHA_W_CONST) {
+        imad_imm(s, SH_T5, SH_T5, one, sha_k[i] + wc_round, PT, 0);
+    } else {
+        imad_imm(s, SH_T5, SH_T5, one, sha_k[i], PT, 0);
+    }
+    if (sched && oi < nops) {
+        sha_emit_sop(s, &ops[oi++], wreg[j], one);
+    }
+    while (sched && oi < nops) {
+        sha_emit_sop(s, &ops[oi++], wreg[j], one);
+    }
+    if (wk_round == SHA_W_REG) {
+        imad_c(s, SH_T5, SH_T5, 0x19c, wreg[wslot], PT, 0);
+    }
+    if (sched) {
+        wkind[j] = SHA_W_REG;
+        wconst[j] = 0u;
+    }
+
+    imad_c(s, h, d, 0x19c, SH_T5, PT, 0);  /* new e into old h */
+    imad_c(s, d, SH_T5, 0x19c, SH_T14, PT, 0); /* new a into old d */
+
+    sreg[0] = d; sreg[1] = a; sreg[2] = b; sreg[3] = c;
+    sreg[4] = h; sreg[5] = e; sreg[6] = f; sreg[7] = g;
+}
+
+
+#define SHA_L_W0D  0
+#define SHA_L_SLOW 1
+#define SHA_L_JOIN 2
+#define SHA_L_SKIP 3
+#define SHA_L_AFTER 4
+#define SHA_LABELS 8
+#define SHA_FIXUPS 32
+
+typedef struct {
+    size_t inst;
+    int label;
+} sha_fixup;
+
+typedef struct {
+    size_t pos[SHA_LABELS];
+    int set[SHA_LABELS];
+    sha_fixup fix[SHA_FIXUPS];
+    int nfix;
+} sha_labels;
+
+static void sha_emit_bra(sass_buf *s, sha_labels *L, int label, unsigned guard)
+{
+    if (L->nfix < SHA_FIXUPS) {
+        L->fix[L->nfix].inst = s->n;
+        L->fix[L->nfix].label = label;
+        L->nfix++;
+    }
+    bra(s, 0, guard);
+}
+
+static void sha_emit_bssy(sass_buf *s, sha_labels *L, int label)
+{
+    if (L->nfix < SHA_FIXUPS) {
+        L->fix[L->nfix].inst = s->n;
+        L->fix[L->nfix].label = label;
+        L->nfix++;
+    }
+    bssy(s, 0u);
+}
+
+static void sha_set_label(sha_labels *L, int label, size_t pos)
+{
+    if (label >= 0 && label < SHA_LABELS) {
+        L->pos[label] = pos;
+        L->set[label] = 1;
+    }
+}
+
+static void sha_patch_fixups(sass_buf *s, const sha_labels *L)
+{
+    int k;
+    for (k = 0; k < L->nfix; k++) {
+        int label = L->fix[k].label;
+        size_t inst = L->fix[k].inst;
+        if (label < 0 || label >= SHA_LABELS || !L->set[label]) {
+            continue;
+        }
+        {
+            int32_t off = (int32_t)((int64_t)L->pos[label] * 16 -
+                                    ((int64_t)inst * 16 + 16));
+            s->code[2u * inst] =
+                field(s->code[2u * inst], 32, 32, (uint32_t)off);
+            s->code[2u * inst + 1u] =
+                field(s->code[2u * inst + 1u], 0, 18,
+                      off < 0 ? 0x3ffffu : 0u);
+        }
+    }
+}
+
+static uint8_t *build_cubin_sha256(const sass_buf *code, const uint32_t *exits,
+                                   size_t n_exits, size_t *out_len)
+{
+    static const char shstr[] =
+        "\0.shstrtab\0.strtab\0.symtab\0.nv.info\0"
+        ".nv.info.sha256_opt_kernel\0.nv.constant0.sha256_opt_kernel\0"
+        ".text.sha256_opt_kernel";
+    static const char strtab[] =
+        "\0.text.sha256_opt_kernel\0.nv.constant0.sha256_opt_kernel\0"
+        "sha256_opt_kernel";
+    enum {
+        SH_NULL = 0, SH_SHSTR = 1, SH_STR = 2, SH_SYM = 3,
+        SH_NVINFO = 4, SH_NVINFO_KERNEL = 5, SH_CONST0 = 6, SH_TEXT = 7,
+        SH_COUNT = 8
+    };
+    enum { SYM_KERNEL = 3, SYM_CONST0 = 2, SYM_TEXT = 1 };
+    const size_t code_bytes = code->n * 16u;
+    const size_t const0_bytes = 0x1a8u;
+    byte_buf b;
+    byte_buf nvinfo, nvinfo_kernel;
+    uint64_t off_shstr, off_str, off_sym, off_nvinfo, off_nvinfo_kernel;
+    uint64_t off_const0, off_text, off_shoff, off_phoff;
+    uint8_t *result = NULL;
+    size_t i;
+    static const size_t shstr_name_off[SH_COUNT] = {
+        0, 1, 11, 19, 27, 36, 63, 95
+    };
+    static const size_t str_name_off[4] = { 0, 1, 25, 57 };
+
+    memset(&b, 0, sizeof(b));
+    memset(&nvinfo, 0, sizeof(nvinfo));
+    memset(&nvinfo_kernel, 0, sizeof(nvinfo_kernel));
+
+    {
+        static const uint8_t ident[16] = {
+            0x7f, 'E', 'L', 'F', 2, 1, 1, 0x33, 7, 0, 0, 0, 0, 0, 0, 0
+        };
+        bb_put(&b, ident, sizeof(ident));
+        put_u16(&b, 2);        /* ET_EXEC */
+        put_u16(&b, 190);      /* EM_CUDA */
+        put_u32(&b, 0x7c);     /* CUDA 12.4 ELF version field */
+        put_u64(&b, 0);        /* entry */
+        put_u64(&b, 0);        /* phoff, patched later */
+        put_u64(&b, 0);        /* shoff, patched later */
+        put_u32(&b, 0x4b054b); /* SM75 flags */
+        put_u16(&b, 64);       /* ehsize */
+        put_u16(&b, 56);       /* phentsize */
+        put_u16(&b, 3);        /* phnum */
+        put_u16(&b, 64);       /* shentsize */
+        put_u16(&b, SH_COUNT);
+        put_u16(&b, SH_SHSTR);
+    }
+
+    off_shstr = b.len;
+    bb_put(&b, shstr, sizeof(shstr));
+    off_str = b.len;
+    bb_put(&b, strtab, sizeof(strtab));
+
+    bb_align(&b, 8);
+    off_sym = b.len;
+    bb_zero(&b, 24);
+    put_u32(&b, (uint32_t)str_name_off[1]);
+    put_u8(&b, 0x03);
+    put_u8(&b, 0);
+    put_u16(&b, SH_TEXT);
+    put_u64(&b, 0);
+    put_u64(&b, 0);
+    put_u32(&b, (uint32_t)str_name_off[2]);
+    put_u8(&b, 0x03);
+    put_u8(&b, 0);
+    put_u16(&b, SH_CONST0);
+    put_u64(&b, 0);
+    put_u64(&b, 0);
+    put_u32(&b, (uint32_t)str_name_off[3]);
+    put_u8(&b, 0x12);
+    put_u8(&b, 0x10);
+    put_u16(&b, SH_TEXT);
+    put_u64(&b, 0);
+    put_u64(&b, code_bytes);
+
+    {
+        uint8_t p[8];
+        uint32_t v;
+        memset(p, 0, sizeof(p));
+        v = (uint32_t)SYM_KERNEL;
+        memcpy(p, &v, 4);
+        v = SHA_NUM_REGS;
+        memcpy(p + 4, &v, 4);
+        put_attr_sval(&nvinfo, 0x2f, p, sizeof(p)); /* EIATTR_REGCOUNT */
+        memset(p, 0, sizeof(p));
+        v = (uint32_t)SYM_KERNEL;
+        memcpy(p, &v, 4);
+        put_attr_sval(&nvinfo, 0x12, p, sizeof(p));
+        put_attr_sval(&nvinfo, 0x11, p, sizeof(p));
+        put_attr_sval(&nvinfo, 0x12, p, sizeof(p));
+    }
+    bb_align(&b, 4);
+    off_nvinfo = b.len;
+    bb_put(&b, nvinfo.p, nvinfo.len);
+
+    {
+        uint8_t p[8];
+        uint32_t v;
+        memset(p, 0, sizeof(p));
+        v = 1u;
+        memcpy(p, &v, 4);
+        put_attr_sval(&nvinfo_kernel, 0x36, p, 4);
+        memset(p, 0, sizeof(p));
+        v = 0x7cu;
+        memcpy(p, &v, 4);
+        put_attr_sval(&nvinfo_kernel, 0x37, p, 4);
+
+        /* EIATTR_PARAM_CBANK: base c[0][0x160], size 0x48. */
+        memset(p, 0, sizeof(p));
+        v = (uint32_t)SYM_CONST0;
+        memcpy(p, &v, 4);
+        p[4] = 0x60;
+        p[5] = 0x01;
+        p[6] = 0x48;
+        p[7] = 0x00;
+        put_attr_sval(&nvinfo_kernel, 0x0a, p, sizeof(p));
+
+        {
+            uint8_t q[4];
+            q[0] = 0x03;
+            q[1] = 0x19;
+            q[2] = 0x48;
+            q[3] = 0x00;
+            bb_put(&nvinfo_kernel, q, sizeof(q));
+        }
+
+        /* Same seventeen-parameter layout the loader uses for the IMAD PTX
+         * variant; the trailing `one` slot is padding for the 16-param ABI
+         * and a real u32 for the 17-param ABI.  results_ptr is at 0x1a0. */
+        put_kparam(&nvinfo_kernel, 0, 0, 4, 0);
+        put_kparam(&nvinfo_kernel, 1, 4, 4, 0);
+        put_kparam(&nvinfo_kernel, 2, 8, 4, 0);
+        put_kparam(&nvinfo_kernel, 3, 12, 4, 0);
+        put_kparam(&nvinfo_kernel, 4, 16, 4, 0);
+        put_kparam(&nvinfo_kernel, 5, 20, 4, 0);
+        put_kparam(&nvinfo_kernel, 6, 24, 4, 0);
+        put_kparam(&nvinfo_kernel, 7, 28, 4, 0);
+        put_kparam(&nvinfo_kernel, 8, 32, 4, 0);
+        put_kparam(&nvinfo_kernel, 9, 36, 4, 0);
+        put_kparam(&nvinfo_kernel, 10, 40, 4, 0);
+        put_kparam(&nvinfo_kernel, 11, 44, 4, 0);
+        put_kparam(&nvinfo_kernel, 12, 48, 4, 0);
+        put_kparam(&nvinfo_kernel, 13, 52, 4, 0);
+        put_kparam(&nvinfo_kernel, 14, 56, 4, 0);
+        put_kparam(&nvinfo_kernel, 15, 60, 4, 0);
+        put_kparam(&nvinfo_kernel, 16, 64, 8, 1);
+
+        {
+            uint8_t q[4];
+            q[0] = 0x03;
+            q[1] = 0x1b;
+            q[2] = 0xff;
+            q[3] = 0x00;
+            bb_put(&nvinfo_kernel, q, sizeof(q));
+        }
+        {
+            uint8_t q[4 + 4 * 16];
+            size_t count = n_exits > 16u ? 16u : n_exits;
+            size_t k;
+            memset(q, 0, sizeof(q));
+            q[0] = 0x04;
+            q[1] = 0x1c;
+            q[2] = (uint8_t)((count * 4u) & 0xffu);
+            q[3] = (uint8_t)(((count * 4u) >> 8) & 0xffu);
+            for (k = 0; k < count; k++) {
+                memcpy(q + 4u + 4u * k, &exits[k], 4);
+            }
+            bb_put(&nvinfo_kernel, q, 4u + 4u * count);
+        }
+        {
+            uint8_t q[8];
+            memset(q, 0, sizeof(q));
+            q[0] = 0x04;
+            q[1] = 0x1e;
+            q[2] = 0x04;
+            q[3] = 0x00;
+            bb_put(&nvinfo_kernel, q, sizeof(q));
+        }
+    }
+    bb_align(&b, 4);
+    off_nvinfo_kernel = b.len;
+    bb_put(&b, nvinfo_kernel.p, nvinfo_kernel.len);
+
+    bb_align(&b, 4);
+    off_const0 = b.len;
+    bb_zero(&b, const0_bytes);
+
+    bb_align(&b, 128);
+    off_text = b.len;
+    for (i = 0; i < code->n; i++) {
+        put_u64(&b, code->code[2u * i]);
+        put_u64(&b, code->code[2u * i + 1u]);
+    }
+
+    bb_align(&b, 8);
+    off_shoff = b.len;
+    put_shdr(&b, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    put_shdr(&b, (uint32_t)shstr_name_off[SH_SHSTR], 3, 0,
+             off_shstr, sizeof(shstr), 0, 0, 1, 0);
+    put_shdr(&b, (uint32_t)shstr_name_off[SH_STR], 3, 0,
+             off_str, sizeof(strtab), 0, 0, 1, 0);
+    put_shdr(&b, (uint32_t)shstr_name_off[SH_SYM], 2, 0,
+             off_sym, 4u * 24u, SH_STR, SYM_KERNEL, 8, 24);
+    put_shdr(&b, (uint32_t)shstr_name_off[SH_NVINFO], 0x70000000u, 0,
+             off_nvinfo, nvinfo.len, SH_SYM, 0, 4, 0);
+    put_shdr(&b, (uint32_t)shstr_name_off[SH_NVINFO_KERNEL],
+             0x70000000u, 0x40, off_nvinfo_kernel, nvinfo_kernel.len,
+             SH_SYM, SH_TEXT, 4, 0);
+    put_shdr(&b, (uint32_t)shstr_name_off[SH_CONST0], 1, 0x42,
+             off_const0, const0_bytes, 0, SH_TEXT, 4, 0);
+    put_shdr(&b, (uint32_t)shstr_name_off[SH_TEXT], 1, 6,
+             off_text, code_bytes, SH_SYM,
+             (SHA_NUM_REGS << 24) | (uint32_t)SYM_KERNEL, 128, 0);
+
+    bb_align(&b, 8);
+    off_phoff = b.len;
+    put_phdr(&b, 6, 5, off_phoff, 3u * 56u, 3u * 56u, 8);
+    put_phdr(&b, 1, 5, off_const0,
+             (off_text + code_bytes) - off_const0,
+             (off_text + code_bytes) - off_const0, 8);
+    put_phdr(&b, 1, 5, off_phoff, 3u * 56u, 3u * 56u, 8);
+
+    {
+        uint8_t *p = b.p + 32;
+        uint64_t v = off_phoff;
+        for (i = 0; i < 8; i++) {
+            p[i] = (uint8_t)((v >> (8u * i)) & 0xffu);
+        }
+        p = b.p + 40;
+        v = off_shoff;
+        for (i = 0; i < 8; i++) {
+            p[i] = (uint8_t)((v >> (8u * i)) & 0xffu);
+        }
+    }
+
+    if (b.oom || nvinfo.oom || nvinfo_kernel.oom) {
+        goto done;
+    }
+    result = b.p;
+    b.p = NULL;
+    if (out_len != NULL) {
+        *out_len = b.len;
+    }
+done:
+    free(b.p);
+    free(nvinfo.p);
+    free(nvinfo_kernel.p);
+    return result;
+}
+
+/* Yield policy for the SHA-256 direct-SASS scheduler.  Tests on a T4 at a
+ * locked 1200 MHz put yield_max=0 marginally ahead of the other values, so
+ * the default disables the yield hint.  ANUBIS_SASS_SHA_YIELD_MAX overrides it. */
+static unsigned sha_yield_max_from_env(void)
+{
+    const char *v = getenv("ANUBIS_SASS_SHA_YIELD_MAX");
+    if (v == NULL || *v == '\0') {
+        return 0u;
+    }
+    {
+        unsigned long val = strtoul(v, NULL, 0);
+        if (val > 11u) {
+            val = 11u;
+        }
+        return (unsigned)val;
+    }
+}
+
+/* A bank-conflict-minimising permutation of the hot SHA-256 registers,
+ * found offline against the exact emitted instruction stream.  Entries
+ * 44..47 are the fixed 64-bit pair registers and map to themselves; 48..49
+ * are the second address pair used only in the hit path and are left
+ * identity-mapped.  A bijection on the original register numbers preserves
+ * every dependency. */
+static const uint8_t sha_reg_map[48] = {
+    3,    1,    0,    2,    6,    5,    4,    7,
+    10,   9,    14,   18,   8,    22,   26,   12,
+    16,   13,   17,   21,   25,   29,   33,   37,
+    20,   30,   41,   34,   24,   11,   38,   15,
+    28,   42,   32,   19,   36,   27,   31,   23,
+    35,   39,   40,   43,   44,   45,   46,   47
+};
+
+static unsigned sha_map_reg(unsigned r)
+{
+    return r < 48u ? (unsigned)sha_reg_map[r] : r;
+}
+
+static void sha_apply_reg_map(sass_buf *s)
+{
+    size_t i;
+
+    for (i = 0; i < s->n; i++) {
+        uint64_t low = s->code[2u * i];
+        uint64_t high = s->code[2u * i + 1u];
+        unsigned op = (unsigned)(low & 0xfffu);
+        int has_rd = 0, has_a = 0, has_b = 0, has_c = 0;
+
+        switch (op) {
+        case 0x202u: /* MOV reg */
+        case 0x802u: /* MOV imm */
+        case 0xa02u: /* MOV cbank */
+            has_rd = 1;
+            if (op == 0x202u) has_b = 1;
+            break;
+        case 0x224u: /* IMAD reg B */
+            has_rd = 1; has_a = 1; has_b = 1; has_c = 1;
+            break;
+        case 0xa24u: /* IMAD cbank B */
+            has_rd = 1; has_a = 1; has_c = 1;
+            break;
+        case 0x424u: /* IMAD imm C, B in high[7:0] */
+            has_rd = 1; has_a = 1; has_c = 1;
+            break;
+        case 0x225u: /* IMAD.WIDE reg C */
+            has_rd = 1; has_a = 1; has_b = 1; has_c = 1;
+            break;
+        case 0x625u: /* IMAD.WIDE cbank C; B is high[7:0] */
+            has_rd = 1; has_a = 1; has_c = 1;
+            break;
+        case 0x210u: /* IADD3 reg B */
+            has_rd = 1; has_a = 1; has_b = 1; has_c = 1;
+            break;
+        case 0xa10u: /* IADD3 cbank B */
+        case 0x810u: /* IADD3 imm B */
+            has_rd = 1; has_a = 1; has_c = 1;
+            break;
+        case 0x212u: /* LOP3 reg B */
+            has_rd = 1; has_a = 1; has_b = 1; has_c = 1;
+            break;
+        case 0x812u: /* LOP3 imm B */
+            has_rd = 1; has_a = 1; has_c = 1;
+            break;
+        case 0x819u: /* SHF */
+            has_rd = 1; has_a = 1; has_c = 1;
+            break;
+        case 0x816u: /* PRMT */
+            has_rd = 1; has_a = 1; has_c = 1;
+            break;
+        case 0x20cu: /* ISETP reg B */
+            has_a = 1; has_b = 1;
+            break;
+        case 0xa0cu: /* ISETP cbank B */
+        case 0x80cu: /* ISETP imm B */
+            has_a = 1;
+            break;
+        case 0x919u: /* S2R */
+            has_rd = 1;
+            break;
+        case 0x300u: /* FLO source in low[39:32] */
+            has_rd = 1; has_b = 1;
+            break;
+        case 0x386u: /* STG addr in low[31:24], data in low[39:32] */
+            has_a = 1; has_b = 1;
+            break;
+        case 0x3a8u: /* ATOMG rd=slot, addr, value */
+            has_rd = 1; has_a = 1; has_b = 1;
+            break;
+        default:
+            break;
+        }
+        if (has_rd) {
+            unsigned r = (unsigned)((low >> 16) & 0xffu);
+            low = field(low, 16, 8, sha_map_reg(r));
+        }
+        if (has_a) {
+            unsigned r = (unsigned)((low >> 24) & 0xffu);
+            low = field(low, 24, 8, sha_map_reg(r));
+        }
+        if (has_b) {
+            unsigned r = (unsigned)((low >> 32) & 0xffu);
+            low = field(low, 32, 8, sha_map_reg(r));
+        }
+        if (has_c) {
+            unsigned r = (unsigned)(high & 0xffu);
+            high = field(high, 0, 8, sha_map_reg(r));
+        }
+        s->code[2u * i] = low;
+        s->code[2u * i + 1u] = high;
+    }
+}
+
+char *anubis_sha256_sass_generate(size_t *out_len)
+{
+    sass_buf s;
+    sha_labels labels;
+    unsigned sreg[8] = { SH_A, SH_B, SH_C, SH_D, SH_E, SH_F, SH_G, SH_H };
+    int wkind[16];
+    uint32_t wconst[16];
+    uint32_t exits[8];
+    size_t n_exits = 0;
+    size_t i, j;
+    uint8_t *cubin = NULL;
+    size_t cubin_len = 0;
+
+    g_sass_disable = sass_disable_from_env();
+    sass_load_schedule_params();
+    memset(&s, 0, sizeof(s));
+    memset(&labels, 0, sizeof(labels));
+    memset(wkind, 0, sizeof(wkind));
+    memset(wconst, 0, sizeof(wconst));
+
+    /* Prologue: idx = ctaid.x * blockDim.x + tid.x. */
+    s2r(&s, SH_T1, 0x21);
+    s2r(&s, SH_T2, 0x25);
+    imad_c(&s, SH_T1, SH_T2, 0x0, SH_T1, PT, 1);
+    isetp_c(&s, ISETP_GE_U32, SH_T1, 0x198, P_CARRY, PT, PT, PT);
+    exits[n_exits++] = (uint32_t)(s.n * 16u);
+    exit_(&s, P_CARRY);
+    iadd3_c(&s, SH_NONCE, SH_T1, 0x194, RZ, P_CARRY, PT);
+
+    mov_i(&s, SH_ONE, 1u, PT);
+    for (i = 0; i < 8u; i++) {
+        mov_c(&s, sreg[i], (uint32_t)(0x160u + 4u * i), PT);
+    }
+
+    /* w15 = ((prefix_len + 4) * 8). */
+    mov_c(&s, SH_W15, 0x180, PT);
+    iadd3_imm(&s, SH_W15, SH_W15, 4u, RZ, P_CARRY, PT);
+    shf(&s, SH_W15, SH_W15, 3u, RZ, SHF_L_U32, PT);
+
+    /* w0 = nonce, or byte-swapped for the little-endian nonce mode. */
+    mov_r(&s, SH_W0, SH_NONCE, PT);
+    mov_c(&s, SH_T1, 0x188, PT);
+    isetp(&s, ISETP_NE_U32, SH_T1, RZ, P_CARRY, PT, PT, PT);
+    sha_emit_bra(&s, &labels, SHA_L_W0D, P_CARRY | 8u);
+    prmt(&s, SH_W0, SH_NONCE, 0x0123u, RZ, PT);
+    sha_set_label(&labels, SHA_L_W0D, s.n);
+
+    wkind[0] = SHA_W_REG;
+    wkind[1] = SHA_W_CONST;
+    wconst[1] = 0x80000000u;
+    for (i = 2; i < 15u; i++) {
+        wkind[i] = SHA_W_ZERO;
+    }
+    wkind[15] = SHA_W_REG;
+
+    for (i = 0; i < 64u; i++) {
+        sha_emit_round(&s, (unsigned)i, sha_wreg, wkind, wconst, sreg,
+                       SH_ONE);
+    }
+
+    /* digest = mid + state; the physical state registers now hold o0..o7. */
+    for (i = 0; i < 8u; i++) {
+        iadd3_c(&s, sreg[i], sreg[i], (uint32_t)(0x160u + 4u * i),
+                RZ, P_CARRY, PT);
+    }
+
+    /* nbits = check_bits ? difficulty : difficulty * 4. */
+    mov_c(&s, SH_NBITS, 0x18c, PT);
+    mov_c(&s, SH_TMPF, 0x190, PT);
+    isetp(&s, ISETP_EQ_U32, SH_TMPF, RZ, P_CARRY, PT, PT, PT);
+    shf(&s, SH_NBITS, SH_NBITS, 2u, RZ, SHF_L_U32, P_CARRY);
+    mov_i(&s, SH_C31, 31u, PT);
+    mov_i(&s, SH_C32, 32u, PT);
+
+    flo_u32(&s, SH_LZ, sreg[0], PT);
+    iadd3_neg_b(&s, SH_LZ, RZ, SH_LZ, SH_C31, P_CARRY, PT);
+    set_wait_mask(&s, s.n - 1u, 1u);
+
+    isetp(&s, ISETP_GT_U32, SH_NBITS, SH_C32, P_CARRY, PT, PT, PT);
+    sha_emit_bra(&s, &labels, SHA_L_SLOW, P_CARRY);
+
+    /* Fast path: nbits <= 32, only the first digest word matters. */
+    isetp(&s, ISETP_GE_U32, SH_LZ, SH_NBITS, P_SIGNB, PT, PT, PT);
+    sha_emit_bra(&s, &labels, SHA_L_JOIN, PT);
+
+    sha_set_label(&labels, SHA_L_SLOW, s.n);
+    mov_r(&s, SH_TOT, SH_LZ, PT);
+    isetp(&s, ISETP_EQ_U32, SH_LZ, SH_C32, P_SIGNA, PT, PT, PT);
+    for (j = 1; j < 8u; j++) {
+        flo_u32(&s, SH_LZ, sreg[j], PT);
+        iadd3_neg_b(&s, SH_LZ, RZ, SH_LZ, SH_C31, P_CARRY, PT);
+        set_wait_mask(&s, s.n - 1u, 1u);
+        iadd3(&s, SH_TOT, SH_TOT, SH_LZ, RZ, P_CARRY, P_SIGNA);
+        isetp(&s, ISETP_EQ_U32, SH_LZ, SH_C32, P_SIGNA, PT, P_SIGNA, PT);
+    }
+    isetp(&s, ISETP_GE_U32, SH_TOT, SH_NBITS, P_SIGNB, PT, PT, PT);
+    sha_set_label(&labels, SHA_L_JOIN, s.n);
+
+    /* Hit path: BSSY/BSYNC so non-hit warps skip the atomic and stores. */
+    bmov_clear(&s);
+    sha_emit_bssy(&s, &labels, SHA_L_AFTER);
+    sha_emit_bra(&s, &labels, SHA_L_SKIP, P_SIGNB | 8u);
+
+    mov_c(&s, SH_RES_LO, 0x1a0, PT);
+    mov_c(&s, SH_RES_HI, 0x1a4, PT);
+    atomg_add_u32(&s, SH_SLOT, SH_RES_LO, SH_ONE, PT);
+    isetp_imm(&s, ISETP_GE_U32, SH_SLOT, 8u, P_CARRY2, PT, PT, PT);
+    set_wait_mask(&s, s.n - 1u, 4u);
+
+    imad_wide_c(&s, SH_ADDR_LO, SH_SLOT, SH_C32, 0x1a0, PT);
+    for (i = 0; i < 8u; i++) {
+        stg32(&s, SH_ADDR_LO, sreg[i], 0x30u + 4u * (unsigned)i,
+              P_CARRY2 | 8u);
+    }
+    mov_i(&s, SH_FOUR, 4u, PT);
+    /* Use a second address pair: the nonce-address IMAD.WIDE must not
+     * overwrite SH_ADDR_LO while the eighth hash STG is still reading it.
+     * That WAR hazard only shows up when a full warp stores (difficulty 0). */
+    imad_wide_c(&s, SH_ADDR2_LO, SH_SLOT, SH_FOUR, 0x1a0, PT);
+    stg32(&s, SH_ADDR2_LO, SH_NONCE, 0x10u, P_CARRY2 | 8u);
+
+    sha_set_label(&labels, SHA_L_SKIP, s.n);
+    bsync(&s);
+    sha_set_label(&labels, SHA_L_AFTER, s.n);
+    exits[n_exits++] = (uint32_t)(s.n * 16u);
+    exit_(&s, PT);
+
+    while ((s.n & 7u) != 0u) {
+        nop(&s);
+    }
+
+    sha_patch_fixups(&s, &labels);
+    if (!s.oom && !(g_sass_disable & SD_NOSCHED)) {
+        (void)schedule_code(&s, sha_yield_max_from_env());
+    }
+    if (!s.oom) {
+        sha_apply_reg_map(&s);
+    }
+    if (s.oom) {
+        goto fail;
+    }
+    cubin = build_cubin_sha256(&s, exits, n_exits, &cubin_len);
+    if (cubin == NULL) {
+        goto fail;
+    }
+    if (out_len != NULL) {
+        *out_len = cubin_len;
+    }
+    free(s.code);
+    return (char *)cubin;
+
+fail:
+    free(s.code);
+    return NULL;
+}
+
+void anubis_sha256_sass_free(char *cubin)
+{
+    free(cubin);
+}
+
 /* ------------------------------------------------------------------ */
 /* Kernel generator                                                   */
 /* ------------------------------------------------------------------ */
@@ -2405,7 +3388,7 @@ char *anubis_hashx_sass_generate(const uint64_t keys[4],
      * dependency-aware schedule.  If an unknown form is encountered, keep
      * the conservative control words instead of risking a miscompile. */
     if (!s.oom && !(g_sass_disable & SD_NOSCHED)) {
-        (void)schedule_code(&s);
+        (void)schedule_code(&s, 11u);
     }
 
     if (s.oom) {

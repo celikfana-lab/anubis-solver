@@ -38,6 +38,17 @@ The SASS kernel uses the same `hashx_kernel` ABI and results layout, so the
 loader drives either implementation unchanged.  If the cubin is rejected, or
 `ANUBIS_SASS_HASHX_JIT=0` is set, the PTX JIT above is the fallback.
 
+The same assembler also emits the fixed SHA-256 mode-1 kernel
+(`sha256_opt_kernel`, the 17-parameter IMAD/`one` ABI, ILP=1).  On an all-SM75
+machine `ptx_loader.c` generates it once and swaps it in for the optimized SHA
+module; `ANUBIS_SASS_SHA256=0` disables the override and keeps the PTX/cubin
+path.  Mode 0 (decimal nonce) still uses `sha256_pow`.  The SASS kernel shares
+the 304-byte `ptx_results` layout, so the host loop is unchanged.  It passes
+the edge-case test in [`tests/test_sha_sass.c`](../../../tests/test_sha_sass.c)
+and is ~5% slower than the ptxas IMAD ILP=2 cubin on a T4 at 1200 MHz (2.57 vs
+2.71 GH/s kernel-only); `SPEED.md` has the instruction-level comparison and
+explains what is and is not causing the difference.
+
 ## Files
 
 | File | Description |

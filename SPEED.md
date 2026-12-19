@@ -836,6 +836,78 @@ was a CUDA-C program compiled to SASS by nvcc/ptxas, not this assembler.
 
 Raw data: [`results/hashx-sass-vs-ptx-1000-t4-2026-12-19.json`](results/hashx-sass-vs-ptx-1000-t4-2026-12-19.json).
 
+### SHA-256, direct SASS vs PTX IMAD ILP=2: why the SASS kernel is ~5% slower
+
+The direct-SASS SHA-256 path (`sha256_opt_kernel`, ILP=1) is correct but about
+5% slower than the ptxas IMAD ILP=2 cubin at the same clock.  The obvious
+explanations (instruction count, uniform datapath, source-bank conflicts) do
+not hold; the instruction-level comparison points at ILP=2.
+
+Setup: one Colab Tesla T4 (sm_75), `nvidia-smi -lgc 1200,1200`, 2^28 fixed
+nonces, CUDA-event kernel time.  Both paths run through the same
+`anubis_ptx_solve` call; PTX is selected with
+`ANUBIS_SASS_SHA256=0 ANUBIS_PTX_IMAD=1`.
+
+| path | kernel ms for 2^28 | kernel rate |
+|---|---:|---:|
+| PTX `sha256_opt_imad_ilp2` (ILP=2) | 98.7-99.0 | 2.71-2.72 GH/s |
+| direct SASS `sha256_opt_kernel` (ILP=1) | 104.2-104.6 | 2.57 GH/s |
+| PTX plain ILP=2 (earlier measurement) | — | ~2.56 GH/s |
+
+The SASS kernel matches the plain PTX ILP=2 kernel but not the IMAD ILP=2 one.
+Per hash, the two IMAD kernels are nearly identical:
+
+| metric | PTX IMAD ILP=2 | direct SASS ILP=1 |
+|---|---:|---:|
+| instructions | 1648 | 1624 |
+| ALU pipe | ~1028 | ~1037 |
+| FMA pipe | ~572 | ~562 |
+| average stall | 1.988 | 2.028 |
+| reuse-hinted operands | 327.5 per hash | 0 (disabled) |
+| nonces per thread | 2 | 1 |
+
+Both use the same basic tricks: single-instruction SHF rotates, LOP3 Ch/Maj
+and XOR3, and IMAD adds on the FMA pipe with the constant-bank `one` multiplier
+(the `--imad-add` variant).  ptxas uses only six uniform-datapath instructions
+in the whole two-hash kernel, so uniform execution is not the missing speed.
+Under our simple source-bank conflict metric the ptxas kernel even has more
+conflicts than our remapped kernel, yet runs faster.
+
+The remaining gap is ILP=2.  The PTX kernel interleaves two independent nonces,
+so each round has two independent t1 chains and two message schedules.  The SASS
+kernel computes one nonce per thread and recovered some parallelism by computing
+the next message-schedule word one round ahead and hoisting Ch/Maj before the
+sigma finishes; that reduced the average stall from 3.15 (first working version)
+to 2.03.  The remaining ~5% is consistent with the second nonce's independent
+chain.  A two-nonce rewrite (two state/W sets per thread) is the obvious next
+step.
+
+Operand reuse hints are not free parallelism.  Our first generator marked a
+source as reusable whenever the next instruction read the same register in the
+same operand slot.  That corrupts digests when the source is also the current
+instruction's destination: the next instruction reads the old cached value
+instead of the new result.  After excluding destination overlap the hints were
+correct but slightly slower, so the SHA kernel leaves the reuse bits clear.
+
+Two correctness bugs found while comparing the kernels are worth recording,
+because both only showed up in the hit path:
+
+- `IMAD.WIDE` with a constant-bank C stores its B register in high[7:0], not
+  low[39:32].  Remapping the wrong field left the nonce-address multiplier
+  unmapped and made the hit path misaligned.
+- The eighth hash store and the nonce address computation both used R46:R47.
+  At difficulty 0, where every lane stores, the nonce IMAD.WIDE could overwrite
+  the address before the eighth STG read it, scattering the eighth digest word
+  into the next slot.  A second address pair (R48:R49) removes the WAR hazard.
+
+Validation: [`tests/test_sha_sass.c`](tests/test_sha_sass.c) (OpenSSL reference)
+covers prefix lengths 0/64/128/192, little- and big-endian nonce words,
+difficulties 0/8/12/16/20/24, isolated nonces, the >32-bit check path and sweep
+minimality.  Repeated runs on the T4 passed, and `bench_ptx` reports
+`verified: true` for the sha-sass backend.
+
+Raw data: [`results/sha256-sass-vs-ptx-t4-2026-12-19.json`](results/sha256-sass-vs-ptx-t4-2026-12-19.json).
+
 ### Argon2id as PTX on one T4: parity, as the memory wall predicts
 
 Argon2id here is `m=19456 KiB, t=2, p=1`, i.e. **19 MiB per nonce and two

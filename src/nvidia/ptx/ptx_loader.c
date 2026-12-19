@@ -36,11 +36,15 @@
  *   ANUBIS_PTX_LOOP   nonce groups per thread, using sha256_opt_loop_ilp<N>
  *                     (default 1 = one group per thread; fall back to the
  *                     non-loop cubin if it is missing)
+ *   ANUBIS_SASS_SHA256 0 = disable the direct-SASS SHA-256 kernel on SM75
+ *                     (default: use it when it loads; falls back to the PTX
+ *                     cubin on failure)
  */
 
 #define _POSIX_C_SOURCE 199309L
 
 #include "ptx_loader.h"
+#include "nvidia/sass/sass_jit.h"
 
 #ifdef ANUBIS_MIN_CUDA_H
 #include "cuda_min.h"   /* no driver headers on this machine */
@@ -221,6 +225,7 @@ static struct {
     int have_hx;
     int hx_jit;
     int hx_sass;
+    int sha_sass;
     int sass_ok;
     CUmodule mod_hx[PTX_MAX_DEV];
     CUfunction fn_hx[PTX_MAX_DEV];
@@ -581,18 +586,71 @@ static int ptx_init(void) {
         }
     }
 
+    /* On SM75 prefer the direct-SASS SHA-256 kernel for mode 1 (the optimized
+     * kernel; mode 0 still uses the PTX pow kernel).  It uses the same
+     * 17-argument IMAD layout as the optimized PTX path (results_ptr at
+     * 0x1a0) and no driver JIT, so it also keeps the loader's arg-count
+     * selection simple: mark imad=1 whenever the override succeeds.
+     * Load all devices first and only then swap, so a partial failure leaves
+     * the precompiled PTX cubin in place everywhere. */
+    if (all_sm75 && env_u32("ANUBIS_SASS_SHA256", 1u) != 0u) {
+        size_t clen = 0;
+        char *cubin = anubis_sha256_sass_generate(&clen);
+        if (cubin != NULL) {
+            CUmodule newmod[PTX_MAX_DEV];
+            CUfunction newfn[PTX_MAX_DEV];
+            int ok = 1;
+            for (int i = 0; i < count; i++) {
+                newmod[i] = NULL;
+                newfn[i] = NULL;
+                if (cuCtxSetCurrent(g_ptx.ctx[i]) != CUDA_SUCCESS ||
+                    cuModuleLoadData(&newmod[i], cubin) != CUDA_SUCCESS ||
+                    cuModuleGetFunction(&newfn[i], newmod[i],
+                                        "sha256_opt_kernel") != CUDA_SUCCESS) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) {
+                for (int i = 0; i < count; i++) {
+                    if (g_ptx.mod_opt[i] != NULL) {
+                        (void)cuModuleUnload(g_ptx.mod_opt[i]);
+                    }
+                    g_ptx.mod_opt[i] = newmod[i];
+                    g_ptx.fn_opt[i] = newfn[i];
+                }
+                all_opt = 1;
+                g_ptx.imad = 1;
+                g_ptx.sha_sass = 1;
+                /* The direct-SASS kernel is one nonce per thread and has no
+                 * grid-stride loop.  Match the loader's grid sizing to that. */
+                g_ptx.ilp = 1;
+                g_ptx.loop = 1;
+                g_ptx.have_loop = 0;
+            } else {
+                for (int i = 0; i < count; i++) {
+                    if (newmod[i] != NULL) {
+                        (void)cuModuleUnload(newmod[i]);
+                    }
+                }
+            }
+            anubis_sha256_sass_free(cubin);
+        }
+    }
+
     g_ptx.ndev = count;
     g_ptx.have_hx = have_hx;
     g_ptx.sass_ok = all_sm75;
     g_ptx.have_opt = all_opt;
     g_ptx.available = 1;
     snprintf(g_ptx.info, sizeof(g_ptx.info),
-             "PTX cubins: %d device(s), %s, ILP=%d, block=%d, loop=%d%s%s%s",
+             "PTX cubins: %d device(s), %s, ILP=%d, block=%d, loop=%d%s%s%s%s",
              count, all_opt ? "pow+opt" : "pow only", g_ptx.ilp, g_ptx.block,
              g_ptx.have_loop ? g_ptx.loop : 1,
              g_ptx.imad == 2 ? ", imad-add-reg" : g_ptx.imad ? ", imad-add" : "",
              g_ptx.have_ev ? ", events" : "",
-             have_hx ? ", hashx" : "");
+             have_hx ? ", hashx" : "",
+             g_ptx.sha_sass ? ", sha-sass" : "");
     return 1;
 }
 

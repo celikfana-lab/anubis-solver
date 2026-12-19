@@ -220,6 +220,8 @@ static struct {
     double last_kernel_ms;
     int have_hx;
     int hx_jit;
+    int hx_sass;
+    int sass_ok;
     CUmodule mod_hx[PTX_MAX_DEV];
     CUfunction fn_hx[PTX_MAX_DEV];
     CUdeviceptr d_prog[PTX_MAX_DEV];
@@ -377,6 +379,7 @@ static int ptx_init(void) {
     int count = 0;
     int all_opt = 1;
     int have_hx = 1;
+    int all_sm75 = 1;
     const char *dir;
     char opt_name[64];
 
@@ -528,6 +531,18 @@ static int ptx_init(void) {
                      "device %d: cuCtxSetCurrent failed", i);
             return 0;
         }
+        {
+            int cc_major = 0, cc_minor = 0;
+            (void)cuDeviceGetAttribute(&cc_major,
+                                       CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                                       dev);
+            (void)cuDeviceGetAttribute(&cc_minor,
+                                       CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
+                                       dev);
+            if (cc_major != 7 || cc_minor != 5) {
+                all_sm75 = 0;
+            }
+        }
         if (load_one("sha256_pow.cubin", &g_ptx.mod_pow[i],
                      "sha256_pow_kernel", &g_ptx.fn_pow[i]) != 0) {
             snprintf(g_ptx.reason, sizeof(g_ptx.reason),
@@ -568,6 +583,7 @@ static int ptx_init(void) {
 
     g_ptx.ndev = count;
     g_ptx.have_hx = have_hx;
+    g_ptx.sass_ok = all_sm75;
     g_ptx.have_opt = all_opt;
     g_ptx.available = 1;
     snprintf(g_ptx.info, sizeof(g_ptx.info),
@@ -1424,6 +1440,51 @@ int anubis_ptx_hashx_load_ptx(const char *ptx) {
         g_ptx.fn_hx[d] = fn;
         g_ptx.have_hx = 1;
         g_ptx.hx_jit = 1;
+        g_ptx.hx_sass = 0;
+    }
+    pthread_mutex_unlock(&g_ptx.mu);
+    return 0;
+}
+
+/*
+ * Replace the HashX kernel with a cubin emitted directly in SASS (SM75).
+ * The cubin uses the same hashx_kernel ABI as the PTX interpreter and JIT,
+ * so anubis_ptx_hashx_solve() drives all three unchanged.  This path never
+ * invokes ptxas or the driver PTX compiler.
+ *
+ * Returns 0 on success.  On failure the previous kernel stays in place.
+ */
+int anubis_ptx_hashx_load_cubin(const void *cubin, size_t len) {
+    if (cubin == NULL || len == 0u) {
+        return -1;
+    }
+    if (!ptx_init()) {
+        return -1;
+    }
+    pthread_mutex_lock(&g_ptx.mu);
+    for (int d = 0; d < g_ptx.ndev; d++) {
+        CUmodule mod = NULL;
+        CUfunction fn = NULL;
+
+        if (cuCtxSetCurrent(g_ptx.ctx[d]) != CUDA_SUCCESS ||
+            cuModuleLoadData(&mod, cubin) != CUDA_SUCCESS ||
+            cuModuleGetFunction(&fn, mod, "hashx_kernel") != CUDA_SUCCESS) {
+            snprintf(g_ptx.reason, sizeof(g_ptx.reason),
+                     "device %d: driver rejected the SASS HashX cubin", d);
+            if (mod != NULL) {
+                cuModuleUnload(mod);
+            }
+            pthread_mutex_unlock(&g_ptx.mu);
+            return -1;
+        }
+        if (g_ptx.mod_hx[d] != NULL) {
+            cuModuleUnload(g_ptx.mod_hx[d]);
+        }
+        g_ptx.mod_hx[d] = mod;
+        g_ptx.fn_hx[d] = fn;
+        g_ptx.have_hx = 1;
+        g_ptx.hx_jit = 1;
+        g_ptx.hx_sass = 1;
     }
     pthread_mutex_unlock(&g_ptx.mu);
     return 0;
@@ -1432,6 +1493,9 @@ int anubis_ptx_hashx_load_ptx(const char *ptx) {
 const char *anubis_ptx_hashx_jit_info(void) {
     if (!ptx_init()) {
         return "PTX HashX JIT unavailable (no CUDA device)";
+    }
+    if (g_ptx.hx_sass) {
+        return "HashX SASS JIT (program-specialized, direct SM75 cubin)";
     }
     return g_ptx.hx_jit
         ? "HashX PTX JIT (program-specialized, driver-JITed)"
@@ -1462,6 +1526,7 @@ int anubis_ptx_hashx_use_interpreter(void) {
         g_ptx.fn_hx[d] = fn;
         g_ptx.have_hx = 1;
         g_ptx.hx_jit = 0;
+        g_ptx.hx_sass = 0;
     }
     pthread_mutex_unlock(&g_ptx.mu);
     return 0;
@@ -1469,6 +1534,10 @@ int anubis_ptx_hashx_use_interpreter(void) {
 
 int anubis_ptx_hashx_available(void) {
     return ptx_init() && g_ptx.have_hx;
+}
+
+int anubis_ptx_hashx_sass_available(void) {
+    return ptx_init() && g_ptx.sass_ok;
 }
 
 const char *anubis_ptx_hashx_info(void) {

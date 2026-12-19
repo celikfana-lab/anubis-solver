@@ -122,7 +122,7 @@ CFLAGS   += -DANUBIS_HAVE_PTX -DANUBIS_PTX_EMBEDDED \
             -DANUBIS_DLOPEN_CUDA -DANUBIS_MIN_CUDA_H
 LDFLAGS  += -ldl
 CORE_SRC += src/nvidia/ptx/ptx_loader.c src/nvidia/ptx/ptx_backend.c \
-            src/nvidia/ptx/ptx_hashx_jit.c
+            src/nvidia/ptx/ptx_hashx_jit.c src/nvidia/sass/sass_jit.c
 
 # The header is generated from the .ptx files and the precompiled sm_75
 # cubins; regenerate it when either changes.

@@ -31,6 +31,13 @@ without it on the target card before turning it on. `ptx_backend.c` builds the
 program-specialized HashX kernel in C (`ptx_hashx_jit.c`) and wires it into
 the core's HashX dispatch, so the 24x kernel no longer needs Python either.
 
+On SM75 the same backend first emits a complete SASS cubin with the local
+assembler in [`../sass`](../sass) (`sass_jit.c`) and loads that with
+`cuModuleLoadData`; ptxas and the driver PTX compiler never run for that path.
+The SASS kernel uses the same `hashx_kernel` ABI and results layout, so the
+loader drives either implementation unchanged.  If the cubin is rejected, or
+`ANUBIS_SASS_HASHX_JIT=0` is set, the PTX JIT above is the fallback.
+
 ## Files
 
 | File | Description |

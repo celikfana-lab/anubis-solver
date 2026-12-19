@@ -66,7 +66,9 @@ int anubis_ptx_altcha_solve(const uint8_t *base, uint32_t base_len,
 int anubis_ptx_hashx_set_program(const uint64_t keys[4], const uint32_t *prog,
                                  uint32_t instructions);
 int anubis_ptx_hashx_load_ptx(const char *ptx);
+int anubis_ptx_hashx_load_cubin(const void *cubin, size_t len);
 int anubis_ptx_hashx_use_interpreter(void);
+int anubis_ptx_hashx_sass_available(void);
 const char *anubis_ptx_hashx_jit_info(void);
 int anubis_ptx_hashx_available(void);
 const char *anubis_ptx_hashx_info(void);

@@ -25,6 +25,7 @@
 
 #include "hashx.h"
 #include "ptx_hashx_jit.h"
+#include "nvidia/sass/sass_jit.h"
 
 #define JIT_MAX_INSTR 512
 
@@ -94,6 +95,13 @@ int anubis_ptx_hashx_jit_enabled_for(int difficulty) {
     if (!anubis_ptx_hashx_jit_enabled()) {
         return 0;
     }
+    /* Direct SASS generation costs about 0.25 ms and needs no ptxas or driver
+     * JIT, so when the device is SM75 the specialized kernel wins at every
+     * difficulty. Keep the PTX-JIT threshold only for the fallback path. */
+    if (!env_off("ANUBIS_SASS_HASHX_JIT") &&
+        anubis_ptx_hashx_sass_available()) {
+        return 1;
+    }
     if (difficulty < 0) {
         return 1;
     }
@@ -135,6 +143,7 @@ static int prepare_locked(const uint64_t keys[4], const uint32_t *prog,
     size_t len = 0;
     const char *target = getenv("ANUBIS_PTX_TARGET");
     const char *version = getenv("ANUBIS_PTX_VERSION");
+    double sass_ms = 0.0;
 
     sig = fnv1a(sig, keys, sizeof(uint64_t) * 4u);
     sig = fnv1a(sig, &instructions, sizeof(instructions));
@@ -146,6 +155,32 @@ static int prepare_locked(const uint64_t keys[4], const uint32_t *prog,
 
     g_jit_last_ok = 0;
     g_jit_last_gen_ms = 0.0;
+
+    /* Direct SASS first: the cubin is generated in this process and the
+     * driver only loads it.  Any rejection falls through to the PTX path. */
+    if (!env_off("ANUBIS_SASS_HASHX_JIT") &&
+        anubis_ptx_hashx_sass_available()) {
+        size_t cubin_len = 0;
+        char *cubin;
+        double t0 = now_ms();
+
+        cubin = anubis_hashx_sass_generate(keys, prog, instructions,
+                                           &cubin_len);
+        sass_ms = now_ms() - t0;
+        if (cubin != NULL) {
+            int ok = anubis_ptx_hashx_set_program(keys, prog, instructions) == 0 &&
+                     anubis_ptx_hashx_load_cubin(cubin, cubin_len) == 0;
+            anubis_hashx_sass_free(cubin);
+            if (ok) {
+                g_jit_last_gen_ms = sass_ms;
+                g_jit_ready = 1;
+                g_jit_sig = sig;
+                g_jit_last_ok = 1;
+                return 0;
+            }
+        }
+    }
+
     {
         double t0 = now_ms();
 
@@ -158,7 +193,7 @@ static int prepare_locked(const uint64_t keys[4], const uint32_t *prog,
             g_jit_sig = sig;
             return -1;
         }
-        g_jit_last_gen_ms = now_ms() - t0;
+        g_jit_last_gen_ms = sass_ms + (now_ms() - t0);
     }
     if (anubis_ptx_hashx_set_program(keys, prog, instructions) != 0 ||
         anubis_ptx_hashx_load_ptx(ptx) != 0) {

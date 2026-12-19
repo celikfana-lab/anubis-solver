@@ -1,0 +1,95 @@
+{
+  "title": "HashX program-specialized direct SASS JIT vs PTX JIT: 1,000 challenges on one Tesla T4",
+  "date": "2026-12-19",
+  "how": "Colab Tesla T4, 1,000 deterministic HashX programs, both backends through anubis_ptx_hashx_solve_state(..., use_jit=1); the PTX process ran with ANUBIS_SASS_HASHX_JIT=0. Five warmup challenges were excluded from the timed 1,000.",
+  "hardware": {
+    "gpu": "Tesla T4",
+    "compute_capability": "7.5",
+    "max_sm_clock_mhz": 1590
+  },
+  "method": {
+    "challenges": 1000,
+    "unique_programs": true,
+    "difficulty": 20,
+    "max_nonce": 33554431,
+    "warmup_challenges_excluded": 5,
+    "verification": "every returned nonce re-hashed with hashx_hash() on the CPU and checked for at least 20 leading zero bits",
+    "failures": 0,
+    "mismatches": 0,
+    "timing_scope": "wall includes program export, cubin/PTX generation, module load and solve; solve is the loader's out_ms around memset/launch/sync/copy-back"
+  },
+  "results": {
+    "sass_cold_1": {
+      "total_wall_ms": 5839.681,
+      "total_solve_ms": 5559.115,
+      "total_jit_load_overhead_ms": 280.566,
+      "total_emitter_gen_ms": 150.122,
+      "total_hashx_init_ms": 81.133,
+      "mean_wall_ms": 5.8397,
+      "median_wall_ms": 5.7918,
+      "p95_wall_ms": 5.9502,
+      "max_wall_ms": 11.5632,
+      "mean_solve_ms": 5.5591,
+      "median_solve_ms": 5.5141,
+      "p95_solve_ms": 5.6510,
+      "max_solve_ms": 11.2628
+    },
+    "sass_repeat": {
+      "total_wall_ms": 5975.611,
+      "total_solve_ms": 5646.953,
+      "total_jit_load_overhead_ms": 328.658,
+      "mean_wall_ms": 5.9756,
+      "median_wall_ms": 5.8936,
+      "p95_wall_ms": 6.0836,
+      "max_wall_ms": 11.7574,
+      "mean_solve_ms": 5.6470,
+      "median_solve_ms": 5.5725,
+      "p95_solve_ms": 5.7473,
+      "max_solve_ms": 11.4975
+    },
+    "ptx_cold_1": {
+      "total_wall_ms": 31507.833,
+      "total_solve_ms": 4126.044,
+      "total_jit_load_overhead_ms": 27381.789,
+      "total_emitter_gen_ms": 250.787,
+      "total_hashx_init_ms": 84.683,
+      "mean_wall_ms": 31.5078,
+      "median_wall_ms": 3.6291,
+      "p95_wall_ms": 115.0911,
+      "max_wall_ms": 192.4442,
+      "mean_solve_ms": 4.1260,
+      "median_solve_ms": 3.0986,
+      "p95_solve_ms": 6.7921,
+      "max_solve_ms": 13.6758
+    },
+    "ptx_cold_after_cache_clear": {
+      "total_wall_ms": 31786.931,
+      "total_solve_ms": 4066.949,
+      "total_jit_load_overhead_ms": 27719.981,
+      "total_emitter_gen_ms": 386.970,
+      "total_hashx_init_ms": 104.650,
+      "mean_wall_ms": 31.7869,
+      "median_wall_ms": 3.8611,
+      "p95_wall_ms": 116.4755,
+      "max_wall_ms": 198.9599,
+      "mean_solve_ms": 4.0669,
+      "median_solve_ms": 3.0877,
+      "p95_solve_ms": 6.6244,
+      "max_solve_ms": 13.2881
+    },
+    "ptx_warm_compute_cache_repeat": {
+      "total_wall_ms": 3653.927,
+      "total_solve_ms": 3125.890,
+      "total_jit_load_overhead_ms": 528.038,
+      "mean_wall_ms": 3.6539,
+      "median_wall_ms": 3.6206,
+      "p95_wall_ms": 3.8288,
+      "max_wall_ms": 7.1825,
+      "mean_solve_ms": 3.1259,
+      "median_solve_ms": 3.1039,
+      "p95_solve_ms": 3.2155,
+      "max_solve_ms": 6.4125
+    }
+  },
+  "conclusion": "For 1,000 new/unique HashX challenges, the direct SASS JIT finishes in 5.84 s vs 31.51 s for the PTX JIT (about 5.4x faster), because the PTX path pays a program-specific driver JIT compile per challenge. The PTX kernel itself is faster: 4.13 s scan/solve vs 5.56 s. Re-running the same 1,000 challenges with a warm ~/.nv/ComputeCache makes PTX finish in 3.65 s, faster than SASS's 5.98 s; that is a cached repeat, not 1,000 new challenges."
+}

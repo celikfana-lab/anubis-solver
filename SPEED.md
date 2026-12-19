@@ -790,6 +790,52 @@ Raw data: [`results/hashx-tpu-colab-2026-11-21.json`](results/hashx-tpu-colab-20
     --bench-hashes 2097152 --json
 ```
 
+### HashX, direct SASS JIT vs PTX JIT: 1,000 challenges on one T4
+
+This measures a different cost from the fixed-work table above: 1,000 different
+HashX challenges, each with its own program, so each one pays per-challenge
+compilation/loading as well as the scan. One Colab Tesla T4 (sm_75), 2026-12-19,
+1,000 deterministic programs, difficulty 20, max nonce `32 * 2^20`, both run
+through the same `anubis_ptx_hashx_solve_state(..., use_jit=1)` path. The PTX
+process set `ANUBIS_SASS_HASHX_JIT=0`; the SASS process left it on. A
+five-challenge warmup was excluded so the one-time CUDA context/driver startup
+is not charged to the 1,000. Every returned nonce was re-hashed with
+`hashx_hash()` on the CPU and checked for at least 20 leading zero bits:
+**0 failures, 0 mismatches** for both.
+
+| 1,000 new challenges (cold driver JIT cache) | SASS JIT | PTX JIT |
+|---|---:|---:|
+| **total wall** | **5.840 s** | 31.508 s |
+| scan/solve only | 5.559 s | 4.126 s |
+| JIT/load overhead | **0.281 s** | **27.382 s** |
+| mean wall per challenge | 5.84 ms | 31.51 ms |
+| median wall per challenge | 5.79 ms | 3.63 ms |
+| p95 wall per challenge | 5.95 ms | 115.09 ms |
+
+SASS wins by **5.4x** on 1,000 *new* challenges because the PTX path pays a
+program-specific driver JIT compile for every new program. The ptxas-compiled
+PTX kernel is still faster once it exists: the scan-only time is 4.13 s for PTX
+against 5.56 s for SASS (~1.35x). Of the 0.281 s SASS overhead, 0.150 s is cubin
+generation and the rest is module load/lookup; of the 27.38 s PTX overhead,
+0.251 s is PTX emission and the rest is the driver's compile/load. The PTX
+median is low (3.63 ms) but its mean is 31.51 ms because a tail of programs takes
+100-200 ms to compile (p95 115 ms, max 192 ms). A second cold PTX run after
+deleting `~/.nv/ComputeCache` measured 31.787 s.
+
+The CUDA driver caches compiled PTX modules. Re-running the same 1,000
+challenges with a warm `~/.nv/ComputeCache` gives PTX **3.654 s** total (0.528 s
+JIT/load overhead) against SASS's **5.976 s**. That is a cache replay of the
+same 1,000 programs, not 1,000 new challenges. The answer therefore depends on
+the question: for fresh challenges, SASS; for repeated/cached challenges, the
+ptxas PTX kernel is faster.
+
+The SASS in this benchmark is the new direct assembler backend in
+[`src/nvidia/sass/sass_jit.c`](src/nvidia/sass/sass_jit.c), at roughly 0.6 GH/s
+scan rate. The earlier `_jit` entry elsewhere in this file (1,244-1,400 MH/s)
+was a CUDA-C program compiled to SASS by nvcc/ptxas, not this assembler.
+
+Raw data: [`results/hashx-sass-vs-ptx-1000-t4-2026-12-19.json`](results/hashx-sass-vs-ptx-1000-t4-2026-12-19.json).
+
 ### Argon2id as PTX on one T4: parity, as the memory wall predicts
 
 Argon2id here is `m=19456 KiB, t=2, p=1`, i.e. **19 MiB per nonce and two

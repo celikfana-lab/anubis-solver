@@ -32,6 +32,7 @@ CUresult cuDeviceGet(CUdevice *device, int ordinal);
  * FMA-pipe (IMAD) SHA-256 variant is a win (Turing..Hopper) or a loss
  * (Blackwell, cc 10+, unifies FP32/INT32 into 128 lanes). */
 #define CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR 75
+#define CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR 76
 CUresult cuDeviceGetAttribute(int *pi, int attrib, CUdevice dev);
 CUresult cuDevicePrimaryCtxRetain(CUcontext *pctx, CUdevice dev);
 CUresult cuCtxSetCurrent(CUcontext ctx);

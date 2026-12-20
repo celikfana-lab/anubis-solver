@@ -2564,6 +2564,7 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
     if (g_bench_strict && !pref_is_cpu(A_FAST)) {
         return ANUBIS_ERR_UNSOLVED;
     }
+    note_kernel(anubis_batch_name(job.batch_lanes));
     return run_search(&job, out_nonce, out_hex, out_ms);
 }
 

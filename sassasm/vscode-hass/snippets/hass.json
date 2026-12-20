@@ -1,0 +1,148 @@
+{
+  "HASS kernel skeleton": {
+    "prefix": "kernel",
+    "body": [
+      ".kernel ${1:kernel_name}",
+      ".regs ${2:8}",
+      ".param ${3:8}",
+      "",
+      "${4:start}:",
+      "    [B------:R-:W-:Y:S15] ${5:EXIT} ;"
+    ],
+    "description": "Minimal HASS kernel with directives and a label"
+  },
+  "HASS hello world kernel": {
+    "prefix": "hello",
+    "body": [
+      "// Writes \"HELLO\\0\\0\\0\" to the pointer argument.",
+      ".kernel ${1:hello_kernel}",
+      ".regs 8",
+      ".param 8",
+      "",
+      "start:",
+      "    [B------:R-:W-:Y:S15] MOV R2, c[0x0][0x160] ;",
+      "    [B------:R-:W-:Y:S15] MOV R3, c[0x0][0x164] ;",
+      "    [B------:R-:W-:Y:S15] MOV R4, 0x4c4c4548 ;",
+      "    [B------:R-:W-:Y:S15] MOV R5, 0x0000004f ;",
+      "    [B------:R-:W-:Y:S15] STG.E.64.SYS [R2], R4 ;",
+      "    [B------:R-:W-:Y:S15] EXIT ;"
+    ],
+    "description": "One-thread Hello World kernel"
+  },
+  "HASS one plus one kernel": {
+    "prefix": "oneplusone",
+    "body": [
+      "// Computes 1 + 1 and stores 2 through the output pointer.",
+      ".kernel ${1:one_plus_one}",
+      ".regs 8",
+      ".param 8",
+      "",
+      "start:",
+      "    [B------:R-:W-:Y:S15] MOV R2, c[0x0][0x160] ;",
+      "    [B------:R-:W-:Y:S15] MOV R3, c[0x0][0x164] ;",
+      "    [B------:R-:W-:Y:S15] IADD3 R4, RZ, 0x1, RZ ;",
+      "    [B------:R-:W-:Y:S15] IADD3 R4, R4, 0x1, RZ ;",
+      "    [B------:R-:W-:Y:S15] STG.E.SYS [R2], R4 ;",
+      "    [B------:R-:W-:Y:S15] EXIT ;"
+    ],
+    "description": "One-thread 1+1 kernel"
+  },
+  "HASS control code": {
+    "prefix": "ctrl",
+    "body": [
+      "[B${1:------}:R${2:-}:W${3:-}:${4:Y}:S${5:15}]"
+    ],
+    "description": "Control code: wait mask, read barrier, write barrier, yield, stall"
+  },
+  "HASS wait and write scoreboard": {
+    "prefix": "ctrlwait",
+    "body": [
+      "[B${1:0}-----:R${2:-}:W${3:0}:${4:-}:S${5:06}]"
+    ],
+    "description": "Control code with wait on barrier 0 and write scoreboard 0"
+  },
+  "HASS label definition": {
+    "prefix": "label",
+    "body": [
+      "${1:label}:"
+    ],
+    "description": "Label definition"
+  },
+  "HASS MOV immediate": {
+    "prefix": "mov",
+    "body": [
+      "MOV R${1:0}, ${2:0x1} ;"
+    ],
+    "description": "MOV register, immediate"
+  },
+  "HASS MOV constant": {
+    "prefix": "movc",
+    "body": [
+      "MOV R${1:0}, c[0x0][${2:0x160}] ;"
+    ],
+    "description": "MOV register, constant bank value"
+  },
+  "HASS IADD3 immediate": {
+    "prefix": "iadd3",
+    "body": [
+      "IADD3 R${1:0}, ${2:R0}, ${3:0x1}, ${4:RZ} ;"
+    ],
+    "description": "IADD3 with immediate addend"
+  },
+  "HASS IMAD.WIDE": {
+    "prefix": "imadwide",
+    "body": [
+      "IMAD.WIDE.U32 R${1:2}, ${2:R0}, ${3:RZ}, ${4:c[0x0][0x160]} ;"
+    ],
+    "description": "IMAD.WIDE.U32 address calculation"
+  },
+  "HASS LOP3.LUT": {
+    "prefix": "lop3",
+    "body": [
+      "LOP3.LUT R${1:0}, ${2:R1}, ${3:R2}, ${4:RZ}, ${5:0x3c}, !PT ;"
+    ],
+    "description": "LOP3.LUT with a literal LUT"
+  },
+  "HASS SHF": {
+    "prefix": "shf",
+    "body": [
+      "SHF.R.U32.HI R${1:0}, ${2:R1}, ${3:0x8}, ${4:RZ} ;"
+    ],
+    "description": "SHF funnel shift"
+  },
+  "HASS ISETP": {
+    "prefix": "isetp",
+    "body": [
+      "ISETP.NE.U32.AND P${1:0}, PT, ${2:R1}, ${3:RZ}, PT ;"
+    ],
+    "description": "ISETP predicate comparison"
+  },
+  "HASS LDG": {
+    "prefix": "ldg",
+    "body": [
+      "LDG.E.SYS R${1:0}, [${2:R2}] ;"
+    ],
+    "description": "Global load"
+  },
+  "HASS STG": {
+    "prefix": "stg",
+    "body": [
+      "STG.E.SYS [${1:R2}], ${2:R0} ;"
+    ],
+    "description": "Global store"
+  },
+  "HASS BRA": {
+    "prefix": "bra",
+    "body": [
+      "@${1:P0} BRA `${2:target} ;"
+    ],
+    "description": "Predicated branch to a HASS label"
+  },
+  "HASS BSSY": {
+    "prefix": "bssy",
+    "body": [
+      "BSSY B${1:0}, `${2:join} ;"
+    ],
+    "description": "Branch synchronization marker"
+  }
+}

@@ -1,0 +1,187 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "HASS",
+  "scopeName": "source.hass",
+  "patterns": [
+    {
+      "match": "//.*$",
+      "name": "comment.line.double-slash.hass"
+    },
+    {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.hass"
+    },
+    {
+      "begin": "^\\s*(\\[)(?=B[0-5-]{6}:)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.section.control.begin.hass"
+        }
+      },
+      "end": "\\]",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.control.end.hass"
+        }
+      },
+      "name": "meta.control-code.hass",
+      "patterns": [
+        {
+          "match": "B[0-5-]{6}",
+          "name": "keyword.other.wait-barrier.hass"
+        },
+        {
+          "match": "R[0-5-]",
+          "name": "support.constant.read-barrier.hass"
+        },
+        {
+          "match": "W[0-5-]",
+          "name": "support.constant.write-barrier.hass"
+        },
+        {
+          "match": "S[0-9]{2}",
+          "name": "constant.numeric.stall.hass"
+        },
+        {
+          "match": "Y|-",
+          "name": "keyword.other.yield.hass"
+        },
+        {
+          "match": ":",
+          "name": "punctuation.separator.control.hass"
+        }
+      ]
+    },
+    {
+      "match": "^\\s*([A-Za-z_.$@][A-Za-z0-9_.$@]*):",
+      "captures": {
+        "1": {
+          "name": "entity.name.label.hass"
+        }
+      }
+    },
+    {
+      "match": "^(\\s*)(\\.kernel)(\\s+)([A-Za-z_][A-Za-z0-9_.$@]*)",
+      "captures": {
+        "2": {
+          "name": "keyword.other.directive.hass"
+        },
+        "4": {
+          "name": "entity.name.function.kernel.hass"
+        }
+      }
+    },
+    {
+      "match": "\\.(?:regs|param)\\b",
+      "name": "keyword.other.directive.hass"
+    },
+    {
+      "match": "(@)(!?)(U?P(?:T|[0-7]))",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.predicate.hass"
+        },
+        "2": {
+          "name": "keyword.operator.logical.not.hass"
+        },
+        "3": {
+          "name": "variable.other.predicate.hass"
+        }
+      }
+    },
+    {
+      "match": "\\bSR_[A-Za-z0-9_.]+\\b",
+      "name": "support.constant.special-register.hass"
+    },
+    {
+      "match": "\\b(?:cx|desc|c)(?=\\[)",
+      "name": "variable.other.constant-memory.hass"
+    },
+    {
+      "match": "[+-]?(?:INF|QNAN|NAN)\\b",
+      "name": "constant.language.float-special.hass"
+    },
+    {
+      "match": "\\b0[fF][0-9a-fA-F]+\\b",
+      "name": "constant.numeric.hex-float.hass"
+    },
+    {
+      "match": "\\b0[xX][0-9a-fA-F]+\\b",
+      "name": "constant.numeric.hex.hass"
+    },
+    {
+      "match": "(?<![A-Za-z0-9_.])[+-]?(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:[eE][+-]?\\d+)?",
+      "name": "constant.numeric.hass"
+    },
+    {
+      "match": "`(?:\\([^)]*\\)|[A-Za-z0-9_.$@]+)",
+      "name": "entity.name.label.reference.hass"
+    },
+    {
+      "match": "\\b32@(?:lo|hi)\\b",
+      "name": "support.function.relocation.hass"
+    },
+    {
+      "match": "\\b(?:RZ|URZ)\\b",
+      "name": "constant.language.register-zero.hass"
+    },
+    {
+      "match": "\\b(?:PT|UPT)\\b",
+      "name": "constant.language.predicate-true.hass"
+    },
+    {
+      "match": "\\b(?:UR|UP)\\d+\\b",
+      "name": "variable.other.uniform-register.hass"
+    },
+    {
+      "match": "\\bR\\d+\\b",
+      "name": "variable.other.register.hass"
+    },
+    {
+      "match": "\\bU?P\\d+\\b",
+      "name": "variable.other.predicate.hass"
+    },
+    {
+      "match": "\\b(?:SBSET|SB|SR|B)\\d+\\b",
+      "name": "variable.other.barrier.hass"
+    },
+    {
+      "begin": "\\b(NANOSLEEP|VABSDIFF4|WARPSYNC|FSWZADD|DEPBAR|ERRBAR|HSETP2|MEMBAR|UIADD3|UISETP|UPLOP3|ATOMG|ATOMS|BREAK|BSYNC|DSETP|FMNMX|FSETP|HADD2|HFMA2|HMUL2|HSET2|IADD3|IMNMX|ISETP|MATCH|PLOP3|UBREV|UIMAD|ULOP3|UP2UR|UPOPC|UPRMT|USGXT|VOTEU|YIELD|ATOM|BMMA|BMOV|BMSK|BREV|BRXU|BSSY|CALL|CCTL|CS2R|DADD|DFMA|DMUL|EXIT|FADD|FCHK|FFMA|FMUL|FRND|FSEL|FSET|HMMA|I2IP|IABS|IMAD|IMMA|LDSM|LEPC|LOP3|MOVM|MUFU|POPC|PRMT|QSPC|R2UR|S2UR|SGXT|SHFL|SULD|SUST|TLD4|UFLO|ULDC|ULEA|UMOV|USEL|USHF|VOTE|B2R|BAR|BPT|BRA|BRX|F2F|F2I|FLO|I2F|I2I|IDP|LDC|LDG|LDL|LDS|LEA|MOV|NOP|P2R|R2P|RED|RET|S2R|SEL|SHF|STG|STL|STS|TEX|TLD|TXD|TXQ|LD|ST)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.mnemonic.hass"
+        }
+      },
+      "end": "(?=[\\s,;}\\)\\]!@]|$|//|#)",
+      "patterns": [
+        {
+          "match": "(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.modifier.hass"
+            },
+            "2": {
+              "name": "entity.other.attribute-name.modifier.hass"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "match": "[\\[\\](){}]",
+      "name": "punctuation.section.brackets.hass"
+    },
+    {
+      "match": ",",
+      "name": "punctuation.separator.comma.hass"
+    },
+    {
+      "match": ";",
+      "name": "punctuation.terminator.instruction.hass"
+    },
+    {
+      "match": "\\b[A-Za-z_][A-Za-z0-9_.$@]*\\b",
+      "name": "variable.other.identifier.hass"
+    }
+  ]
+}

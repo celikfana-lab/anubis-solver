@@ -1,0 +1,115 @@
+{
+  "name": "hass-language",
+  "displayName": "HASS - Human-readable SM75 SASS",
+  "description": "Syntax highlighting, diagnostics, snippets, completions and outline support for HASS (Turing SM75 SASS) .s files.",
+  "version": "1.0.0",
+  "publisher": "anubis-solver",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "HASS",
+    "SASS",
+    "NVIDIA",
+    "Turing",
+    "SM75",
+    "CUDA",
+    "cubin"
+  ],
+  "activationEvents": [
+    "onLanguage:hass",
+    "onStartupFinished",
+    "onCommand:hass.checkFile",
+    "onCommand:hass.assembleFile",
+    "onCommand:hass.setLanguage"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "hass",
+        "aliases": [
+          "HASS",
+          "hass"
+        ],
+        "extensions": [
+          ".s",
+          ".hass"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "hass",
+        "scopeName": "source.hass",
+        "path": "./syntaxes/hass.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "hass",
+        "path": "./snippets/hass.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "hass.checkFile",
+        "title": "HASS: Check Current File"
+      },
+      {
+        "command": "hass.assembleFile",
+        "title": "HASS: Assemble Current File to Cubin"
+      },
+      {
+        "command": "hass.setLanguage",
+        "title": "HASS: Set Language Mode to HASS"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "hass.assembleFile",
+          "when": "resourceExtname == .s || resourceExtname == .hass",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "hass.setLanguage",
+          "when": "editorLangId != hass"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "HASS",
+      "properties": {
+        "hass.assemblerPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `hassasm` executable. When empty, the extension checks `sassasm/hassasm` (or `hassasm`) inside the extension/workspace and then `PATH`."
+        },
+        "hass.autoSetLanguage": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically switch .s/.hass files that contain a .kernel directive to the HASS language."
+        },
+        "hass.checkOnType": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run hassasm --check while editing (debounced)."
+        },
+        "hass.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run hassasm --check when saving."
+        }
+      }
+    }
+  }
+}

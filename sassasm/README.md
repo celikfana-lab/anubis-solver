@@ -13,6 +13,7 @@ make
 ./hassasm examples/hello.s -o examples/hello.cubin
 ./hassasm examples/one_plus_one.s -o examples/one_plus_one.cubin
 ./hassasm --selftest
+./hassasm --check examples/hello.s
 ```
 
 The generated cubin can be inspected with the standard CUDA tools:
@@ -35,6 +36,15 @@ make host
 `examples/hello.s` writes `HELLO\0\0\0` to a pointer argument, and
 `examples/one_plus_one.s` computes `1 + 1` and stores the 32-bit result `2`.
 Both examples are intended to be launched as one block of one thread.
+
+## VS Code extension
+
+`vscode-hass/` is a VS Code extension for HASS with syntax highlighting,
+`hassasm --check` diagnostics, completions, snippets, hover help and outline
+symbols.  Build `hassasm` first (`make`), then either open
+`vscode-hass/` in VS Code and press F5, or package it as a VSIX.  See
+[vscode-hass/README.md](vscode-hass/README.md) for installation, settings and
+features.
 
 ## HASS source format
 
@@ -204,6 +214,9 @@ offset 0 in `.text.<kernel>`.
 `./hassasm --selftest` checks 38 embedded instruction encodings plus the
 control-code encoder, without external files or tools.
 
+`./hassasm --check FILE.s` runs the complete parser/encoder validation pass
+without writing a cubin.  The VS Code extension uses it for live diagnostics.
+
 During development the assembler was also checked with `nvdisasm -c -hex` and
 `cuobjdump`.  As a strong round-trip test, the working SM75 SHA-256 kernel
 (1624 instructions, 25984 bytes) and all three TorSolve equix kernels
@@ -219,5 +232,6 @@ MIT-licensed CuAssembler SM75 instruction repository (see
 `LICENSE.CuAssembler`).  It was extended with observations from real SM75
 cubin files to determine additional operand/modifier bits and to validate
 instruction combinations.  The assembler implementation and HASS format are
-part of the Anubis-Solver project and are distributed under its LGPL-3.0
-license.
+part of the Anubis-Solver project and are distributed under its MIT license
+(see `../LICENSE`).  The CuAssembler-derived encoder data remains under its own
+MIT license (see `LICENSE.CuAssembler`).

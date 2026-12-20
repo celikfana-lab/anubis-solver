@@ -1357,7 +1357,8 @@ static std::vector<uint8_t> build_cubin(const KernelConfig &cfg,
     return b.p;
 }
 
-static void assemble_file(const std::string &in_path, const std::string &out_path) {
+static void assemble_file(const std::string &in_path, const std::string &out_path,
+                          bool check_only) {
     std::string src = read_file(in_path);
     std::vector<std::string> lines;
     {
@@ -1536,6 +1537,7 @@ static void assemble_file(const std::string &in_path, const std::string &out_pat
     }
     if (exits.size() * 4 > 0xffffu)
         throw AsmError(0, "too many EXIT instructions for ELF attributes");
+    if (check_only) return;
     std::vector<uint8_t> cubin = build_cubin(cfg, code_words, exits);
     std::ofstream out(out_path, std::ios::binary);
     if (!out) throw std::runtime_error("cannot open output file '" + out_path + "'");
@@ -1549,22 +1551,25 @@ static void print_usage(const char *argv0) {
         "Assemble HASS (human-readable Turing SM75 SASS) to CUDA ELF cubin.\n"
         "Options:\n"
         "  -o FILE             output cubin (default: input basename + .cubin)\n"
+        "  --check             validate only; do not write a cubin\n"
         "  --selftest          internal parser/encoder regression test\n"
         "  --version           print version\n"
         "  -h, --help          show this help\n",
         argv0);
 }
 
-static const char *VERSION_STRING = "hassasm 1.0 (SM75 / Turing)";
+static const char *VERSION_STRING = "hassasm 1.1 (SM75 / Turing)";
 
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--selftest")
         return selftest_builtin();
     std::string input, output;
+    bool check_only = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "-h" || a == "--help") { print_usage(argv[0]); return 0; }
         if (a == "--version") { std::printf("%s\n", VERSION_STRING); return 0; }
+        if (a == "--check") { check_only = true; continue; }
         if (a == "-o") {
             if (i + 1 >= argc) { print_usage(argv[0]); return 2; }
             output = argv[++i];
@@ -1580,7 +1585,7 @@ int main(int argc, char **argv) {
         }
     }
     if (input.empty()) { print_usage(argv[0]); return 2; }
-    if (output.empty()) {
+    if (output.empty() && !check_only) {
         size_t dot = input.rfind('.');
         size_t slash = input.rfind('/');
         if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
@@ -1589,7 +1594,7 @@ int main(int argc, char **argv) {
             output = input + ".cubin";
     }
     try {
-        assemble_file(input, output);
+        assemble_file(input, output, check_only);
     } catch (const AsmError &e) {
         if (e.line > 0)
             std::fprintf(stderr, "%s:%d: error: %s\n", input.c_str(), e.line, e.what());

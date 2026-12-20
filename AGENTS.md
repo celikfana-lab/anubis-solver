@@ -195,7 +195,7 @@ make xe-loader && ./build/xe-loader --text /tmp/intelXe_sha256.krn   # run the h
 | `src/ms-dos/font8x8.h` | `python3 tools/gen_dos_font.py` (from a Linux console PSF font) |
 | `src/sega/md/res/ui/*.png` | `python3 tools/gen_md_ui.py` |
 | `src/sega/md/res/music/candyland.vgm` | `python3 tools/midi2vgm_md.py <midi> src/sega/md/res/music/candyland.vgm` |
-| (none yet) | `sassasm/` is a partial SASS assembler, checked by `python3 sassasm/selftest.py` against ptxas |
+| `sassasm/hass_tables.inc` | offline generator (not checked in): CuAssembler SM75 repository + real SM75 cubins; check with `make -C sassasm selftest` |
 
 ## Pitfalls we hit
 

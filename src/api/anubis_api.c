@@ -719,7 +719,7 @@ static void reply_error(int fd, int status, const char *message) {
 /* Endpoint handlers                                                   */
 /* ------------------------------------------------------------------ */
 
-static const int backend_bits[] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40};
+static const int backend_bits[] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80};
 
 /* Append one JSON array of backend names. */
 static void sb_backend_list(strbuf *b, int mask) {

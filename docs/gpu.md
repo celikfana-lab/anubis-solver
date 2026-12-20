@@ -4,9 +4,11 @@ GPU use is **opt-in** and every GPU result is re-verified with the reference
 implementation; on a mismatch the search silently falls back to the CPU. The
 CPU is always built.
 
-Detection order for a given algorithm: **CUDA → Level Zero → Vulkan → OpenCL →
-TPU → CPU** (only the backends compiled into the library and present at
-runtime).
+Detection order for a given algorithm: **CUDA → PTX → raw i915 → Level Zero →
+Vulkan → OpenCL → TPU → CPU** (only the backends compiled into the library and
+present at runtime). On Intel gen12lp the raw i915 path is preferred over the
+vendor user-space stacks because it runs the hand-written gen12lp kernels
+without them (and is faster than the OpenCL path on the Iris Xe).
 
 ## One file, every machine
 
@@ -31,6 +33,7 @@ same table including what this machine can use right now.
 | backend | build time | runtime |
 |---|---|---|
 | CUDA | `nvcc` (CUDA toolkit) | NVIDIA driver; cudart is embedded |
+| raw i915 | `drm/i915_drm.h` (libdrm-dev) | `/dev/dri/renderD128` + i915 kernel driver |
 | Level Zero | vendored `ze_api.h` (or `libze-dev`) | `libze_loader.so.1`, Intel GPU driver + IGC |
 | Vulkan | `vulkan/vulkan.h` | `libvulkan.so.1` and an ICD (`mesa-vulkan-drivers`, vendor driver) |
 | OpenCL | `CL/cl.h` | `libOpenCL.so.1` and an ICD |
@@ -47,7 +50,7 @@ If the headers are missing the backend is simply not compiled; see
 | HashX | `ANUBIS_GPU_HASHX=1` | CUDA |
 | HashX (Intel iGPU) | `ANUBIS_L0_HASHX=1` | Level Zero |
 | HashX (portable) | `ANUBIS_VULKAN_HASHX=1` | Vulkan |
-| SHA-256 (`sha256`/`wasm-sha256`, `fast`/`slow`) | on by default | CUDA, Level Zero, Vulkan |
+| SHA-256 (`sha256`/`wasm-sha256`, `fast`/`slow`) | on by default | CUDA, PTX, raw i915, Level Zero, Vulkan, OpenCL |
 
 The Level Zero and Vulkan HashX kernels are correct but slower than the CPU on
 an Iris Xe, hence their separate flags.
@@ -88,7 +91,7 @@ The saved file is `~/.config/anubis-solver/backends.json` (respects
 `XDG_CONFIG_HOME`), so the CLI, the Python client and the Firefox native host
 agree. `set_backend(..., "auto")` restores the built-in order.
 
-Backend names are `cpu`, `cuda`, `ptx`, `levelzero`, `vulkan`, `opencl`, `tpu`,
+Backend names are `cpu`, `cuda`, `ptx`, `i915`, `levelzero`, `vulkan`, `opencl`, `tpu`,
 and for `meatrider` the kernel names (`avx2`, `shani`, ...). A preference is
 tried first; if it is unavailable or fails, the normal CPU fallback still
 applies, so a mis-set preference cannot wedge a solve.
@@ -98,6 +101,7 @@ applies, so a mis-set preference cannot wedge a solve.
 | variable | effect |
 |---|---|
 | `ANUBIS_NO_CUDA` | disable the CUDA backend |
+| `ANUBIS_NO_I915`, `ANUBIS_I915=0` | disable the raw i915 backend |
 | `ANUBIS_NO_LEVELZERO` | disable Level Zero |
 | `ANUBIS_NO_VULKAN` | disable Vulkan |
 | `ANUBIS_NO_OPENCL` | disable OpenCL |
@@ -107,7 +111,8 @@ applies, so a mis-set preference cannot wedge a solve.
 | `ANUBIS_TPU_MIN_WORK` | minimum expected nonces before a TPU window is worth it (default 2^28: every new challenge pays a ~1.3 s StableHLO compile, so 2^16 would buy 0.2 ms of search with it) |
 | `ANUBIS_CPU_AFFINITY` | `pcores` (default), `off`, or a mask (`0,2,4,6`) |
 | `ANUBIS_CUDA_MIN_WORK` | minimum nonces before a CUDA launch is worth it |
-| `ANUBIS_L0_CHUNK`, `ANUBIS_VULKAN_CHUNK` | SHA-256 nonces per dispatch |
+| `ANUBIS_L0_CHUNK`, `ANUBIS_VULKAN_CHUNK`, `ANUBIS_I915_CHUNK` | SHA-256 nonces per dispatch |
+| `ANUBIS_I915_MIN_WORK` | minimum expected nonces before a raw-i915 dispatch is worth it (default 2^16 for `sha256`, 2^20 for `fast`/`slow`) |
 | `ANUBIS_L0_ARGON2_LANES` | concurrent Argon2id hashes on Level Zero (default 64) |
 | `ANUBIS_VULKAN_ARGON2_LANES` | concurrent Argon2id hashes on Vulkan (default 64) |
 | `ANUBIS_CUDA_HASHX_CHUNK`, `ANUBIS_L0_HASHX_CHUNK`, `ANUBIS_VULKAN_HASHX_CHUNK` | HashX nonces per dispatch |
@@ -262,6 +267,69 @@ itself unavailable instead of pretending to have searched.
 
 Mesa's `rusticl` needs `RUSTICL_ENABLE=iris` and is very slow to compile the
 Argon2id kernel; a vendor ICD (Intel NEO, NVIDIA, AMD) is the intended target.
+
+## Raw i915 (Intel gen12lp, no Mesa/OpenCL/NEO)
+
+`src/i915/i915_raw.c` is a self-contained SHA-256 backend for Intel Xe-LP
+(gen12lp: Iris Xe / Tiger Lake / Rocket Lake / Alder Lake / DG1). It opens
+`/dev/dri/renderD128`, creates a private i915 VM and context, and submits a
+batch carrying the gen12lp compute state (STATE_BASE_ADDRESS, MEDIA_VFE_STATE,
+the interface descriptor, surface states and the GPGPU walker) together with a
+hand-written gen12lp kernel: `sha256_pow_sha.asm` for mode 1 (raw 4-byte
+nonce) and `sha256_pow_fast.asm` for mode 0 (decimal nonce). The assembly is
+generated and assembled with IGA by `tools/gen_i915_asm.py` into
+`src/i915/i915_kernel.h`; the normal build needs only `drm/i915_drm.h`, and
+the run-time path needs only the i915 kernel driver. Mesa, libdrm, OpenCL,
+Level Zero, Vulkan, IGC and IGA are not linked or opened at run time.
+
+`make` auto-detects the headers (`I915=auto`); `make I915=0` skips the backend.
+Regenerating the embedded kernels is `make i915-kernel`, which needs `iga64`
+(for example from libigc2-tools) on the build machine and writes
+`src/i915/sha256_pow_{sha,fast}.asm` and `src/i915/i915_kernel.h`. This is a
+build-time step only; `tools/gen_i915_asm.py --selftest` checks the block
+construction, division magics and SHA ring without IGA. The backend is
+work-threshold gated like the others; pick it explicitly with
+`solver.set_backend("sha256", "i915")`, the CLI `--set-backend`, or the
+backend-preference API.
+
+Three quirks of the i915 compute path are worth writing down, because each one
+looks like a kernel bug:
+
+1. **The execbuffer out-fence is not a completion fence for the asynchronous
+   GPGPU walker.** The batch ends with a `PIPE_CONTROL` post-sync store and the
+   backend polls the 64-bit value it writes before reading results.
+2. **The first request on a fresh VM context can return before it executes.**
+   The backend primes the context with a harmless no-op request on its own GEM
+   object and never relies on that first fence.
+3. **`STATE_COMPUTE_MODE` (header `0x61050000`, payload `0x00180010`) is part
+   of the gen12lp preamble.** Without it the compiler's global-id derivation
+   breaks (some nonces disappear and others are duplicated).
+
+Fixed-work throughput on the Iris Xe (ADL GT2), 4 Mi nonces per dispatch,
+median of 15 runs after 3 warm-ups, performance platform profile active (the
+run-to-run spread was about 10-15%, mostly the GPU clock):
+
+| workload | raw i915 (hand-written asm) | OpenCL (NEO) | Vulkan |
+|---|---:|---:|---:|
+| `sha256` one nonce per work-item | **296.0 MH/s** | 271.1 MH/s | 204.3 MH/s |
+| `fast` (decimal nonce) | **284.5 MH/s** | 232.6 MH/s | 198.5 MH/s |
+
+These are medians of three complete runs; the best run reached 318.6 MH/s
+(`sha256`) and 292.8 MH/s (`fast`). The previous IGC-compiled raw-i915 kernel
+measured 268.1/226.2 MH/s with OpenCL at 258.3/227.2 MH/s in the same
+fixed-work benchmark, so the hand-written kernels are no longer at parity with
+OpenCL: they are faster on both workloads, particularly the decimal path. The
+kernel design, ABI, ISA notes and references are in
+[src/i915/README.md](../src/i915/README.md). The per-solve tables are in
+[SPEED.md](../SPEED.md). The fixed-work benchmark is
+`python3 tools/bench_backend_fixed.py --backends i915,opencl,vulkan --reps 15`.
+
+`ANUBIS_I915_CHUNK` sets the dispatch size (default adaptively from the
+difficulty, capped at 4 Mi), and `ANUBIS_NO_I915=1` / `ANUBIS_I915=0` disable
+the backend. The internal launch state is compared against a reference driver
+capture (Mesa's `genxml` field layouts and Intel's NEO encoder are the written
+references); the code itself builds the state from those definitions rather
+than replaying a recording.
 
 ## VPU (Intel NPU): not a backend
 

@@ -34,7 +34,7 @@ can reach it can spend your CPU on proofs of work.
 {"version":"2.105","codename":"SometimesYouKillYourTeacherAndTheyFindYourSemenInHerStomach",
  "algorithms":["fast","slow","sha256","wasm-sha256","argon2id","hashx","tensor"],
  "impersonate":"chrome116","impersonate_available":true,
- "backends_compiled":["cpu","levelzero","vulkan","opencl","tpu"]}
+ "backends_compiled":["cpu","i915","levelzero","vulkan","opencl","tpu"]}
 ```
 
 ### `GET /v1/backends`
@@ -44,8 +44,8 @@ What the `.so` carries and what this machine can actually use. Separate from
 stack can take a second), while the version endpoint must stay cheap.
 
 ```json
-{"compiled":["cpu","levelzero","vulkan","opencl","tpu"],
- "available":["cpu","vulkan","opencl"]}
+{"compiled":["cpu","i915","levelzero","vulkan","opencl","tpu"],
+ "available":["cpu","i915","vulkan","opencl"]}
 ```
 
 `available` is always a subset of `compiled`, and `cpu` is always in both.

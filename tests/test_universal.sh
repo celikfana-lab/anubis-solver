@@ -84,7 +84,7 @@ echo "no accelerator in DT_NEEDED (everything is dlopen()ed)"
 NEEDED="$(readelf -d "$LIB" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')"
 printf '       deps: %s\n' "$(echo $NEEDED)"
 for bad_lib in libcuda.so libcudart.so libnvidia-ml.so libvulkan.so libOpenCL.so \
-               libze_loader.so libtpu.so libpjrt.so; do
+               libze_loader.so libtpu.so libpjrt.so libdrm.so; do
     if echo "$NEEDED" | grep -q "$bad_lib"; then
         bad "linked against $bad_lib" "the .so must dlopen it"
     else
@@ -101,12 +101,12 @@ int main(void) {
     int c = anubis_backends_compiled();
     int a = anubis_backends_available();
     int bit;
-    if (c & ~0x7f) {
+    if (c & ~0xff) {
         return 2;
     }
     printf("compiled=%d\n", c);
     printf("available=%d\n", a);
-    for (bit = 1; bit <= 0x40; bit <<= 1) {
+    for (bit = 1; bit <= 0x80; bit <<= 1) {
         const char *name = anubis_backend_name(bit);
         if ((c & bit) && name == NULL) {
             return 3;
@@ -165,7 +165,7 @@ import anubis_solver as a
 
 mask = int(sys.argv[2])
 names = {"cpu": 1, "cuda": 2, "levelzero": 4, "vulkan": 8, "opencl": 16,
-         "tpu": 32, "ptx": 64}
+         "tpu": 32, "ptx": 64, "i915": 128}
 want = sorted(n for n, b in names.items() if mask & b)
 
 s = a.AnubisSolver()
@@ -201,7 +201,7 @@ echo "Makefile flags agree with the compiled-in mask"
 REPORT="$(cd "$ROOT" && make -s report 2>/dev/null)"
 printf '       %s\n' "$REPORT"
 WANT=0
-for name in cuda ptx levelzero vulkan opencl tpu; do
+for name in cuda ptx levelzero vulkan opencl tpu i915; do
     case "$name" in
     cuda) bit=2 ;;
     ptx) bit=64 ;;
@@ -209,6 +209,7 @@ for name in cuda ptx levelzero vulkan opencl tpu; do
     vulkan) bit=8 ;;
     opencl) bit=16 ;;
     tpu) bit=32 ;;
+    i915) bit=128 ;;
     esac
     if echo "$REPORT" | grep -qE "^[[:space:]]+$name[[:space:]]+yes"; then
         WANT=$((WANT | bit))
@@ -247,7 +248,7 @@ import json, sys
 data = json.load(open(sys.argv[1]))
 mask = int(sys.argv[2])
 names = {"cpu": 1, "cuda": 2, "levelzero": 4, "vulkan": 8, "opencl": 16,
-         "tpu": 32, "ptx": 64}
+         "tpu": 32, "ptx": 64, "i915": 128}
 want = sorted(n for n, b in names.items() if mask & b)
 compiled = sorted(data["compiled"])
 available = data["available"]

@@ -103,6 +103,20 @@ programs it runs. Vendored unmodified (its `.git` removed), MIT licensed.
 *toolchain* (`pyMalbolge`) is not vendored: the `sha256.mg`/`sha256.mc` targets
 point at a checkout with `MALBOLGE_DIR=`.
 
+## Intel graphics tooling and Mesa genxml (build-time references)
+
+`src/i915/i915_kernel.h` embeds two hand-written gen12lp SHA-256 kernels
+(`src/i915/sha256_pow_sha.asm`, `src/i915/sha256_pow_fast.asm`) and the
+standard SHA-256 K constants. `tools/gen_i915_asm.py` assembles the kernels
+with the **Intel Graphics Assembler** (IGA, part of Intel IGC, MIT) when
+`make i915-kernel` regenerates the header; no IGC or IGA code is linked into
+the library or embedded in the header.
+
+The gen12lp command and state encodings in `src/i915/i915_raw.c` were written
+against Intel's public GPU documentation and the field layouts in Mesa's
+`src/intel/genxml` and `src/intel/executor` (MIT). No Mesa code or library is
+linked or opened by the normal build or at run time.
+
 ## Anubis protocol
 
 This project targets the challenge protocol of

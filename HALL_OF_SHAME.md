@@ -257,10 +257,11 @@ how you ship one.
 
 **The claim: implicit, in the name.** The Anubis author's handle contains "Xe", which
 is also the name of Intel's integrated GPU architecture (gen12lp / Xe-LP), which is
-also the target of 30,260 hand-written assembly instructions in this repository
-([`src/intel/xe/intelXe_hashx.xe`](src/intel/xe/intelXe_hashx.xe)), which is also the
-GPU that ran IGC's kernel at 195.2 M hashes/s and verified every digest against
-`hashlib`.
+also the target of the hand-written SHA-256 assembly in this repository
+([`src/i915/sha256_pow_sha.asm`](src/i915/sha256_pow_sha.asm) and
+[`src/i915/sha256_pow_fast.asm`](src/i915/sha256_pow_fast.asm), 2,447 source
+lines), which is also the GPU that ran it at ~296 MH/s (`sha256`) and ~285 MH/s
+(`fast`) and verified every digest against `hashlib`.
 
 **Verdict: the name chose the hardware, and the hardware chose the repo.**
 
@@ -268,11 +269,11 @@ The coincidence is not the repo's fault. Intel named the architecture "Xe" (eXas
 years before anyone noticed the handle. But the repo noticed, and it did not let the
 coincidence go to waste:
 
-- the assembly files are literally `.xe` (e.g.
-  [`intelXe_sha256.xe`](src/intel/xe/intelXe_sha256.xe),
-  [`intelXe_hashx.xe`](src/intel/xe/intelXe_hashx.xe));
-- the generator is [`tools/gen_xe_sha256.py`](tools/gen_xe_sha256.py) /
-  [`tools/gen_xe_hashx.py`](tools/gen_xe_hashx.py);
+- the hand-written assembly lives in
+  [`src/i915/sha256_pow_sha.asm`](src/i915/sha256_pow_sha.asm) and
+  [`src/i915/sha256_pow_fast.asm`](src/i915/sha256_pow_fast.asm); the earlier
+  `.xe` listings were wrong and were removed when these kernels landed;
+- the generator is [`tools/gen_i915_asm.py`](tools/gen_i915_asm.py);
 - the hand-written listing targets gen12lp (Tiger Lake, DG1, Alder Lake-P) — the same
   family as the iGPU in the laptop that runs the WebGPU ANV miscompile probe;
 - the [`mascot/`](mascot) folder contains
@@ -282,10 +283,10 @@ coincidence go to waste:
   both.
 
 **What it does not prove:** that Xe Iaso has any connection to Intel, that Intel named
-the architecture after her, or that the `.xe` files are anything other than a GPU ISA
+the architecture after her, or that the `.asm` files are anything other than a GPU ISA
 extension. **What it does prove:** that the repo's author saw the overlap, found it
-funny, and built 484,160 bytes of assembly on top of it without mentioning the joke in
-any document except the filename.
+funny, and built 26,952 bytes of gen12lp machine code (131 KB of `.asm` source) on
+top of it without mentioning the joke in any document except the filename.
 
 The one thing the repository will concede: the joke is better if you don't explain it.
 This entry exists anyway, because the HALL_OF_SHAME does not have a "too petty to

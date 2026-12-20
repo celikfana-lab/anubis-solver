@@ -15,10 +15,12 @@ vendor-specific backends are grouped by vendor:
 src/nvidia/cuda/*.cu    CUDA backends (SHA-256, Argon2id, HashX, tensor)
 src/nvidia/sass/        hand-measured T4 SASS listings, the kernels that produced them,
                         and the Kaggle notebooks that ran them
+src/i915/               raw i915 (gen12lp) backend, GEM uAPI state builder,
+                        hand-written assembly kernels (sha256_pow_*.asm) and
+                        their generated header (i915_kernel.h)
 src/intel/levelzero/    Level Zero backends (+ *.cl kernels, *.spv.h)
 src/intel/levelzero/level_zero/  vendored ze_api.h, so no libze-dev is needed
 src/google/tpu/         Google TPU (PJRT C API), the sha256 tier; plugin dlopen()ed
-src/intel/xe/           Intel Xe (gen12lp) SASS for the SHA-256 kernel
 
 portable backends:
 src/vulkan/*.c          Vulkan backends (GLSL kernels in *.comp)
@@ -74,6 +76,7 @@ regeneration and parity commands.
 | `tools/build_l0_shader.sh` | `src/intel/levelzero/sha256_pow.cl` → `src/intel/levelzero/sha256_pow.spv` |
 | `tools/embed_l0_spv.py` | → `src/intel/levelzero/sha256_pow.spv.h` |
 | `tools/build_l0_argon2.sh` | `src/intel/levelzero/argon2id_l0.cl` → `src/intel/levelzero/argon2id_l0.spv(.h)` |
+| `make i915-kernel` (`tools/gen_i915_asm.py`) | `src/i915/sha256_pow_{sha,fast}.asm` → IGA-assembled kernels → `src/i915/i915_kernel.h` (build-time only; needs `iga64` from libigc2-tools) |
 | `tools/gen_avx2_s.py`, `tools/gen_avx512_s.py` | generate the x86-64 assembly kernels |
 | `tools/gen_sve2_s.py` | generate the aarch64 SVE2 batch kernel, `src/cpu/arm/sve2.s` |
 | `tools/gen_meatrider_s.py` | re-emit the `sha256` tier's kernels as `src/meatrider/meatrider_{avx2,avx512,shani}.s` (`--check` fails when stale) |

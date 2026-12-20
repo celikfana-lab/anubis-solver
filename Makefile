@@ -28,6 +28,13 @@ NVCC_ARCH := $(if $(CUDA_ARCH),-arch=$(CUDA_ARCH),)
 config:
 	$(PY) tools/configure.py $(CONFIG_ARGS)
 
+# Regenerate the hand-written gen12lp assembly kernels and the embedded
+# src/i915/i915_kernel.h with IGA.  This is a build-time step and needs
+# iga64 (e.g. libigc2-tools); the normal build only uses the checked-in files.
+.PHONY: i915-kernel
+i915-kernel:
+	$(PY) tools/gen_i915_asm.py
+
 # The PTX tier's benchmark, in C. Links the library the same way a user does.
 .PHONY: bench-ptx
 bench-ptx: $(LIB)
@@ -221,6 +228,22 @@ else ifeq ($(L0),1)
 $(error L0=1 but level_zero/ze_api.h was not found; install libze-dev, or build with L0=0)
 endif
 endif
+# Raw i915 backend (Intel gen12lp): the i915 GEM uAPI directly, with no
+# Mesa, OpenCL, Level Zero or Vulkan runtime.  Only the kernel headers are
+# needed at build time; the hand-written asm kernels are embedded in
+# (src/i915/i915_kernel.h, regenerated with `make i915-kernel`).
+I915 ?= auto
+HAVE_I915 :=
+ifneq ($(I915),0)
+ifneq ($(wildcard /usr/include/drm/i915_drm.h),)
+CORE_SRC += src/i915/i915_raw.c
+CFLAGS   += -DANUBIS_HAVE_I915
+HAVE_I915 := 1
+else ifeq ($(I915),1)
+$(error I915=1 but drm/i915_drm.h is missing; install libdrm-dev, or build with I915=0)
+endif
+endif
+
 # Optional TPU backend (Google, PJRT C API). The plugin (libtpu.so) is
 # dlopen()ed at runtime, so this needs no headers beyond the vendored
 # pjrt_c_api.h and no library at build time. ANUBIS_TPU_LIB points the loader
@@ -306,9 +329,10 @@ L0_ROW     := $(if $(HAVE_L0),yes,$(if $(filter 0,$(L0)),no (L0=0),no (level_zer
 VULKAN_ROW := $(if $(HAVE_VULKAN),yes,$(if $(filter 0,$(VULKAN)),no (VULKAN=0),no (vulkan/vulkan.h not found)))
 OPENCL_ROW := $(if $(HAVE_OPENCL),yes,$(if $(filter 0,$(OPENCL)),no (OPENCL=0),no (CL/cl.h not found)))
 TPU_ROW    := $(if $(HAVE_TPU),yes,$(if $(filter 0,$(TPU)),no (TPU=0),no (src/google/tpu/tpu_backend.c not found)))
+I915_ROW   := $(if $(HAVE_I915),yes,$(if $(filter 0,$(I915)),no (I915=0),no (drm/i915_drm.h not found)))
 FETCH_ROW  := $(if $(HAVE_FETCH),yes,$(if $(filter 0,$(FETCH)),no (FETCH=0),no (openssl/ssl.h not found)))
 QUICKJS_ROW := $(if $(HAVE_QUICKJS),yes,$(if $(filter 0,$(QUICKJS)),no (QUICKJS=0),no (3rd_party/quickjs missing)))
-BACKENDS_IN := $(strip $(if $(HAVE_CUDA),cuda) ptx $(if $(HAVE_L0),levelzero) \
+BACKENDS_IN := $(strip $(if $(HAVE_CUDA),cuda) ptx $(if $(HAVE_I915),i915) $(if $(HAVE_L0),levelzero) \
                   $(if $(HAVE_VULKAN),vulkan) $(if $(HAVE_OPENCL),opencl) \
                   $(if $(HAVE_TPU),tpu) $(if $(HAVE_FETCH),fetch) cpu)
 
@@ -322,6 +346,11 @@ endif
 ifneq ($(L0),0)
 ifeq ($(HAVE_L0),)
 $(error STRICT=1: universal build could not compile Level Zero in ($(L0_ROW)))
+endif
+endif
+ifneq ($(I915),0)
+ifeq ($(HAVE_I915),)
+$(error STRICT=1: universal build could not compile raw i915 in ($(I915_ROW)))
 endif
 endif
 ifneq ($(VULKAN),0)
@@ -341,7 +370,7 @@ endif
 endif
 endif
 $(info [anubis] universal build: $(BACKENDS_IN))
-$(foreach r,CUDA L0 VULKAN OPENCL TPU FETCH QUICKJS,$(if $(filter no%,$($(r)_ROW)),$(info [anubis]   $(r): $($(r)_ROW))))
+$(foreach r,CUDA L0 I915 VULKAN OPENCL TPU FETCH QUICKJS,$(if $(filter no%,$($(r)_ROW)),$(info [anubis]   $(r): $($(r)_ROW))))
 endif
 
 ARGON2_ALL := $(wildcard third_party/argon2/*.c third_party/argon2/blake2/*.c)
@@ -508,53 +537,6 @@ $(BUILD)/vpu-probe: tools/vpu_probe.c | $(BUILD)
 shader:
 	bash tools/build_shader.sh
 
-# Assemble the hand-written Intel Xe listing. iga64 is Intel's assembler; it
-# comes from libigc2-tools, or from a built IGC tree (see src/intel/xe/README.md).
-#
-#   make xe-asm        -> build/intelXe_sha256.krn (the machine code)
-#   make xe-loader     -> build/xe-loader, which runs it through OpenCL
-IGA64 ?= $(shell command -v iga64 2>/dev/null)
-.PHONY: xe-asm
-xe-asm: | $(BUILD)
-ifneq ($(IGA64),)
-	$(IGA64) -p 12p1 -a src/intel/xe/intelXe_sha256.xe -o $(BUILD)/intelXe_sha256.krn
-	@echo "assembled $(BUILD)/intelXe_sha256.krn: $$(wc -c < $(BUILD)/intelXe_sha256.krn) bytes, $$(( $$(wc -c < $(BUILD)/intelXe_sha256.krn) / 16 )) instructions"
-else
-	@echo "xe-asm needs iga64: apt install libigc2-tools, or build visa/iga from IGC"
-	@false
-endif
-
-# HashX as Intel Xe assembly.  The HashX program is generated per challenge, so
-# the listing is generated too: the keys and the 512 instructions are baked in
-# as immediates and the whole kernel becomes straight-line code.
-#
-#   make xe-hashx        -> regenerate, check the digests, assemble
-#   python3 tools/gen_xe_hashx.py --selftest    -> just the 64-bit primitives
-#   python3 tools/gen_xe_hashx.py --stages      -> the register file vs the C
-.PHONY: xe-hashx
-xe-hashx:
-	python3 tools/gen_xe_hashx.py --assemble
-
-# Intel Xe assembly loader: patches a listing assembled by IGA into an IGC Zebin
-# and loads it through OpenCL, which is the only way to execute hand-written gen
-# instructions on this machine (Vulkan and OpenCL both take SPIR-V otherwise).
-# Opt-in, because it is a research tool, not part of the library.
-#
-#   make xe-loader
-#   build/xe-loader --text /tmp/ours.krn --count 65536
-#
-# Needs OpenCL headers; the driver is loaded at runtime.
-XE_CL_HDR ?= $(wildcard /usr/include/CL/cl.h)
-.PHONY: xe-loader
-xe-loader: | $(BUILD)
-ifneq ($(XE_CL_HDR),)
-	$(CC) -O2 -DCL_TARGET_OPENCL_VERSION=300 -o $(BUILD)/xe-loader tools/xe_load.c -lOpenCL
-	@echo "built $(BUILD)/xe-loader"
-else
-	@echo "xe-loader needs OpenCL headers: apt install ocl-icd-opencl-dev opencl-headers"
-	@false
-endif
-
 # ---------------------------------------------------------------------------
 # The universal .so: every backend that can be compiled in, is. Vendor driver
 # libraries are dlopen()ed at runtime, so the result runs everywhere; the
@@ -573,7 +555,7 @@ report:
 	@echo "libanubis_solver.so: $(BACKENDS_IN)"
 	@printf '  %-9s %s\n' cpu "yes" \
 	    cuda "$(CUDA_ROW)" ptx "yes" \
-	    levelzero "$(L0_ROW)" vulkan "$(VULKAN_ROW)" \
+	    levelzero "$(L0_ROW)" i915 "$(I915_ROW)" vulkan "$(VULKAN_ROW)" \
 	    opencl "$(OPENCL_ROW)" tpu "$(TPU_ROW)" fetch "$(FETCH_ROW)"
 	@if [ -f $(LIB) ]; then \
 	    echo "  deps:    $$(readelf -d $(LIB) 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | paste -sd' ')"; \

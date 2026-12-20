@@ -63,6 +63,7 @@ ANUBIS_API const char *anubis_solver_codename(void);
 #define ANUBIS_BACKEND_OPENCL 0x10       /* any OpenCL ICD */
 #define ANUBIS_BACKEND_TPU 0x20          /* Google, PJRT / libtpu */
 #define ANUBIS_BACKEND_PTX 0x40          /* NVIDIA, embedded PTX, driver-JITed */
+#define ANUBIS_BACKEND_I915 0x80         /* Intel gen12lp, raw i915 (no Mesa/OpenCL/NEO) */
 
 /* Bitmask of the backends compiled into this .so. */
 ANUBIS_API int anubis_backends_compiled(void);
@@ -71,8 +72,8 @@ ANUBIS_API int anubis_backends_compiled(void);
  * backend and caches; a missing driver or device is not an error here. */
 ANUBIS_API int anubis_backends_available(void);
 
-/* Name of one backend bit ("cpu", "cuda", "levelzero", "vulkan", "opencl",
- * "tpu"), or NULL when the argument is not a single backend bit. */
+/* Name of one backend bit ("cpu", "cuda", "i915", "levelzero", "vulkan",
+ * "opencl", "tpu", "ptx"), or NULL when the argument is not a single bit. */
 ANUBIS_API const char *anubis_backend_name(int backend);
 
 /* Easter egg. Returns the same sentence the chip answers to a probe of BAR0
@@ -85,14 +86,14 @@ ANUBIS_API const char *easter(void);
 ANUBIS_API const char *anubis_gpu_info(void);
 
 /* Which kernel produced the last solve on this process: "avx512", "avx2",
- * "cpu", "cuda", "vulkan", "opencl", "levelzero", "tpu", "hashx", "argon2id"
- * or "meatrider". For labelling work in a user interface; a solve that fell
+ * "cpu", "cuda", "vulkan", "opencl", "levelzero", "i915", "tpu", "hashx",
+ * "argon2id" or "meatrider". For labelling work in a user interface; a solve that fell
  * back leaves the kernel that finally answered. */
 ANUBIS_API const char *anubis_active_kernel(void);
 
 /* Per-algorithm backend preference. `algorithm` is "fast" (also "slow"),
  * "sha256", "argon2id", "hashx" or "meatrider"; `backend` is one of "auto",
- * "cpu", "cuda", "ptx", "levelzero", "vulkan", "opencl", "tpu", or a
+ * "cpu", "cuda", "ptx", "i915", "levelzero", "vulkan", "opencl", "tpu", or a
  * meatrider kernel name ("avx2", "shani", ...). "auto" restores the built-in
  * dispatch order. The preference is process-local; a caller that wants it to
  * persist can save and re-apply it. */

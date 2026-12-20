@@ -368,6 +368,24 @@ static int opencl_enabled(void) {
 }
 #endif
 
+#if defined(ANUBIS_HAVE_I915)
+extern int anubis_i915_available(void);
+extern const char *anubis_i915_info(void);
+extern int anubis_i915_solve(const uint32_t mid[8], const uint8_t *prefix,
+                             uint32_t prefix_len, int mode, int use_le,
+                             int difficulty, int check_bits, uint64_t max_nonce,
+                             double budget_ms, uint32_t *out_nonce,
+                             char out_hex[65], double *out_ms);
+
+static uint64_t i915_min_work(int bits_mode) {
+    const char *s = getenv("ANUBIS_I915_MIN_WORK");
+    if (s != NULL && *s != '\0') {
+        return strtoull(s, NULL, 0);
+    }
+    return bits_mode ? (1ull << 16) : (1ull << 20);
+}
+#endif
+
 #if defined(ANUBIS_HAVE_CUDA)
 extern int anubis_cuda_available(void);
 extern const char *anubis_cuda_info(void);
@@ -2468,6 +2486,38 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
     }
 #endif
 
+#if defined(ANUBIS_HAVE_I915)
+    if (backend_allowed(A_FAST, "i915") && clen % 64u <= 35u &&
+        anubis_i915_available()) {
+        uint64_t expected = 1;
+        int i;
+        for (i = 0; i < difficulty && i < 40; i++) {
+            expected *= 16;
+        }
+        if (expected >= i915_min_work(0)) {
+            uint32_t gnonce = 0;
+            char ghex[65];
+            double gms = 0.0;
+            uint64_t cap = expected < (0xFFFFFFFFull / 8)
+                               ? expected * 8
+                               : 0xFFFFFFFFull;
+            note_kernel("i915");
+            int grc = anubis_i915_solve(ctx.base.h, (const uint8_t *)challenge,
+                                        (uint32_t)clen, 0, 0, difficulty, 0,
+                                        cap, budget_ms, &gnonce, ghex, &gms);
+            if (grc == 0 &&
+                gpu_hit_ok_nibbles(challenge, gnonce, difficulty, ghex)) {
+                *out_nonce = gnonce;
+                memcpy(out_hex, ghex, 65);
+                if (out_ms != NULL) {
+                    *out_ms = gms;
+                }
+                return ANUBIS_OK;
+            }
+        }
+    }
+#endif
+
 #if defined(ANUBIS_HAVE_LEVELZERO)
     if (backend_allowed(A_FAST, "levelzero") && clen % 64u == 0 &&
         anubis_l0_available()) {
@@ -2701,6 +2751,38 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
             int grc = anubis_cuda_solve(ctx.base.h, (uint32_t)raw_len, 1,
                                         ctx.use_le, difficulty, 1, cap,
                                         budget_ms, &gnonce, ghex, &gms);
+            if (grc == 0 &&
+                gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
+                *out_nonce = gnonce;
+                memcpy(out_hex, ghex, 65);
+                if (out_ms != NULL) {
+                    *out_ms = gms;
+                }
+                return ANUBIS_OK;
+            }
+        }
+    }
+#endif
+
+#if defined(ANUBIS_HAVE_I915)
+    if (backend_allowed(A_SHA, "i915") && raw_len % 64u <= 51u &&
+        anubis_i915_available()) {
+        uint64_t expected = 1;
+        int i;
+        for (i = 0; i < difficulty && i < 40; i++) {
+            expected *= 2;
+        }
+        if (expected >= i915_min_work(1)) {
+            uint32_t gnonce = 0;
+            char ghex[65];
+            double gms = 0.0;
+            uint64_t cap = expected < (0xFFFFFFFFull / 8)
+                               ? expected * 8
+                               : 0xFFFFFFFFull;
+            note_kernel("i915");
+            int grc = anubis_i915_solve(ctx.base.h, raw, (uint32_t)raw_len,
+                                        1, ctx.use_le, difficulty, 1,
+                                        cap, budget_ms, &gnonce, ghex, &gms);
             if (grc == 0 &&
                 gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -3639,10 +3721,10 @@ static const char BENCH_RD32[] =
     "abababababababababababababababababababababababababababababababab";
 
 static const char *const BENCH_FAST_BACKENDS[] = {
-    "cuda", "levelzero", "vulkan", "opencl", "cpu"
+    "cuda", "i915", "levelzero", "vulkan", "opencl", "cpu"
 };
 static const char *const BENCH_SHA_BACKENDS[] = {
-    "cuda", "levelzero", "vulkan", "opencl", "tpu", "ptx", "cpu"
+    "cuda", "i915", "levelzero", "vulkan", "opencl", "tpu", "ptx", "cpu"
 };
 static const char *const BENCH_ARGON_BACKENDS[] = {
     "cuda", "levelzero", "vulkan", "cpu"
@@ -3656,6 +3738,7 @@ static const char *const BENCH_HASHX_BACKENDS[] = {
  * back to another backend or to the CPU.  Call from one thread only. */
 static int bench_gpu_name(const char *backend) {
     return strcmp(backend, "cuda") == 0 || strcmp(backend, "ptx") == 0 ||
+           strcmp(backend, "i915") == 0 ||
            strcmp(backend, "levelzero") == 0 || strcmp(backend, "vulkan") == 0 ||
            strcmp(backend, "opencl") == 0 || strcmp(backend, "tpu") == 0;
 }
@@ -5135,6 +5218,14 @@ const char *anubis_gpu_info(void) {
         }
     }
 #endif
+#if defined(ANUBIS_HAVE_I915)
+    if (anubis_i915_available()) {
+        const char *info = anubis_i915_info();
+        if (info != NULL) {
+            return info;
+        }
+    }
+#endif
 #if defined(ANUBIS_HAVE_LEVELZERO)
     if (anubis_l0_available()) {
         const char *info = anubis_l0_info();
@@ -5183,6 +5274,9 @@ int anubis_backends_compiled(void) {
 #if defined(ANUBIS_HAVE_LEVELZERO)
     mask |= ANUBIS_BACKEND_LEVELZERO;
 #endif
+#if defined(ANUBIS_HAVE_I915)
+    mask |= ANUBIS_BACKEND_I915;
+#endif
 #if defined(ANUBIS_HAVE_VULKAN)
     mask |= ANUBIS_BACKEND_VULKAN;
 #endif
@@ -5209,6 +5303,11 @@ int anubis_backends_available(void) {
 #if defined(ANUBIS_HAVE_PTX)
     if (anubis_ptx_available()) {
         mask |= ANUBIS_BACKEND_PTX;
+    }
+#endif
+#if defined(ANUBIS_HAVE_I915)
+    if (anubis_i915_available()) {
+        mask |= ANUBIS_BACKEND_I915;
     }
 #endif
 #if defined(ANUBIS_HAVE_LEVELZERO)
@@ -5251,6 +5350,8 @@ const char *anubis_backend_name(int backend) {
         return "tpu";
     case ANUBIS_BACKEND_PTX:
         return "ptx";
+    case ANUBIS_BACKEND_I915:
+        return "i915";
     default:
         return NULL;
     }

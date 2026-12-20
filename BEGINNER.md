@@ -35,6 +35,7 @@ or the C services below.
 | AVX-512F/BW | AVX-512 kernel |
 | AArch64 | NEON + SHA-2 kernel |
 | `nvcc` | CUDA backends (SHA-256, Argon2id, HashX) |
+| `drm/i915_drm.h` | raw i915 backend (Intel gen12lp; no Mesa/OpenCL/NEO at run time) |
 | `level_zero/ze_api.h` | Level Zero backends |
 | `vulkan/vulkan.h` | Vulkan backends |
 | `CL/cl.h` | OpenCL backend |

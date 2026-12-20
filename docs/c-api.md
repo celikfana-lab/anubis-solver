@@ -119,8 +119,9 @@ const char *anubis_nvidia_boost_info(void);
  * name (no anubis_ prefix) for the callers that scan for `easter`. */
 const char *easter(void);
 
-/* Backend inventory. One .so can carry CUDA, Level Zero, Vulkan, OpenCL, TPU
- * and the CPU at once; these say which are in it and which work here. */
+/* Backend inventory. One .so can carry CUDA, raw i915, Level Zero, Vulkan,
+ * OpenCL, TPU and the CPU at once; these say which are in it and which work
+ * here. */
 #define ANUBIS_BACKEND_CPU       0x01   /* always */
 #define ANUBIS_BACKEND_CUDA      0x02
 #define ANUBIS_BACKEND_LEVELZERO 0x04   /* Intel Xe */
@@ -128,6 +129,7 @@ const char *easter(void);
 #define ANUBIS_BACKEND_OPENCL    0x10
 #define ANUBIS_BACKEND_TPU       0x20
 #define ANUBIS_BACKEND_PTX       0x40   /* NVIDIA, embedded PTX, driver-JITed */
+#define ANUBIS_BACKEND_I915      0x80   /* Intel gen12lp, raw i915 (no Mesa/OpenCL/NEO) */
 int anubis_backends_compiled(void);       /* bitmask, no probing */
 int anubis_backends_available(void);      /* bitmask, probes once and caches */
 const char *anubis_backend_name(int backend);  /* "cpu", "cuda", ... or NULL */

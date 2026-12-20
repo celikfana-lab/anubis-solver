@@ -376,53 +376,6 @@ test: $(LIB) test-tpu
 shader:
 	bash tools/build_shader.sh
 
-# Assemble the hand-written Intel Xe listing. iga64 is Intel's assembler; it
-# comes from libigc2-tools, or from a built IGC tree (see src/intel/xe/README.md).
-#
-#   make xe-asm        -> build/intelXe_sha256.krn (the machine code)
-#   make xe-loader     -> build/xe-loader, which runs it through OpenCL
-IGA64 ?= $(shell command -v iga64 2>/dev/null)
-.PHONY: xe-asm
-xe-asm: | $(BUILD)
-ifneq ($(IGA64),)
-	$(IGA64) -p 12p1 -a src/intel/xe/intelXe_sha256.xe -o $(BUILD)/intelXe_sha256.krn
-	@echo "assembled $(BUILD)/intelXe_sha256.krn: $$(wc -c < $(BUILD)/intelXe_sha256.krn) bytes, $$(( $$(wc -c < $(BUILD)/intelXe_sha256.krn) / 16 )) instructions"
-else
-	@echo "xe-asm needs iga64: apt install libigc2-tools, or build visa/iga from IGC"
-	@false
-endif
-
-# HashX as Intel Xe assembly.  The HashX program is generated per challenge, so
-# the listing is generated too: the keys and the 512 instructions are baked in
-# as immediates and the whole kernel becomes straight-line code.
-#
-#   make xe-hashx        -> regenerate, check the digests, assemble
-#   python3 tools/gen_xe_hashx.py --selftest    -> just the 64-bit primitives
-#   python3 tools/gen_xe_hashx.py --stages      -> the register file vs the C
-.PHONY: xe-hashx
-xe-hashx:
-	python3 tools/gen_xe_hashx.py --assemble
-
-# Intel Xe assembly loader: patches a listing assembled by IGA into an IGC Zebin
-# and loads it through OpenCL, which is the only way to execute hand-written gen
-# instructions on this machine (Vulkan and OpenCL both take SPIR-V otherwise).
-# Opt-in, because it is a research tool, not part of the library.
-#
-#   make xe-loader
-#   build/xe-loader --text /tmp/ours.krn --count 65536
-#
-# Needs OpenCL headers; the driver is loaded at runtime.
-XE_CL_HDR ?= $(wildcard /usr/include/CL/cl.h)
-.PHONY: xe-loader
-xe-loader: | $(BUILD)
-ifneq ($(XE_CL_HDR),)
-	$(CC) -O2 -DCL_TARGET_OPENCL_VERSION=300 -o $(BUILD)/xe-loader tools/xe_load.c -lOpenCL
-	@echo "built $(BUILD)/xe-loader"
-else
-	@echo "xe-loader needs OpenCL headers: apt install ocl-icd-opencl-dev opencl-headers"
-	@false
-endif
-
 # ---------------------------------------------------------------------------
 # The universal .so: every backend that can be compiled in, is. Vendor driver
 # libraries are dlopen()ed at runtime, so the result runs everywhere; the

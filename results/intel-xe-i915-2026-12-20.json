@@ -1,0 +1,139 @@
+{
+  "date": "2026-12-20",
+  "gpu": "Intel Iris Xe Graphics (ADL GT2, 96 EU), PCI 8086:46a6",
+  "driver": "i915 (renderD128), kernel 6.17, performance platform profile active",
+  "method": "fixed 4,194,304-nonce dispatch, no hit expected (sha256 difficulty 32, fast difficulty 10), 15 repetitions after 3 warm-ups; three complete runs of tools/bench_backend_fixed.py, each cell the median of 15; the table is the median of the three runs. Kernel: hand-written gen12lp asm in src/i915/sha256_pow_{sha,fast}.asm, assembled with IGA into src/i915/i915_kernel.h.",
+  "chunk": 4194304,
+  "reps": 15,
+  "warmup": 3,
+  "runs": [
+    {
+      "sha256": {
+        "i915": 318.6,
+        "opencl": 285.0,
+        "vulkan": 213.0
+      },
+      "fast": {
+        "i915": 292.8,
+        "opencl": 242.8,
+        "vulkan": 205.7
+      }
+    },
+    {
+      "sha256": {
+        "i915": 296.0,
+        "opencl": 271.1,
+        "vulkan": 204.3
+      },
+      "fast": {
+        "i915": 284.5,
+        "opencl": 232.6,
+        "vulkan": 198.5
+      }
+    },
+    {
+      "sha256": {
+        "i915": 285.7,
+        "opencl": 252.8,
+        "vulkan": 200.9
+      },
+      "fast": {
+        "i915": 259.9,
+        "opencl": 226.5,
+        "vulkan": 187.9
+      }
+    }
+  ],
+  "median_of_runs": {
+    "sha256": {
+      "i915": 296.0,
+      "opencl": 271.1,
+      "vulkan": 204.3
+    },
+    "fast": {
+      "i915": 284.5,
+      "opencl": 232.6,
+      "vulkan": 198.5
+    }
+  },
+  "previous_igc_kernel": {
+    "note": "Baseline measured before the hand-written kernels replaced the IGC-compiled sha256_pow.cl kernel; retained for comparison.",
+    "runs": [
+      {
+        "sha256": {
+          "i915": 237.1,
+          "opencl": 229.1,
+          "vulkan": 177.1
+        },
+        "fast": {
+          "i915": 197.8,
+          "opencl": 197.7,
+          "vulkan": 168.6
+        }
+      },
+      {
+        "sha256": {
+          "i915": 280.1,
+          "opencl": 271.1,
+          "vulkan": 210.2
+        },
+        "fast": {
+          "i915": 235.1,
+          "opencl": 237.5,
+          "vulkan": 201.8
+        }
+      },
+      {
+        "sha256": {
+          "i915": 268.1,
+          "opencl": 258.3,
+          "vulkan": 200.1
+        },
+        "fast": {
+          "i915": 226.2,
+          "opencl": 227.2,
+          "vulkan": 189.1
+        }
+      }
+    ],
+    "median_of_runs": {
+      "sha256": {
+        "i915": 268.1,
+        "opencl": 258.3,
+        "vulkan": 200.1
+      },
+      "fast": {
+        "i915": 226.2,
+        "opencl": 227.2,
+        "vulkan": 189.1
+      }
+    },
+    "solve_until_hit": {
+      "tool": "python3 tools/bench_gpu.py --modes \"raw i915,opencl\" --reps 5",
+      "note": "median of 5; warm-up dispatch discarded; reflects found-nonce position and 4 Mi chunk overshoot, so noisier than the fixed-work table",
+      "rows": {
+        "fast d6": {
+          "i915": 182.4,
+          "opencl": 157.4
+        },
+        "fast d7": {
+          "i915": 175.8,
+          "opencl": 169.6
+        },
+        "sha256 b24": {
+          "i915": 146.8,
+          "opencl": 151.2
+        },
+        "sha256 b26": {
+          "i915": 187.7,
+          "opencl": 200.0
+        }
+      }
+    }
+  },
+  "notes": [
+    "The current kernels are hand-written gen12lp assembly (src/i915/sha256_pow_sha.asm, mode 1; src/i915/sha256_pow_fast.asm, mode 0), assembled with IGA. The library embeds the checked-in header; IGA/IGC/OpenCL/Mesa are not used at build or run time except when regenerating the header with make i915-kernel.",
+    "The previous IGC-compiled raw-i915 kernel was at parity with OpenCL (268.1/226.2 vs 258.3/227.2 MH/s). The hand-written kernels improve the raw-i915 fixed-work medians to 296.0/284.5 MH/s, with the larger gain on the decimal fast path.",
+    "Boost profile active; the run-to-run spread is about 10-15%, mostly the GPU clock (max 1400 MHz), and a first dispatch after idle stays cold."
+  ]
+}

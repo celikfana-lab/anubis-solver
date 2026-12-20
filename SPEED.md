@@ -649,6 +649,60 @@ and it dispatched one lane per workgroup with a blocking transfer per chunk
 AVX2 kernels beat them. Raw data:
 [`results/intel-xe-opencl-2026-11-13.json`](results/intel-xe-opencl-2026-11-13.json).
 
+## Intel GPU: raw i915 (no Mesa, OpenCL, NEO, Vulkan or Level Zero)
+
+`src/i915/i915_raw.c` runs two hand-written gen12lp kernels through the i915
+GEM uAPI alone: `/dev/dri/renderD128`, a private VM and context, a GPGPU batch
+with the gen12lp compute state, and the kernel text embedded in the library
+(12.5 KB for mode 1, 14.4 KB for mode 0). The whole user-space stack (OpenCL
+ICD, NEO, Level Zero, Vulkan, Mesa) is gone at run time; only the i915 kernel
+driver remains. The assembly is in `src/i915/sha256_pow_{sha,fast}.asm`,
+assembled with IGA by `tools/gen_i915_asm.py`; see
+[`src/i915/README.md`](src/i915/README.md).
+
+**Fixed-work throughput**, Iris Xe (ADL GT2, 96 EU, PCI 8086:46a6) on the
+performance platform profile, 4,194,304 nonces per dispatch, no hit expected
+(`sha256` difficulty 32, `fast` difficulty 10), 15 repetitions after 3
+warm-ups. Each cell is the median of a run; the table is the median of three
+complete runs (the run-to-run spread was about 10-15%, mostly the GPU clock):
+
+| workload | raw i915 (hand-written asm) | OpenCL (NEO) | Vulkan |
+|---|---:|---:|---:|
+| `sha256`, one nonce per work-item | **296.0 MH/s** | 271.1 MH/s | 204.3 MH/s |
+| `fast`, decimal nonce | **284.5 MH/s** | 232.6 MH/s | 198.5 MH/s |
+
+The table is the median of three complete runs (spread about 10-15%, mostly the
+GPU clock; the best run reached 318.6/292.8 MH/s). The previous IGC-compiled
+raw-i915 kernel measured 268.1/226.2 MH/s in this fixed-work benchmark, with
+OpenCL at 258.3/227.2 MH/s, i.e. parity. The hand-written kernels now beat
+OpenCL on both workloads; most of the gain is on the decimal `fast` path
+(a 10^4 split followed by two parallel divide-by-10 chains), with a smaller
+gain from the 3x16-round loop, the 16-round unrolled tail, interleaved round
+scheduling and SIMD16-safe stores. The point remains that the user-space driver
+stack is gone from the run-time path: a kernel driver, a few ioctls and an
+embedded kernel remain.
+
+The cold-first-dispatch tax is real here too: the first 4 Mi dispatch after
+idle measured ~100 MH/s while the clock ramped from 300 MHz; the same dispatch
+warm was 270-320 MH/s in the current runs. The boost profile's dynamic clock
+reached 950-1050 MHz in the monitor samples (max 1400 MHz). `tools/bench_gpu.py`
+solves until a hit, so its per-solve rows depend on where the hit lands and on
+the 4 Mi chunk overshoot; the earlier solve-until-hit examples are kept in the
+raw-data JSON. Use the fixed-work table for the kernel and
+`bench_gpu.py --reps` for the end-to-end solve path.
+
+Reproduce:
+
+```sh
+python3 tools/bench_backend_fixed.py --backends i915,opencl,vulkan --reps 15
+python3 tools/bench_gpu.py --modes "raw i915,opencl" --reps 5
+```
+
+The gen12lp-specific launch details (the out-fence not being a completion
+fence, the first request on a fresh VM, and the `STATE_COMPUTE_MODE` preamble)
+are in [docs/gpu.md](docs/gpu.md#raw-i915-intel-gen12lp-no-mesaopenclneo).
+Raw data: [`results/intel-xe-i915-2026-12-20.json`](results/intel-xe-i915-2026-12-20.json).
+
 ## Argon2id on CUDA (opt-in)
 
 Two Tesla T4s, one CUDA block per hash (64 threads cooperate on the BlaMka

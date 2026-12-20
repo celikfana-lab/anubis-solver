@@ -1,0 +1,161 @@
+{
+  "date": "2026-12-20",
+  "host": {
+    "gpu": "Intel Iris Xe Graphics (ADL GT2, 96 EU), PCI 8086:46a6",
+    "driver": "i915 (renderD128), kernel 6.17",
+    "cpu": "laptop CPU, one thread in the find-hit benchmark"
+  },
+  "kernel": "raw-i915 gen12lp HashX: runtime JIT from preassembled complete units (src/i915/hashx_jit_templates.h) and the SIMD16 interpreter (src/i915/hashx_pow.asm)",
+  "fixed_work": {
+    "dispatch_nonces": 4194304,
+    "difficulty": 64,
+    "note": "difficulty 64 made a hit effectively impossible, so every dispatch ran to completion; 3 warm-up dispatches then 9 measured dispatches, one process, GPU clocks warm",
+    "interpreter": {
+      "rates_mhps": [
+        15.38,
+        15.17,
+        15.43,
+        14.84,
+        14.9,
+        15.35,
+        15.28,
+        15.51,
+        15.62
+      ],
+      "times_ms": [
+        272.673954,
+        276.549385,
+        271.863046,
+        282.578487,
+        281.557252,
+        273.311317,
+        274.422328,
+        270.372557,
+        268.492301
+      ],
+      "median_mhps": 15.35,
+      "median_time_ms": 273.311317
+    },
+    "jit": {
+      "rates_mhps": [
+        42.31,
+        42.9,
+        41.63,
+        42.59,
+        41.75,
+        42.2,
+        41.93,
+        41.88,
+        41.56
+      ],
+      "times_ms": [
+        99.141606,
+        97.7585,
+        100.750249,
+        98.47799,
+        100.45385,
+        99.389472,
+        100.040458,
+        100.155741,
+        100.92792
+      ],
+      "median_mhps": 41.93,
+      "median_time_ms": 100.040458
+    },
+    "jit_speedup_vs_interpreter": 2.73
+  },
+  "find_hit_benchmark": {
+    "call": "anubis_benchmark_algorithm(\"hashx\", 1500.0) after anubis_set_preferred_backend(\"hashx\", \"i915\")",
+    "difficulty": 20,
+    "note": "the library reports (returned nonce + 1) / elapsed time, so a GPU that dispatches a whole chunk before reading the hit reports the position of the first stored nonce rather than the full batch work; JIT and interpreter were separate processes",
+    "jit_results": [
+      {
+        "backend": "cuda",
+        "ok": false,
+        "rate": 0.0,
+        "ms": 0.0
+      },
+      {
+        "backend": "i915",
+        "ok": true,
+        "rate": 7582626.0,
+        "ms": 97.609
+      },
+      {
+        "backend": "levelzero",
+        "ok": false,
+        "rate": 0.0,
+        "ms": 0.0
+      },
+      {
+        "backend": "vulkan",
+        "ok": true,
+        "rate": 1304613.6,
+        "ms": 567.32
+      },
+      {
+        "backend": "ptx",
+        "ok": false,
+        "rate": 0.0,
+        "ms": 0.0
+      },
+      {
+        "backend": "cpu",
+        "ok": true,
+        "rate": 40845824.6,
+        "ms": 18.12
+      }
+    ],
+    "interpreter_results": [
+      {
+        "backend": "cuda",
+        "ok": false,
+        "rate": 0.0,
+        "ms": 0.0
+      },
+      {
+        "backend": "i915",
+        "ok": true,
+        "rate": 2902545.1,
+        "ms": 254.994
+      },
+      {
+        "backend": "levelzero",
+        "ok": false,
+        "rate": 0.0,
+        "ms": 0.0
+      },
+      {
+        "backend": "vulkan",
+        "ok": true,
+        "rate": 1341778.7,
+        "ms": 551.606
+      },
+      {
+        "backend": "ptx",
+        "ok": false,
+        "rate": 0.0,
+        "ms": 0.0
+      },
+      {
+        "backend": "cpu",
+        "ok": true,
+        "rate": 42457411.0,
+        "ms": 17.432
+      }
+    ],
+    "fastest": "cpu"
+  },
+  "correctness": {
+    "reference": "src/hashx/hashx.c (hashx_hash / hashx_export) and the SIMD16 interpreter",
+    "checks": [
+      "deterministic nonce-0 matrix: all opcodes, all dst/src register indices, immediate edge values for ADD_RS/ROR_C/ADD_C/XOR_C",
+      "synthetic branch programs with taken, not-taken and empty replay segments",
+      "300 random HashX challenges at difficulty 4; all returned digests compared with hashx_hash and all 16 hit lanes covered",
+      "1241 checks per mode with 0 failures for ANUBIS_I915_HASHX_JIT=1 and ANUBIS_I915_HASHX_JIT=0",
+      "integrated anubis_solve_hashx path still re-verifies every hit with anubis_verify_hashx",
+      "raw i915 SHA-256 path and the interpreter regression suite remain correct"
+    ]
+  },
+  "notes": "The JIT is 2.73x the interpreter on fixed HashX work and 2.6x faster in the library find-hit benchmark, but the CPU remains fastest for HashX on this Iris Xe. The raw-i915 HashX path stays behind ANUBIS_I915_HASHX; the JIT is default-on once that path is selected and ANUBIS_I915_HASHX_JIT=0 selects the interpreter."
+}

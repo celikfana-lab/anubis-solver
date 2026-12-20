@@ -50,7 +50,7 @@ python3 src/nvidia/ptx/altcha_gpu_selftest.py  # clone-only GPU self-test: kerne
 make bench-ptx && ./build/bench_ptx           # the PTX tier, benchmarked in C
 python3 tools/bench_gpu.py --reps 5           # GPU backends: auto/raw i915/L0/Vulkan/OpenCL/CPU
 python3 tools/bench_backend_fixed.py --backends i915,opencl,vulkan --reps 15  # fixed-work MH/s
-make i915-kernel                              # regenerate src/i915/{i915_kernel.h,sha256_pow_*.asm,hashx_pow.asm} (needs iga64)
+make i915-kernel                              # regenerate src/i915/{i915_kernel.h,hashx_jit_templates.h,sha256_pow_*.asm,hashx_pow.asm} (needs iga64)
 python3 src/nvidia/ptx/bench_ptx_high.py --reps 3  # 2^32-nonce sustained rate
 kaggle kernels push -p src/nvidia/ptx/kaggle_gpu_c   # the same on 2x T4
 python3 src/nvidia/ptx/bench_argon2id_ptx.py  # Argon2id as PTX vs CUDA, needs nvcc + GPU
@@ -108,7 +108,7 @@ webgpu/run.sh                              # HashX on WebGPU (needs Chrome; see 
 | `src/meatrider/` | the Bitcoin-header tier: the portable reference, `meatrider_*` clones of the CPU kernels, one kernel per accelerator, the backend table, the PTX kernel, and a README that says which byte is what |
 | `src/nvidia/cuda/*.cu` | CUDA backends (SHA-256, Argon2id, HashX) |
 | `src/nvidia/ptx/` | the PTX tier: embedded kernels, the driver loader, the C HashX JIT emitter (`ptx_hashx_jit.c`), the C benchmark, and the Kaggle job |
-| `src/i915/` | raw i915 (gen12lp) backend: GEM uAPI + compute state in `i915_raw.c`; hand-written gen12lp assembly in `sha256_pow_sha.asm` (mode 1), `sha256_pow_fast.asm` (mode 0) and `hashx_pow.asm` (SIMD16 HashX interpreter), assembled into `i915_kernel.h` by `tools/gen_i915_asm.py` (needs `iga64` at regeneration time only) |
+| `src/i915/` | raw i915 (gen12lp) backend: GEM uAPI + compute state in `i915_raw.c`; hand-written gen12lp assembly in `sha256_pow_sha.asm` (mode 1), `sha256_pow_fast.asm` (mode 0) and `hashx_pow.asm` (SIMD16 HashX interpreter); preassembled program-specialized HashX JIT units in `hashx_jit_templates.h`. `tools/gen_i915_asm.py`/`gen_i915_hashx_jit.py` assemble both headers (needs `iga64` at regeneration time only) |
 | `src/intel/levelzero/*.c` | Level Zero backends; kernels in `src/intel/levelzero/*.cl` |
 | `src/intel/levelzero/level_zero/` | vendored `ze_api.h`, so the one `.so` builds without `libze-dev` |
 | `src/google/tpu/` | Google TPU through the PJRT C API, `sha256` tier; `libtpu.so` is `dlopen`ed |
@@ -163,7 +163,9 @@ webgpu/run.sh                              # HashX on WebGPU (needs Chrome; see 
   onto it, and the HashX JIT runs whenever `ANUBIS_GPU_HASHX`/`ANUBIS_PTX_HASHX`
   opts into the GPU. `ANUBIS_PTX_HASHX_JIT=0` selects the interpreter. The
   raw i915 backend is Intel gen12lp-only and runs the hand-written gen12lp
-  assembly kernels in `src/i915/` with no Mesa/OpenCL/NEO at run time.
+  assembly kernels in `src/i915/` with no Mesa/OpenCL/NEO at run time; its
+  HashX path uses the runtime JIT by default, and `ANUBIS_I915_HASHX_JIT=0`
+  selects the interpreter. Unsupported programs fall back to the interpreter.
 - **Every GPU hit must be re-verified** with the `anubis_verify_*` reference in
   the core before being accepted; on mismatch fall through to the CPU search.
   The TPU has its own knob (`anubis_set_tpu_verify(0)` /
@@ -182,7 +184,7 @@ webgpu/run.sh                              # HashX on WebGPU (needs Chrome; see 
 | `src/vulkan/hashx.spv(.h)` | `tools/build_vulkan_spvasm.sh` (source: `src/vulkan/spvasm/hashx.spvasm`) |
 | `src/intel/levelzero/hashx_l0.spv(.h)` | clang/llvm-spirv (see `docs/development.md`) |
 | `src/opencl/opencl_kernels.h` | `python3 tools/embed_opencl_kernels.py` |
-| `src/i915/i915_kernel.h`, `src/i915/sha256_pow_{sha,fast}.asm`, `src/i915/hashx_pow.asm` | `make i915-kernel` (`tools/gen_i915_asm.py`; needs `iga64` from libigc2-tools) |
+| `src/i915/i915_kernel.h`, `src/i915/hashx_jit_templates.h`, `src/i915/sha256_pow_{sha,fast}.asm`, `src/i915/hashx_pow.asm` | `make i915-kernel` (`tools/gen_i915_asm.py` and `tools/gen_i915_hashx_jit.py`; needs `iga64` from libigc2-tools) |
 | `src/cpu/x64/avx2.s`, `src/cpu/x64/avx512.s` | `tools/gen_avx2_s.py`, `tools/gen_avx512_s.py` |
 | `src/meatrider/meatrider_{avx2,avx512,shani}.s` | `python3 tools/gen_meatrider_s.py` (re-emits the `sha256` tier's kernels under meatrider symbols; `--check` fails when stale) |
 | `src/vulkan/meatrider_comp.spv(.h)` | `tools/build_vulkan_spvasm.sh` (source: `src/vulkan/spvasm/meatrider_comp.spvasm`) |
@@ -232,9 +234,12 @@ webgpu/run.sh                              # HashX on WebGPU (needs Chrome; see 
   GPGPU walker. `i915_raw.c` ends each batch with a `PIPE_CONTROL` post-sync
   store and polls it; it also primes a fresh VM with a no-op on a separate GEM
   object. Without `STATE_COMPUTE_MODE` (0x61050000/0x00180010) the walker's
-  global-id derivation is wrong. The hand-written gen12lp kernels are
-  generated with `make i915-kernel` and need IGA (`iga64`) only at
-  regeneration time; see `src/i915/README.md`.
+  global-id derivation is wrong. Gen12 also has no register scoreboard: the
+  HashX JIT units carry explicit SWSB annotations, and each unit's first
+  instruction has its RegDist normalized for the cross-unit handoff. The
+  hand-written gen12lp kernels and JIT units are generated with
+  `make i915-kernel` and need IGA (`iga64`) only at regeneration time; see
+  `src/i915/README.md`.
 
 ## Safety
 

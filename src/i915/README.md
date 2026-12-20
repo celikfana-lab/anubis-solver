@@ -5,9 +5,11 @@ GEM uAPI alone. No Mesa, libdrm, OpenCL, Level Zero, Vulkan or IGC runtime is
 involved: the gen12lp kernels are hand-written Intel GEN assembly in
 `sha256_pow_sha.asm` (mode 1, raw 4-byte nonce), `sha256_pow_fast.asm`
 (mode 0, decimal nonce) and `hashx_pow.asm` (SIMD16 HashX interpreter).
-`tools/gen_i915_asm.py` emits all three and assembles them with Intel IGA into
-`i915_kernel.h`; the header is checked in, so normal builds need only
-`drm/i915_drm.h`. Only `make i915-kernel` needs `iga64` (for example from
+HashX also has a program-specialized runtime JIT built from the preassembled
+units in `hashx_jit_templates.h`. `tools/gen_i915_asm.py` emits the three
+kernels, calls `tools/gen_i915_hashx_jit.py` for the JIT units, and assembles
+everything with Intel IGA into the two checked-in headers. Normal builds need
+only `drm/i915_drm.h`; only `make i915-kernel` needs `iga64` (for example from
 `libigc2-tools`).
 
 The kernels target the Xe-LP / gen12lp ISA (Tiger Lake, DG1, Alder Lake-P):
@@ -80,8 +82,58 @@ The host API is `anubis_i915_hashx_solve()`, opt-in via
 `ANUBIS_I915_HASHX=1` (or `anubis_set_preferred_backend("hashx", "i915")`).
 `ANUBIS_I915_HASHX_CHUNK` sets the nonces per dispatch (default 4,194,304),
 clamped to 1024..67,108,864. The core re-verifies every hit with
-`anubis_verify_hashx`. On the Iris Xe the interpreter is slower than the CPU
-for HashX, so it remains opt-in; see the benchmark below.
+`anubis_verify_hashx`. The JIT is used by default when the raw i915 HashX path
+is selected; `ANUBIS_I915_HASHX_JIT=0` selects the interpreter. On the Iris Xe
+the JIT is ~2.7x the interpreter but still slower than the CPU for HashX, so
+the whole raw-i915 HashX path remains opt-in; see the benchmark below.
+
+## HashX JIT
+
+For a challenge the exported 512-instruction HashX program is fixed, so
+`anubis_i915_hashx_solve()` compiles it into a straight-line gen12lp kernel by
+default. This is a template JIT, not a runtime assembler: at build time
+`tools/gen_i915_hashx_jit.py` asks IGA for one complete unit per `(opcode,
+dst, src, main/replay)` and embeds the bytes in `hashx_jit_templates.h`. At
+solve time the C code concatenates:
+
+* the static prologue and SipHash expansion, then the `BE=1, RESULT=0`
+  initialization;
+* for every arithmetic instruction a unit containing its optional immediate
+  move, the arithmetic, the wide-multiply `RESULT` update and the stores to
+  the HashX registers in GRF `r64..r95`;
+* the branch bookkeeping unit (`TAKEN`, `BE`, `RESULT` test and `f1.0`), and
+  for a taken segment a second predicated copy of the segment instructions;
+* the static finalization, hit test and result stores.
+
+The eight 64-bit HashX registers stay in `r64..r95` for the whole program, so
+the JIT body has no opcode dispatch, no loop and no `a0`-relative register
+file access. A branch replay is emitted as a predicated copy of the segment
+`target+1 .. branch-1` reading the **current** MR state: a taken branch runs
+the segment a second time on top of the first pass for the taken lanes. It
+does not restore the block's pre-state. Only the `RESULT`/destination stores
+of the replay unit are predicated on `f1.0`; the arithmetic and scratch
+writes run for all lanes and the predicate keeps non-taken lanes unchanged.
+
+Gen12 has no register scoreboard, so dependencies have to be explicit. IGA's
+`-Xauto-deps` annotates every dependency inside a unit. The only dependency a
+unit cannot see is the previous unit's last store (or the branch predicate),
+so the generator normalizes the first instruction's SWSB `RegDist`: 1 for
+opcodes 0..4, whose first instruction consumes MR, and 0 for opcodes 5..8 and
+the branch unit, which start with a self-contained vector immediate move.
+The branch unit's `and` gets an internal dependency on that move, which is
+newer than `RESULT`/`BE`. A constant larger `RegDist` such as `@7` is wrong:
+`RegDist` is the distance to the most recent producer, so waiting for an older
+instruction does not protect an immediate producer.
+
+The compiler copies the kernel to IOB+0x40000 (the IOB object is 2 MiB; the
+JIT region is 1.75 MiB) and caches it under an FNV signature of the keys and
+program. On the first dispatch after an upload the batch emits an extra
+`PIPE_CONTROL` with instruction-cache invalidate (`0x00100802`: gen12 CS
+stall, scoreboard stall and instruction-cache invalidate). A program with
+unsupported control flow (a branch before a target, or a replay segment that
+contains TARGET/BRANCH) or code that does not fit falls back to the
+interpreter. Compilation itself is host-side template concatenation and needs
+no IGA at run time.
 
 ## Register and parameter ABI
 
@@ -135,7 +187,7 @@ All GPU objects live in one private 48-bit VA space at `0x0000700000000000`:
 
 | object | VA | holds |
 |---|---|---|
-| IOB (1 MiB) | `+0x000000` | `sha256_pow_sha` at `+0x10000`, `sha256_pow_fast` at `+0x14000`, `hashx_pow` at `+0x18000`, K constants at `+0x20000`, indirect-data payload at `+0x30000` |
+| IOB (2 MiB) | `+0x000000` | `sha256_pow_sha` at `+0x10000`, `sha256_pow_fast` at `+0x14000`, `hashx_pow` at `+0x18000`, K constants at `+0x20000`, indirect-data payload at `+0x30000`, HashX JIT kernel at `+0x40000` (1.75 MiB region) |
 | SSH (64 KiB) | `+0x200000` | surface states at `+0x40`/`+0x80`, binding table at `+0xc0` |
 | DSH (64 KiB) | `+0x300000` | the 32-byte `INTERFACE_DESCRIPTOR_DATA` at `+0` |
 | data (64 KiB) | `+0x400000` | SHA params at `+0` (0..0x1DF), HashX params at `+0` (0..0x5F), completion store at `+0x300`, results at `+0x400`, HashX program at `+0x2000..0x3FFF` |
@@ -156,6 +208,11 @@ MI_LOAD_REGISTER_IMM (L3 config) → PIPE_CONTROL → STATE_BASE_ADDRESS →
 PIPE_CONTROL → MEDIA_STATE_FLUSH → MEDIA_INTERFACE_DESCRIPTOR_LOAD →
 GPGPU_WALKER → MEDIA_STATE_FLUSH → PIPE_CONTROL (post-sync store) →
 MI_BATCH_BUFFER_END.
+
+When a fresh HashX JIT kernel is first dispatched, a second `PIPE_CONTROL`
+with the gen12 instruction-cache invalidation bits is inserted after the
+L3-config one. The JIT reuses IOB+0x40000 for every challenge, so replacing
+executable bytes at that address needs the explicit invalidation.
 
 Two driver/hardware facts make the difference between "works" and "looks
 like a kernel bug":
@@ -214,11 +271,17 @@ them.
   each 64-bit HashX register takes 128 bytes, and a 16-lane vector occupies
   two GRFs). `ROR_C` by 32 must set the `>= 32` predicate before masking the
   count to 5 bits, because gen12lp masks shift counts by 31.
-* **The replay gate uses `ACTIVE = TAKEN` instead of a scalar branch on
+* **The interpreter replay gate uses `ACTIVE = TAKEN` instead of a scalar branch on
   `.any16h`.** After earlier replays, `.any16h` on a single taken lane could
   report false even though a per-lane predicated instruction saw the flag.
   Entering replay for a zero-taken branch is semantically a no-op because all
   destination writes are predicated on `ACTIVE`.
+* **Gen12 has no register scoreboard.** The JIT's unit boundaries are
+  hand-normalized SWSB `RegDist` annotations, not hardware register
+  interlocks. `RegDist` is the distance to the most recent producer; a larger
+  constant does not protect an immediate predecessor. A wrong value produced
+  plausible-looking but incorrect hashes, so the generator checks the unit
+  boundaries and the deterministic nonce-0 test covers every opcode.
 * **BTI 0 must cover the full 64 KiB data BO** for HashX, because the program is
   fetched from data+0x2000. The SHA parameter reads are unchanged.
 
@@ -240,9 +303,9 @@ them.
 ```sh
 # pure-Python checks (no IGA needed): SHA block/ring and HashX kernel structure
 python3 tools/gen_i915_asm.py --selftest
-# regenerate the checked-in .asm sources and i915_kernel.h (needs iga64)
+# regenerate the .asm sources, i915_kernel.h and hashx_jit_templates.h (needs iga64)
 make i915-kernel
-# backend self-test (SHA-256 and HashX on the GPU; compile-time test main)
+# backend self-test (SHA-256, then HashX with both interpreter and JIT)
 cc -O2 -Isrc/i915 -Isrc/hashx -DANUBIS_I915_TEST_MAIN -o /tmp/i915_raw_test \
    src/i915/i915_raw.c src/hashx/hashx.c -lpthread && /tmp/i915_raw_test
 # fixed-work benchmark and solve-until-hit benchmark
@@ -267,14 +330,26 @@ empty replay segment. The integrated path was exercised through
 re-verified by `anubis_verify_hashx`, and the raw i915 SHA-256 path was
 re-verified after the change.
 
+The JIT was checked separately in both its own mode and against the
+interpreter. A deterministic nonce-0 matrix covered every opcode, every
+`dst`/`src` index, every immediate edge value for `ADD_RS`, `ROR_C`, `ADD_C`
+and `XOR_C`, and synthetic branch programs with taken, not-taken and empty
+replay segments. A random suite then ran 300 real challenges at difficulty 4
+and verified every returned digest against `hashx_hash`; all 16 hit lanes were
+covered. The full matrix (1241 checks per mode) passed with 0 failures for
+both `ANUBIS_I915_HASHX_JIT=1` and `ANUBIS_I915_HASHX_JIT=0`.
+
 HashX fixed-work throughput (difficulty 64, no hit expected, one 4,194,304-nonce
-dispatch) is **23.55 MH/s** median of 7 runs after 2 warm-up dispatches. The
+dispatch) is **41.93 MH/s** for the JIT and **15.35 MH/s** for the interpreter
+(medians of 9 runs after 3 warm-up dispatches; the JIT is 2.73x faster). The
 library's find-hit benchmark at difficulty 20 (`anubis_benchmark_algorithm
-("hashx", 1500)`) reports raw i915 4.31 MH/s, Vulkan 2.33 MH/s and CPU
-45.14 MH/s (the benchmark's rate is based on the returned nonce, not the whole
-dispatched chunk). CPU is still fastest for HashX on this Iris Xe, so the raw
-i915 HashX path stays behind `ANUBIS_I915_HASHX`; the raw data is in
-`results/hashx-i915-irisxe-2026-12-20.json`.
+("hashx", 1500)`) reports the JIT at 7.58 MH/s, the interpreter at 2.90 MH/s,
+Vulkan at 1.30 MH/s and CPU at 40.86 MH/s (the benchmark's rate is based on
+the returned nonce, not the whole dispatched chunk). CPU is still fastest for
+HashX on this Iris Xe, so the raw i915 HashX path stays behind
+`ANUBIS_I915_HASHX`; the raw data is in
+`results/hashx-i915-jit-irisxe-2026-12-20.json` and the earlier
+interpreter-only run in `results/hashx-i915-irisxe-2026-12-20.json`.
 
 Fixed-work throughput on the Iris Xe (ADL GT2, 96 EU), 4,194,304 nonces per
 dispatch, median of 15 runs after 3 warm-ups; the table is the median of three

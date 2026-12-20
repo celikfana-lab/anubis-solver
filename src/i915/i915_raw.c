@@ -5,7 +5,9 @@
  * (DRM_IOCTL_I915_GEM_*), a private VM, a batch buffer with the gen12lp
  * compute state, and hand-written gen12lp kernels for SHA-256 (mode 1: raw
  * 4-byte nonce, mode 0: decimal nonce) and HashX (SIMD16 interpreter)
- * embedded in src/i915/i915_kernel.h.
+ * embedded in src/i915/i915_kernel.h.  HashX additionally has a
+ * program-specialized JIT built from the preassembled units in
+ * hashx_jit_templates.h.
  *
  * The state below is built from the video driver's own source (Mesa's
  * genxml/executor for the command encodings and NEO's gen12lp command
@@ -34,6 +36,7 @@
 
 #include "hashx.h"
 #include "i915_kernel.h"
+#include "hashx_jit_templates.h"
 
 /* ------------------------------------------------------------------ */
 /* address plan (all inside one 48-bit private VA space)              */
@@ -46,7 +49,7 @@
 #define I915_VA_BATCH  (I915_VA_BASE + 0x000000500000ULL)  /* 64 KiB */
 #define I915_VA_PRIME  (I915_VA_BASE + 0x000000600000ULL)  /* 4 KiB */
 
-#define I915_IOB_SIZE       (1u << 20)
+#define I915_IOB_SIZE       (2u << 20)
 #define I915_SSH_SIZE       (64u << 10)
 #define I915_DSH_SIZE       (64u << 10)
 #define I915_DATA_SIZE      (64u << 10)
@@ -56,8 +59,10 @@
 #define I915_IOB_KERNEL_SHA_OFF  0x00010000u
 #define I915_IOB_KERNEL_FAST_OFF 0x00014000u
 #define I915_IOB_KERNEL_HASHX_OFF 0x00018000u
+#define I915_IOB_JIT_OFF   0x00040000u
 #define I915_IOB_CONST_OFF   0x00020000u
 #define I915_IOB_PAYLOAD_OFF 0x00030000u
+#define I915_IOB_JIT_SIZE   (I915_IOB_SIZE - I915_IOB_JIT_OFF)
 #define I915_IOB_KERNEL_SHA_VA   (I915_VA_IOB + I915_IOB_KERNEL_SHA_OFF)
 #define I915_IOB_KERNEL_FAST_VA  (I915_VA_IOB + I915_IOB_KERNEL_FAST_OFF)
 #define I915_IOB_KERNEL_HASHX_VA (I915_VA_IOB + I915_IOB_KERNEL_HASHX_OFF)
@@ -132,6 +137,207 @@ _Static_assert(offsetof(i915_hashx_params, masks) == 48,
 _Static_assert(sizeof(i915_hashx_params) <= I915_HASHX_PARAM_READ,
                "i915_hashx_params must fit the kernel's 96-byte read");
 
+/* ------------------------------------------------------------------ */
+/* HashX JIT                                                          */
+/*
+ * The HashX kernel in i915_kernel.h interprets the exported 16-byte
+ * instruction stream.  For a real challenge the program is fixed, so the
+ * JIT emits a specialized gen12lp kernel from the preassembled template
+ * library in hashx_jit_templates.h: the opcode decode and the a0-relative
+ * register-file loads/stores disappear, and the eight HashX registers stay
+ * in r64..r95 for the whole program.  Branch replay is emitted as a second,
+ * predicated copy of the branch segment, so the generated code is
+ * straight-line and has no runtime dispatcher.
+ *
+ * The units are assembled at build time by tools/gen_i915_hashx_jit.py with
+ * IGA; a runtime build needs no IGA.  The fixed prefix (argument setup,
+ * SipHash expansion) and suffix (finalization, hit test, result stores) are
+ * the same instruction sequences the interpreter uses.  Gen12 has no
+ * register scoreboard, so the generator normalizes the first instruction's
+ * SWSB RegDist on each unit; all dependencies inside a unit are IGA's
+ * auto-deps annotations.
+ */
+
+enum {
+    JIT_OP_UMULH = 0,
+    JIT_OP_SMULH = 1,
+    JIT_OP_MUL = 2,
+    JIT_OP_SUB = 3,
+    JIT_OP_XOR = 4,
+    JIT_OP_ADD_RS = 5,
+    JIT_OP_ROR = 6,
+    JIT_OP_ADD_C = 7,
+    JIT_OP_XOR_C = 8,
+    JIT_OP_TARGET = 9,
+    JIT_OP_BRANCH = 10
+};
+
+static int i915_hashx_jit_enabled(void)
+{
+    const char *s = getenv("ANUBIS_I915_HASHX_JIT");
+
+    return !(s != NULL && s[0] == '0');
+}
+
+static int i915_jit_put(uint8_t *out, size_t cap, size_t *pos,
+                        const void *src, size_t len)
+{
+    if (*pos > cap || len > cap - *pos) {
+        return 0;
+    }
+    memcpy(out + *pos, src, len);
+    *pos += len;
+    return 1;
+}
+
+static int i915_jit_put_blob(uint8_t *out, size_t cap, size_t *pos,
+                             const anubis_i915_jit_blob_range *r)
+{
+    return i915_jit_put(out, cap, pos,
+                        anubis_i915_jit_blob + r->off, r->len);
+}
+
+static int i915_jit_put_named(uint8_t *out, size_t cap, size_t *pos,
+                              uint32_t off, uint32_t len)
+{
+    anubis_i915_jit_blob_range r;
+
+    r.off = off;
+    r.len = len;
+    return i915_jit_put_blob(out, cap, pos, &r);
+}
+
+static int i915_jit_put_arith(uint8_t *out, size_t cap, size_t *pos,
+                              const uint32_t *prog, size_t idx, int pred)
+{
+    uint32_t op = prog[4 * idx + 0];
+    uint32_t dst = prog[4 * idx + 1];
+    uint32_t src = prog[4 * idx + 2];
+    uint32_t imm = prog[4 * idx + 3];
+    const anubis_i915_jit_blob_range *unit;
+    size_t t;
+
+    if (op >= JIT_OP_TARGET || dst >= 8u) {
+        return 0;
+    }
+    if (op <= JIT_OP_ADD_RS && src >= 8u) {
+        return 0;
+    }
+    t = (size_t)op * 64u + (size_t)dst * 8u +
+        (op <= JIT_OP_ADD_RS ? (size_t)src : 0u);
+    if (t >= ANUBIS_I915_JIT_UNIT_COUNT) {
+        return 0;
+    }
+    unit = pred ? &anubis_i915_jit_unit_pred[t]
+                : &anubis_i915_jit_unit_main[t];
+    if (!i915_jit_put_blob(out, cap, pos, unit)) {
+        return 0;
+    }
+    if (op >= JIT_OP_ADD_RS) {
+        /* The unit template starts with the vector immediate move; its
+         * immediate is dword 3 of that first instruction. */
+        memcpy(out + *pos - unit->len + 12, &imm, sizeof(imm));
+    }
+    return 1;
+}
+
+/*
+ * Compile one exported HashX program into a complete gen12lp kernel.
+ * Returns the kernel length, or 0 when the program is unsupported or does
+ * not fit in out_cap (the caller then uses the interpreter).
+ */
+static size_t i915_hashx_jit_compile(const uint32_t *prog, size_t ninstr,
+                                     uint8_t *out, size_t out_cap)
+{
+    size_t pos = 0;
+    int target = -1;
+    size_t i;
+
+    if (prog == NULL || out == NULL || ninstr == 0 ||
+        ninstr > I915_HASHX_MAX_INSTR) {
+        return 0;
+    }
+
+    if (!i915_jit_put_named(out, out_cap, &pos,
+                            ANUBIS_I915_JIT_PREFIX_OFF,
+                            ANUBIS_I915_JIT_PREFIX_LEN) ||
+        !i915_jit_put_named(out, out_cap, &pos,
+                            ANUBIS_I915_JIT_INIT_OFF,
+                            ANUBIS_I915_JIT_INIT_LEN)) {
+        return 0;
+    }
+
+    for (i = 0; i < ninstr; i++) {
+        uint32_t op = prog[4 * i + 0];
+
+        if (op == JIT_OP_TARGET) {
+            target = (int)i;
+        } else if (op == JIT_OP_BRANCH) {
+            uint32_t imm = prog[4 * i + 3];
+
+            if (!i915_jit_put_named(out, out_cap, &pos,
+                                    ANUBIS_I915_JIT_BRANCH_OFF,
+                                    ANUBIS_I915_JIT_BRANCH_LEN)) {
+                return 0;
+            }
+            memcpy(out + pos - ANUBIS_I915_JIT_BRANCH_LEN + 12,
+                   &imm, sizeof(imm));
+            if (target < 0 || (size_t)target >= i) {
+                return 0;
+            }
+            if ((size_t)target + 1u < i) {
+                size_t j;
+
+                for (j = (size_t)target + 1u; j < i; j++) {
+                    if (prog[4 * j + 0] >= JIT_OP_TARGET) {
+                        return 0; /* nested control flow: use interpreter */
+                    }
+                }
+                for (j = (size_t)target + 1u; j < i; j++) {
+                    if (!i915_jit_put_arith(out, out_cap, &pos, prog, j, 1)) {
+                        return 0;
+                    }
+                }
+            }
+        } else if (op <= JIT_OP_XOR_C) {
+            if (!i915_jit_put_arith(out, out_cap, &pos, prog, i, 0)) {
+                return 0;
+            }
+        } else {
+            return 0;
+        }
+    }
+
+    if (!i915_jit_put_named(out, out_cap, &pos,
+                            ANUBIS_I915_JIT_FINALIZE_OFF,
+                            ANUBIS_I915_JIT_FINALIZE_LEN)) {
+        return 0;
+    }
+    return pos;
+}
+
+static uint64_t i915_hashx_jit_signature(const uint64_t keys[4],
+                                         const uint32_t *prog, size_t ninstr)
+{
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t *p;
+    size_t i;
+
+    p = (const uint8_t *)keys;
+    for (i = 0; i < 4u * sizeof(*keys); i++) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    p = (const uint8_t *)prog;
+    for (i = 0; i < ninstr * 16u; i++) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    h ^= ninstr;
+    h *= 1099511628211ull;
+    return h;
+}
+
 struct i915_bo {
     uint32_t handle;
     uint32_t size;
@@ -152,6 +358,8 @@ static struct {
     struct i915_bo batch;
     struct i915_bo prime;
     uint64_t seq;
+    uint64_t jit_sig;
+    int jit_ready;
     char info[200];
     pthread_mutex_t mu;
 } g_i915 = { .state = 0, .fd = -1, .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -372,7 +580,8 @@ static uint32_t *emit_pipe_control(uint32_t *w, uint32_t head, uint32_t flags)
     return w + 6;
 }
 
-static uint32_t i915_build_batch(uint32_t *w, uint32_t groups, uint64_t seq)
+static uint32_t i915_build_batch(uint32_t *w, uint32_t groups, uint64_t seq,
+                                 int icache_invalidate)
 {
     uint32_t *start = w;
     uint32_t *sba;
@@ -403,6 +612,12 @@ static uint32_t i915_build_batch(uint32_t *w, uint32_t groups, uint64_t seq)
     *w++ = 0x00060002u;
 
     w = emit_pipe_control(w, 0x7a000204u, 0x00100420u);
+    if (icache_invalidate) {
+        /* Gen12 requires a CS stall and a scoreboard stall alongside the
+         * instruction-cache invalidation.  This matters when the JIT
+         * replaces executable code at the same IOB address. */
+        w = emit_pipe_control(w, 0x7a000004u, 0x00100802u);
+    }
 
     sba = w;
     i915_emit_sba(sba);
@@ -607,7 +822,7 @@ static int i915_submit_bo(struct i915_bo *batch_bo, uint32_t batch_len)
 }
 
 /* Submit one dispatch and wait for the batch's post-sync store. */
-static int i915_run_batch(uint32_t groups)
+static int i915_run_batch(uint32_t groups, int icache_invalidate)
 {
     volatile uint64_t *done =
         (volatile uint64_t *)((uint8_t *)g_i915.data.map + 0x300);
@@ -618,7 +833,7 @@ static int i915_run_batch(uint32_t groups)
 
     *done = 0;
     __sync_synchronize();
-    batch_len = i915_build_batch(batch, groups, seq);
+    batch_len = i915_build_batch(batch, groups, seq, icache_invalidate);
     __sync_synchronize();
     if (i915_submit_bo(&g_i915.batch, batch_len) != 0) {
         return -1;
@@ -891,7 +1106,7 @@ int anubis_i915_solve(const uint32_t mid[8], const uint8_t *prefix,
             seq = ++g_i915.seq;
             *done = 0;
             __sync_synchronize();
-            batch_len = i915_build_batch(batch, groups, seq);
+            batch_len = i915_build_batch(batch, groups, seq, 0);
             __sync_synchronize();
             if (i915_submit_bo(&g_i915.batch, batch_len) != 0) {
                 rc = -1;
@@ -968,7 +1183,10 @@ int anubis_i915_hashx_solve(const void *state, size_t state_size,
     uint8_t *data;
     i915_hashx_params *p;
     i915_sha_results *res;
+    const uint32_t *prog;
     size_t ninstr = 0;
+    int use_jit = 0;
+    int jit_fresh = 0;
 
     if (state == NULL || out_nonce == NULL || out_hex == NULL) {
         return -1;
@@ -995,7 +1213,6 @@ int anubis_i915_hashx_solve(const void *state, size_t state_size,
         return -1;
     }
 
-    i915_select_hashx_kernel();
     p->code_size = (uint32_t)ninstr;
     p->difficulty = (uint32_t)difficulty;
     for (i = 0; i < 4; i++) {
@@ -1017,6 +1234,48 @@ int anubis_i915_hashx_solve(const void *state, size_t state_size,
         } else {
             p->masks[i] = 0xFFFFFFFFu << (32u - n);
         }
+    }
+
+    prog = (const uint32_t *)(data + I915_HASHX_PROG_OFF);
+    if (i915_hashx_jit_enabled()) {
+        uint64_t sig = i915_hashx_jit_signature(keys, prog, ninstr);
+
+        if (g_i915.jit_ready && g_i915.jit_sig == sig) {
+            use_jit = 1;
+        } else {
+            uint8_t *tmp = (uint8_t *)malloc(I915_IOB_JIT_SIZE);
+
+            if (tmp != NULL) {
+                size_t len = i915_hashx_jit_compile(prog, ninstr, tmp,
+                                                    I915_IOB_JIT_SIZE);
+                if (len != 0) {
+                    memcpy((uint8_t *)g_i915.iob.map + I915_IOB_JIT_OFF,
+                           tmp, len);
+                    __sync_synchronize();
+                    g_i915.jit_sig = sig;
+                    g_i915.jit_ready = 1;
+                    use_jit = 1;
+                    jit_fresh = 1;
+                    if (i915_debug()) {
+                        fprintf(stderr, "i915 hashx: jit compiled %zu bytes\n",
+                                len);
+                    }
+                } else if (i915_debug()) {
+                    fprintf(stderr, "i915 hashx: jit unsupported; using "
+                                    "interpreter\n");
+                }
+                free(tmp);
+            }
+        }
+    }
+    if (use_jit) {
+        i915_set_ksp(I915_IOB_JIT_OFF);
+    } else {
+        i915_select_hashx_kernel();
+    }
+    if (i915_debug()) {
+        fprintf(stderr, "i915 hashx: %s\n",
+                use_jit ? "jit" : "interpreter");
     }
 
     chunk = i915_env_u32("ANUBIS_I915_HASHX_CHUNK", 1u << 22);
@@ -1044,10 +1303,11 @@ int anubis_i915_hashx_solve(const void *state, size_t state_size,
         p->base_nonce = (uint32_t)base;
         p->count = count;
         __sync_synchronize();
-        if (i915_run_batch(groups) != 0) {
+        if (i915_run_batch(groups, use_jit && jit_fresh) != 0) {
             rc = -1;
             break;
         }
+        jit_fresh = 0;
         if (i915_debug()) {
             fprintf(stderr, "i915 hashx: base=%u count=%u groups=%u "
                             "chunk_ms~%.2f\n",
@@ -1125,6 +1385,7 @@ int main(void)
         double hms = 0;
         int hrc;
         unsigned i;
+        int jit;
 
         for (i = 0; i < sizeof(seed); i++) {
             seed[i] = (uint8_t)i;
@@ -1133,17 +1394,23 @@ int main(void)
             fprintf(stderr, "hashx_init failed\n");
             return 2;
         }
-        hrc = anubis_i915_hashx_solve(hstate, hsize, 8, 2047, 5000.0,
-                                      &hnonce, hhex, &hms);
-        hashx_hash(hstate, hsize, (unsigned long long)hnonce, digest);
-        hashx_free(hstate);
-        if (hrc != 0 || digest[0] != 0 || !i915_test_hex_ok(hhex, digest)) {
-            fprintf(stderr, "hashx selftest failed: rc=%d nonce=%u hash=%s\n",
-                    hrc, hnonce, hhex);
-            return 3;
+        for (jit = 0; jit <= 1; jit++) {
+            setenv("ANUBIS_I915_HASHX_JIT", jit ? "1" : "0", 1);
+            hrc = anubis_i915_hashx_solve(hstate, hsize, 8, 2047, 5000.0,
+                                          &hnonce, hhex, &hms);
+            hashx_hash(hstate, hsize, (unsigned long long)hnonce, digest);
+            if (hrc != 0 || digest[0] != 0 ||
+                !i915_test_hex_ok(hhex, digest)) {
+                fprintf(stderr, "hashx selftest failed: jit=%d rc=%d "
+                                "nonce=%u hash=%s\n",
+                        jit, hrc, hnonce, hhex);
+                hashx_free(hstate);
+                return 3;
+            }
+            printf("hashx jit=%d rc=%d nonce=%u hash=%s ms=%.3f\n",
+                   jit, hrc, hnonce, hhex, hms);
         }
-        printf("hashx rc=%d nonce=%u hash=%s ms=%.3f\n",
-               hrc, hnonce, hhex, hms);
+        hashx_free(hstate);
     }
     return 0;
 }

@@ -55,9 +55,10 @@ If the headers are missing the backend is simply not compiled; see
 
 The raw i915, Level Zero and Vulkan HashX kernels are correct but slower than
 the CPU on an Iris Xe, hence their separate flags. Raw i915 is the fastest of
-the three GPU HashX paths (23.55 MH/s fixed work vs 2–3 MH/s for Level Zero /
-Vulkan in the same 2026-12-20 run) but still below the CPU's 45.14 MH/s
-find-hit benchmark.
+the three GPU HashX paths. Its runtime JIT reaches 41.93 MH/s fixed work
+(15.35 MH/s for the interpreter) and 7.58 MH/s in the library's find-hit
+benchmark (2.90 MH/s for the interpreter), but is still below the CPU's
+40.86 MH/s find-hit number. See `results/hashx-i915-jit-irisxe-2026-12-20.json`.
 
 ## Benchmark and choose a backend
 
@@ -120,6 +121,7 @@ applies, so a mis-set preference cannot wedge a solve.
 | `ANUBIS_L0_ARGON2_LANES` | concurrent Argon2id hashes on Level Zero (default 64) |
 | `ANUBIS_VULKAN_ARGON2_LANES` | concurrent Argon2id hashes on Vulkan (default 64) |
 | `ANUBIS_I915_HASHX` | enable HashX on the raw i915 backend (opt-in) |
+| `ANUBIS_I915_HASHX_JIT` | default on; `0` selects the SIMD16 HashX interpreter instead of the runtime JIT |
 | `ANUBIS_CUDA_HASHX_CHUNK`, `ANUBIS_I915_HASHX_CHUNK`, `ANUBIS_L0_HASHX_CHUNK`, `ANUBIS_VULKAN_HASHX_CHUNK` | HashX nonces per dispatch |
 | `ANUBIS_OPENCL_CHUNK`, `ANUBIS_OPENCL_HASHX_CHUNK` | OpenCL dispatch sizes |
 | `ANUBIS_OPENCL_SPIRV` | build SHA-256 from the embedded OpenCL-SPIR-V blob instead of OpenCL C (experimental) |
@@ -176,9 +178,12 @@ than a digest.
 | Level Zero | Intel Iris Xe | ~200–290 h/s | ~2–3 MH/s |
 | CPU | 1 thread | ~40 h/s | ~4 MH/s |
 
-The 2026-12-20 HashX run on the Iris Xe measured raw i915 at 23.55 MH/s
-(4,194,304-nonce fixed-work dispatch), Vulkan at 2.33 MH/s and CPU at
-45.14 MH/s in the library's find-hit benchmark (`results/hashx-i915-irisxe-2026-12-20.json`).
+The 2026-12-20 HashX run on the Iris Xe measured the raw-i915 runtime JIT at
+41.93 MH/s fixed work (4,194,304-nonce dispatch; the interpreter measured
+15.35 MH/s) and 7.58 MH/s in the library's find-hit benchmark, with Vulkan at
+1.30 MH/s and CPU at 40.86 MH/s. The earlier interpreter-only run is in
+`results/hashx-i915-irisxe-2026-12-20.json`; the JIT measurements are in
+`results/hashx-i915-jit-irisxe-2026-12-20.json`.
 
 Full tables, per-version numbers and raw JSON live in [SPEED.md](../SPEED.md)
 and `results/`.
@@ -286,21 +291,26 @@ batch carrying the gen12lp compute state (STATE_BASE_ADDRESS, MEDIA_VFE_STATE,
 the interface descriptor, surface states and the GPGPU walker) together with a
 hand-written gen12lp kernel: `sha256_pow_sha.asm` for mode 1 (raw 4-byte
 nonce), `sha256_pow_fast.asm` for mode 0 (decimal nonce) and `hashx_pow.asm`
-for the SIMD16 HashX interpreter. The assembly is generated and assembled with
-IGA by `tools/gen_i915_asm.py` into `src/i915/i915_kernel.h`; the normal build
-needs only `drm/i915_drm.h`, and the run-time path needs only the i915 kernel
-driver. Mesa, libdrm, OpenCL, Level Zero, Vulkan, IGC and IGA are not linked
-or opened at run time.
+for the SIMD16 HashX interpreter. HashX also has a runtime JIT: it compiles
+the exported challenge program into a straight-line gen12lp kernel from
+preassembled units in `src/i915/hashx_jit_templates.h`, with the eight 64-bit
+HashX registers kept in GRF r64..r95. The assembly and JIT units are generated
+and assembled with IGA by `tools/gen_i915_asm.py`; the normal build needs only
+`drm/i915_drm.h`, and the run-time path needs only the i915 kernel driver.
+Mesa, libdrm, OpenCL, Level Zero, Vulkan, IGC and IGA are not linked or opened
+at run time.
 
 `make` auto-detects the headers (`I915=auto`); `make I915=0` skips the backend.
 Regenerating the embedded kernels is `make i915-kernel`, which needs `iga64`
 (for example from libigc2-tools) on the build machine and writes
 `src/i915/sha256_pow_{sha,fast}.asm`, `src/i915/hashx_pow.asm` and
-`src/i915/i915_kernel.h`. This is a build-time step only;
+`src/i915/i915_kernel.h`, plus `src/i915/hashx_jit_templates.h`. This is a
+build-time step only;
 `tools/gen_i915_asm.py --selftest` checks the SHA block construction, division
 mags, SHA ring and HashX kernel structure without IGA. The SHA-256 path is
 work-threshold gated like the others; the HashX path is opt-in with
-`ANUBIS_I915_HASHX=1`. Pick either explicitly with
+`ANUBIS_I915_HASHX=1` and uses the JIT by default (`ANUBIS_I915_HASHX_JIT=0`
+selects the interpreter). Pick either explicitly with
 `solver.set_backend("sha256", "i915")` / `solver.set_backend("hashx", "i915")`,
 the CLI `--set-backend`, or the backend-preference API.
 
@@ -325,6 +335,13 @@ run-to-run spread was about 10-15%, mostly the GPU clock):
 |---|---:|---:|---:|
 | `sha256` one nonce per work-item | **296.0 MH/s** | 271.1 MH/s | 204.3 MH/s |
 | `fast` (decimal nonce) | **284.5 MH/s** | 232.6 MH/s | 198.5 MH/s |
+
+For HashX on the same Iris Xe, the fixed-work 4 Mi-nonce dispatch measures
+**41.93 MH/s** for the runtime JIT and **15.35 MH/s** for the interpreter
+(9 measured runs after 3 warm-ups, difficulty 64). The JIT is 2.73x the
+interpreter; the CPU is still faster for HashX (40.86 MH/s find-hit in the
+library benchmark). The JIT notes, SWSB handoff and fallback rules are in
+[src/i915/README.md](../src/i915/README.md).
 
 These are medians of three complete runs; the best run reached 318.6 MH/s
 (`sha256`) and 292.8 MH/s (`fast`). The previous IGC-compiled raw-i915 kernel

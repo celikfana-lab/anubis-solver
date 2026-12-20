@@ -230,8 +230,9 @@ endif
 endif
 # Raw i915 backend (Intel gen12lp): the i915 GEM uAPI directly, with no
 # Mesa, OpenCL, Level Zero or Vulkan runtime.  Only the kernel headers are
-# needed at build time; the hand-written asm kernels are embedded in
-# (src/i915/i915_kernel.h, regenerated with `make i915-kernel`).
+# needed at build time; the hand-written asm kernels and the preassembled
+# HashX JIT units are embedded in src/i915/i915_kernel.h and
+# src/i915/hashx_jit_templates.h (regenerated with `make i915-kernel`).
 I915 ?= auto
 HAVE_I915 :=
 ifneq ($(I915),0)

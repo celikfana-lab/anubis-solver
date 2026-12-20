@@ -2,7 +2,9 @@
 """Generate the hand-written gen12lp SHA-256 and HashX kernels for raw i915.
 
 Three SIMD16 kernels are emitted as IGA assembly and assembled to the C arrays
-embedded in src/i915/i915_kernel.h:
+embedded in src/i915/i915_kernel.h.  The program-specialized HashX JIT's
+preassembled units are generated into src/i915/hashx_jit_templates.h by the
+sibling gen_i915_hashx_jit.py:
 
   * sha256_pow_sha.asm  (mode 1) - prefix || u32 nonce (LE/BE)
   * sha256_pow_fast.asm (mode 0) - prefix || decimal(nonce)
@@ -34,6 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gen_i915_hashx  # noqa: E402  (sibling generator)
+import gen_i915_hashx_jit  # noqa: E402  (sibling generator)
 
 K = [
 0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
@@ -653,6 +656,7 @@ def selftest():
                                      "use_le=%d nonce=%#x" % (mode, use_le, nonce))
     print("selftest OK: block construction, /10 and /10000 magic, SHA-256 ring")
     gen_i915_hashx.selftest()
+    gen_i915_hashx_jit.selftest()
 
 def c_array(data, name, per_line=16):
     lines = []
@@ -763,6 +767,8 @@ def main(argv=None):
     print("wrote %s (%d + %d + %d kernel bytes, %d const bytes)"
           % (out_dir / "i915_kernel.h", len(sha_text), len(fast_text),
              len(hashx_text), 256))
+    gen_i915_hashx_jit.main(["--iga", args.iga,
+                             "--out", str(out_dir / "hashx_jit_templates.h")])
     return 0
 
 if __name__ == "__main__":

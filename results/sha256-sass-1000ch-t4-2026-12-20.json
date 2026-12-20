@@ -1,0 +1,63 @@
+{
+  "tool": "bench_sha_1000",
+  "date": "2026-12-20",
+  "gpu": "Tesla T4 (sm_75)",
+  "sm_clock_mhz": 1200,
+  "sm_clock_locked": true,
+  "difficulty_bits": 20,
+  "challenges": 1000,
+  "warmup_challenges": 5,
+  "prefix_len": 64,
+  "use_le": 0,
+  "max_nonce": 33554432,
+  "chunk_nonces": 4194304,
+  "chunk_note": "Default ANUBIS_PTX_CHUNK. At difficulty 20 the loader normally scans one whole 4M-nonce chunk per challenge, so the effective work is about 4.07M hashes/challenge rather than the 1.05M hashes needed on average to find a hit.",
+  "failures": 0,
+  "sass_ilp1": {
+    "reps": [
+      {"loop_wall_s": 1.577814, "mean_wall_ms": 1.566442, "median_wall_ms": 1.526233, "p95_wall_ms": 1.567412, "max_wall_ms": 3.159783, "mean_kernel_ms": 1.532393},
+      {"loop_wall_s": 1.560138, "mean_wall_ms": 1.552920, "median_wall_ms": 1.517126, "p95_wall_ms": 1.564951, "max_wall_ms": 3.147400, "mean_kernel_ms": 1.531989},
+      {"loop_wall_s": 1.560255, "mean_wall_ms": 1.553117, "median_wall_ms": 1.517428, "p95_wall_ms": 1.563649, "max_wall_ms": 3.124057, "mean_kernel_ms": 1.532000}
+    ],
+    "median_of_reps": {
+      "loop_wall_s": 1.560255,
+      "mean_wall_ms": 1.553117,
+      "median_wall_ms": 1.517428,
+      "p95_wall_ms": 1.564951,
+      "max_wall_ms": 3.147400,
+      "mean_kernel_ms": 1.532000
+    }
+  },
+  "ptx_imad_ilp2": {
+    "reps": [
+      {"loop_wall_s": 1.523326, "mean_wall_ms": 1.515858, "median_wall_ms": 1.498672, "p95_wall_ms": 1.518765, "max_wall_ms": 3.013840, "mean_kernel_ms": 1.494504},
+      {"loop_wall_s": 1.529258, "mean_wall_ms": 1.522142, "median_wall_ms": 1.501207, "p95_wall_ms": 1.523297, "max_wall_ms": 3.024518, "mean_kernel_ms": 1.500623},
+      {"loop_wall_s": 1.531106, "mean_wall_ms": 1.524232, "median_wall_ms": 1.501288, "p95_wall_ms": 1.529781, "max_wall_ms": 3.056793, "mean_kernel_ms": 1.502486}
+    ],
+    "median_of_reps": {
+      "loop_wall_s": 1.529258,
+      "mean_wall_ms": 1.522142,
+      "median_wall_ms": 1.501207,
+      "p95_wall_ms": 1.523297,
+      "max_wall_ms": 3.024518,
+      "mean_kernel_ms": 1.500623
+    }
+  },
+  "summary": {
+    "sass_total_wall_s": 1.560255,
+    "ptx_imad_total_wall_s": 1.529258,
+    "sass_mean_latency_ms": 1.553117,
+    "ptx_imad_mean_latency_ms": 1.522142,
+    "sass_median_latency_ms": 1.517428,
+    "ptx_imad_median_latency_ms": 1.501207,
+    "sass_p95_latency_ms": 1.564951,
+    "ptx_imad_p95_latency_ms": 1.523297,
+    "sass_vs_ptx_imad_total_percent": 2.03
+  },
+  "notes": [
+    "SASS and PTX IMAD ILP=2 both verified all 1000 returned nonces/digests.",
+    "The 1000-challenge total is ~1.56 s for SASS and ~1.53 s for PTX IMAD at 1200 MHz.",
+    "Subtracting the five warmup challenges and leaving default chunking gives a realistic per-solve latency including host/launch overhead.",
+    "If the question was about the earlier HashX 1000-challenge benchmark, those results are in results/hashx-sass-vs-ptx-1000-t4-2026-12-19.json."
+  ]
+}

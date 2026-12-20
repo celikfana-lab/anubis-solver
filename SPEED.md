@@ -882,6 +882,33 @@ to 2.03.  The remaining ~5% is consistent with the second nonce's independent
 chain.  A two-nonce rewrite (two state/W sets per thread) is the obvious next
 step.
 
+#### 1000 SHA-256 challenges on one T4
+
+The earlier HashX 1000-challenge benchmark used difficulty 20.  With the same
+setup for SHA-256 (1000 deterministic 64-byte prefixes, mode 1, big-endian
+nonce, difficulty 20, max nonce 32*2^20, five warmup challenges, default
+`ANUBIS_PTX_CHUNK=4M`, clocks locked at 1200 MHz):
+
+| 1000 SHA-256 challenges (difficulty 20) | Direct SASS | PTX IMAD ILP=2 |
+|---|---:|---:|
+| total wall | **1.56 s** | 1.53 s |
+| mean per challenge | 1.55 ms | 1.52 ms |
+| median per challenge | 1.52 ms | 1.50 ms |
+| p95 per challenge | 1.56 ms | 1.52 ms |
+| max per challenge | 3.15 ms | 3.02 ms |
+| mean GPU kernel time | 1.53 ms | 1.50 ms |
+
+All 1000 returned nonces verified against OpenSSL (0 failures).  The total is
+dominated by whole-chunk scanning: at difficulty 20 the default 4M-nonce chunk
+usually examines 4.07M nonces before returning a hit, not the 1.05M needed on
+average.  With the same chunking the SASS total is only about 2% slower than
+PTX IMAD ILP=2; the short per-challenge kernels and host/launch overhead
+dilute the ~5% long-kernel gap above.
+
+Raw data:
+[`results/sha256-sass-1000ch-t4-2026-12-20.json`](results/sha256-sass-1000ch-t4-2026-12-20.json).
+Reproduce with [`tests/bench_sha_1000.c`](tests/bench_sha_1000.c).
+
 Operand reuse hints are not free parallelism.  Our first generator marked a
 source as reusable whenever the next instruction read the same register in the
 same operand slot.  That corrupts digests when the source is also the current

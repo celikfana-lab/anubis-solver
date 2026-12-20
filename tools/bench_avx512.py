@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Compare the 8-way AVX2 and 16-way AVX-512 SHA-256 batch paths.
+"""Compare the x86-64 SHA-256 batch paths (AVX-512, SHA-NI, AVX2).
 
-Run it twice on a machine with AVX-512:
+Run on a machine with AVX-512:
 
     python3 tools/bench_avx512.py                     # native dispatch
-    ANUBIS_NO_AVX512=1 python3 tools/bench_avx512.py  # force AVX2
+    ANUBIS_NO_AVX512=1 python3 tools/bench_avx512.py  # SHA-NI multi or AVX2
+    ANUBIS_NO_AVX512=1 ANUBIS_NO_SHANI=1 python3 tools/bench_avx512.py  # AVX2
 
 It also prints the batch width the library selected and the CPU flags, and
 verifies each solved digest against hashlib (so a wrong kernel fails loudly
@@ -75,7 +76,7 @@ def bench_bits(challenge: str, difficulty: int, reps: int) -> tuple[float, int]:
 
 def main() -> int:
     solver = AnubisSolver(threads=1)
-    print(f"batch width: {solver.batch_width}  (16=AVX-512, 8=AVX2, 0=scalar)")
+    print(f"batch width: {solver.batch_width}  (16=AVX-512, 8=SHA-NI multi-buffer/AVX2, 0=scalar)")
     print(f"avx512 flags: {cpu_flags()}  (Vulkan disabled)")
     ch = "ab" * 64
     med, nonce = bench_fast(ch, 6, 5)

@@ -23,7 +23,6 @@
     .section .rodata
     .align 32
 .Lavx2_kb:
-
     .long 0x428a2f98, 0x428a2f98, 0x428a2f98, 0x428a2f98, 0x428a2f98, 0x428a2f98, 0x428a2f98, 0x428a2f98
     .long 0x71374491, 0x71374491, 0x71374491, 0x71374491, 0x71374491, 0x71374491, 0x71374491, 0x71374491
     .long 0xb5c0fbcf, 0xb5c0fbcf, 0xb5c0fbcf, 0xb5c0fbcf, 0xb5c0fbcf, 0xb5c0fbcf, 0xb5c0fbcf, 0xb5c0fbcf
@@ -89,497 +88,343 @@
     .long 0xbef9a3f7, 0xbef9a3f7, 0xbef9a3f7, 0xbef9a3f7, 0xbef9a3f7, 0xbef9a3f7, 0xbef9a3f7, 0xbef9a3f7
     .long 0xc67178f2, 0xc67178f2, 0xc67178f2, 0xc67178f2, 0xc67178f2, 0xc67178f2, 0xc67178f2, 0xc67178f2
 
+    .align 32
+.Lavx2_bswap:
+    .byte 3,2,1,0,7,6,5,4,11,10,9,8,15,14,13,12
+    .byte 3,2,1,0,7,6,5,4,11,10,9,8,15,14,13,12
+
     .text
     .globl meatrider_compress8_avx2
     .hidden meatrider_compress8_avx2
     .type meatrider_compress8_avx2, @function
 
-/* w[i] = w[i-16] + s0(w[i-15]) + w[i-7] + s1(w[i-2]) */
-.macro SCHED i
-    vmovdqa (\i-15)*32(%rsp), %ymm8
-    vpsrld  $7, %ymm8, %ymm9
-    vpslld  $25, %ymm8, %ymm10
-    vpor    %ymm10, %ymm9, %ymm9
-    vpsrld  $18, %ymm8, %ymm10
-    vpslld  $14, %ymm8, %ymm11
-    vpor    %ymm11, %ymm10, %ymm10
-    vpxor   %ymm10, %ymm9, %ymm9
-    vpsrld  $3, %ymm8, %ymm10
-    vpxor   %ymm10, %ymm9, %ymm9
-    vpaddd  (\i-16)*32(%rsp), %ymm9, %ymm9
-    vpaddd  (\i-7)*32(%rsp), %ymm9, %ymm9
-    vmovdqa (\i-2)*32(%rsp), %ymm8
-    vpsrld  $17, %ymm8, %ymm10
-    vpslld  $15, %ymm8, %ymm11
-    vpor    %ymm11, %ymm10, %ymm10
-    vpsrld  $19, %ymm8, %ymm11
-    vpslld  $13, %ymm8, %ymm12
-    vpor    %ymm12, %ymm11, %ymm11
-    vpxor   %ymm11, %ymm10, %ymm10
-    vpsrld  $10, %ymm8, %ymm11
-    vpxor   %ymm11, %ymm10, %ymm10
-    vpaddd  %ymm10, %ymm9, %ymm9
-    vmovdqa %ymm9, \i*32(%rsp)
+/* Gather one message word across the eight lanes and byte-swap it. */
+.macro LOADW off
+    vmovd   \off+0(%rsi), %xmm7
+    vpinsrd $1, \off+64(%rsi), %xmm7, %xmm7
+    vpinsrd $2, \off+128(%rsi), %xmm7, %xmm7
+    vpinsrd $3, \off+192(%rsi), %xmm7, %xmm7
+    vmovd   \off+256(%rsi), %xmm0
+    vpinsrd $1, \off+320(%rsi), %xmm0, %xmm0
+    vpinsrd $2, \off+384(%rsi), %xmm0, %xmm0
+    vpinsrd $3, \off+448(%rsi), %xmm0, %xmm0
+    vinserti128 $1, %xmm0, %ymm7, %ymm7
+    vpshufb %ymm6, %ymm7, %ymm7
 .endm
 
-/* One SHA-256 round. After it, \h holds the new a and \d the new e, so the
+/* w[i] = w[i-16] + sigma0(w[i-15]) + w[i-7] + sigma1(w[i-2]).
+ * The destination is the same ring slot as w[i-16]. */
+.macro SCHED w16,w15,w7,w2,dst
+    vmovdqa \w15(%rsp), %ymm4
+    vpsrld  $7, %ymm4, %ymm0
+    vpslld  $25, %ymm4, %ymm1
+    vpor    %ymm1, %ymm0, %ymm0
+    vpsrld  $18, %ymm4, %ymm1
+    vpslld  $14, %ymm4, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpxor   %ymm1, %ymm0, %ymm0
+    vpsrld  $3, %ymm4, %ymm1
+    vpxor   %ymm1, %ymm0, %ymm0
+    vmovdqa \w2(%rsp), %ymm5
+    vpsrld  $17, %ymm5, %ymm1
+    vpslld  $15, %ymm5, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpsrld  $19, %ymm5, %ymm2
+    vpslld  $13, %ymm5, %ymm3
+    vpor    %ymm3, %ymm2, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1
+    vpsrld  $10, %ymm5, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1
+    vpaddd  \w16(%rsp), %ymm0, %ymm0
+    vpaddd  \w7(%rsp), %ymm0, %ymm0
+    vpaddd  %ymm1, %ymm0, %ymm7
+    vmovdqa %ymm7, \dst(%rsp)
+.endm
+
+/* One SHA-256 round.  After it, \h holds the new a and \d the new e, so the
  * next round's arguments are rotated right by one. */
-.macro ROUND a,b,c,d,e,f,g,h,wo,ko
-    vpsrld  $6, \e, %ymm8
-    vpslld  $26, \e, %ymm9
-    vpor    %ymm9, %ymm8, %ymm8
-    vpsrld  $11, \e, %ymm9
-    vpslld  $21, \e, %ymm10
-    vpor    %ymm10, %ymm9, %ymm9
-    vpxor   %ymm9, %ymm8, %ymm8
-    vpsrld  $25, \e, %ymm9
-    vpslld  $7, \e, %ymm10
-    vpor    %ymm10, %ymm9, %ymm9
-    vpxor   %ymm9, %ymm8, %ymm8
+.macro ROUND a,b,c,d,e,f,g,h,w,ko
+    vpsrld  $6, \e, %ymm0
+    vpslld  $26, \e, %ymm1
+    vpor    %ymm1, %ymm0, %ymm0
+    vpsrld  $11, \e, %ymm1
+    vpslld  $21, \e, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpxor   %ymm1, %ymm0, %ymm0
+    vpsrld  $25, \e, %ymm1
+    vpslld  $7, \e, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpxor   %ymm1, %ymm0, %ymm0           /* S1(e) */
 
-    vpxor   \g, \f, %ymm9
-    vpand   \e, %ymm9, %ymm9
-    vpxor   \g, %ymm9, %ymm9
-    vpaddd  %ymm9, %ymm8, %ymm8
-    vpaddd  .Lavx2_kb+\ko(%rip), %ymm8, %ymm8
-    vpaddd  \wo(%rsp), %ymm8, %ymm8
-    vpaddd  \h, %ymm8, %ymm8
+    vpand   \e, \f, %ymm1
+    vpandn  \g, \e, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1           /* Ch(e,f,g) */
 
-    vpsrld  $2, \a, %ymm9
-    vpslld  $30, \a, %ymm10
-    vpor    %ymm10, %ymm9, %ymm9
-    vpsrld  $13, \a, %ymm10
-    vpslld  $19, \a, %ymm11
-    vpor    %ymm11, %ymm10, %ymm10
-    vpxor   %ymm10, %ymm9, %ymm9
-    vpsrld  $22, \a, %ymm10
-    vpslld  $10, \a, %ymm11
-    vpor    %ymm11, %ymm10, %ymm10
-    vpxor   %ymm10, %ymm9, %ymm10
+    vpaddd  \h, %ymm0, %ymm0
+    vpaddd  %ymm1, %ymm0, %ymm0
+    vpaddd  .Lavx2_kb+\ko(%rip), %ymm0, %ymm0
+    vpaddd  \w, %ymm0, %ymm0              /* T1 */
 
-    vpand   \b, \a, %ymm11
-    vpxor   \b, \a, %ymm12
-    vpand   \c, %ymm12, %ymm12
-    vpxor   %ymm12, %ymm11, %ymm11
-    vpaddd  %ymm11, %ymm10, %ymm9
+    vpsrld  $2, \a, %ymm1
+    vpslld  $30, \a, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpsrld  $13, \a, %ymm2
+    vpslld  $19, \a, %ymm3
+    vpor    %ymm3, %ymm2, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1
+    vpsrld  $22, \a, %ymm2
+    vpslld  $10, \a, %ymm3
+    vpor    %ymm3, %ymm2, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1           /* S0(a) */
 
-    vpaddd  %ymm9, %ymm8, \h
-    vpaddd  %ymm8, \d, \d
-.endm
+    vpxor   \a, \b, %ymm2
+    vpand   \c, %ymm2, %ymm2
+    vpand   \a, \b, %ymm3
+    vpxor   %ymm3, %ymm2, %ymm2
+    vpaddd  %ymm2, %ymm1, %ymm1           /* T2 = S0 + Maj */
 
-/* Build one message word across the eight lanes. */
-.macro LOADW off, woff
-    movl    \off+0(%rsi), %eax
-    bswap   %eax
-    vmovd   %eax, %xmm8
-    movl    \off+64(%rsi), %eax
-    bswap   %eax
-    vpinsrd $1, %eax, %xmm8, %xmm8
-    movl    \off+128(%rsi), %eax
-    bswap   %eax
-    vpinsrd $2, %eax, %xmm8, %xmm8
-    movl    \off+192(%rsi), %eax
-    bswap   %eax
-    vpinsrd $3, %eax, %xmm8, %xmm8
-    movl    \off+256(%rsi), %eax
-    bswap   %eax
-    vmovd   %eax, %xmm9
-    movl    \off+320(%rsi), %eax
-    bswap   %eax
-    vpinsrd $1, %eax, %xmm9, %xmm9
-    movl    \off+384(%rsi), %eax
-    bswap   %eax
-    vpinsrd $2, %eax, %xmm9, %xmm9
-    movl    \off+448(%rsi), %eax
-    bswap   %eax
-    vpinsrd $3, %eax, %xmm9, %xmm9
-    vinserti128 $1, %xmm9, %ymm8, %ymm8
-    vmovdqa %ymm8, \woff(%rsp)
+    vpaddd  %ymm0, \d, \d                 /* new e */
+    vpaddd  %ymm1, %ymm0, \h              /* new a */
 .endm
 
 meatrider_compress8_avx2:
     pushq   %rbp
     movq    %rsp, %rbp
     andq    $-32, %rsp
-    subq    $2112, %rsp
+    subq    $512, %rsp
 
-    LOADW 0, 0
-    LOADW 4, 32
-    LOADW 8, 64
-    LOADW 12, 96
-    LOADW 16, 128
-    LOADW 20, 160
-    LOADW 24, 192
-    LOADW 28, 224
-    LOADW 32, 256
-    LOADW 36, 288
-    LOADW 40, 320
-    LOADW 44, 352
-    LOADW 48, 384
-    LOADW 52, 416
-    LOADW 56, 448
-    LOADW 60, 480
+    vmovdqa .Lavx2_bswap(%rip), %ymm6
+    vmovd   0(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm8
+    vmovd   4(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm9
+    vmovd   8(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm10
+    vmovd   12(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm11
+    vmovd   16(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm12
+    vmovd   20(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm13
+    vmovd   24(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm14
+    vmovd   28(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm15
+    LOADW 0
+    vmovdqa %ymm7, 0(%rsp)
+    ROUND %ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm7,0
+    LOADW 4
+    vmovdqa %ymm7, 32(%rsp)
+    ROUND %ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm7,32
+    LOADW 8
+    vmovdqa %ymm7, 64(%rsp)
+    ROUND %ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm7,64
+    LOADW 12
+    vmovdqa %ymm7, 96(%rsp)
+    ROUND %ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm7,96
+    LOADW 16
+    vmovdqa %ymm7, 128(%rsp)
+    ROUND %ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm7,128
+    LOADW 20
+    vmovdqa %ymm7, 160(%rsp)
+    ROUND %ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm7,160
+    LOADW 24
+    vmovdqa %ymm7, 192(%rsp)
+    ROUND %ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm7,192
+    LOADW 28
+    vmovdqa %ymm7, 224(%rsp)
+    ROUND %ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm7,224
+    LOADW 32
+    vmovdqa %ymm7, 256(%rsp)
+    ROUND %ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm7,256
+    LOADW 36
+    vmovdqa %ymm7, 288(%rsp)
+    ROUND %ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm7,288
+    LOADW 40
+    vmovdqa %ymm7, 320(%rsp)
+    ROUND %ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm7,320
+    LOADW 44
+    vmovdqa %ymm7, 352(%rsp)
+    ROUND %ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm7,352
+    LOADW 48
+    vmovdqa %ymm7, 384(%rsp)
+    ROUND %ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm7,384
+    LOADW 52
+    vmovdqa %ymm7, 416(%rsp)
+    ROUND %ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm7,416
+    LOADW 56
+    vmovdqa %ymm7, 448(%rsp)
+    ROUND %ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm7,448
+    LOADW 60
+    vmovdqa %ymm7, 480(%rsp)
+    ROUND %ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm7,480
+    SCHED 0,32,288,448,0
+    ROUND %ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm7,512
+    SCHED 32,64,320,480,32
+    ROUND %ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm7,544
+    SCHED 64,96,352,0,64
+    ROUND %ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm7,576
+    SCHED 96,128,384,32,96
+    ROUND %ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm7,608
+    SCHED 128,160,416,64,128
+    ROUND %ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm7,640
+    SCHED 160,192,448,96,160
+    ROUND %ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm7,672
+    SCHED 192,224,480,128,192
+    ROUND %ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm7,704
+    SCHED 224,256,0,160,224
+    ROUND %ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm7,736
+    SCHED 256,288,32,192,256
+    ROUND %ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm7,768
+    SCHED 288,320,64,224,288
+    ROUND %ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm7,800
+    SCHED 320,352,96,256,320
+    ROUND %ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm7,832
+    SCHED 352,384,128,288,352
+    ROUND %ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm7,864
+    SCHED 384,416,160,320,384
+    ROUND %ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm7,896
+    SCHED 416,448,192,352,416
+    ROUND %ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm7,928
+    SCHED 448,480,224,384,448
+    ROUND %ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm7,960
+    SCHED 480,0,256,416,480
+    ROUND %ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm7,992
+    SCHED 0,32,288,448,0
+    ROUND %ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm7,1024
+    SCHED 32,64,320,480,32
+    ROUND %ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm7,1056
+    SCHED 64,96,352,0,64
+    ROUND %ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm7,1088
+    SCHED 96,128,384,32,96
+    ROUND %ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm7,1120
+    SCHED 128,160,416,64,128
+    ROUND %ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm7,1152
+    SCHED 160,192,448,96,160
+    ROUND %ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm7,1184
+    SCHED 192,224,480,128,192
+    ROUND %ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm7,1216
+    SCHED 224,256,0,160,224
+    ROUND %ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm7,1248
+    SCHED 256,288,32,192,256
+    ROUND %ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm7,1280
+    SCHED 288,320,64,224,288
+    ROUND %ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm7,1312
+    SCHED 320,352,96,256,320
+    ROUND %ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm7,1344
+    SCHED 352,384,128,288,352
+    ROUND %ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm7,1376
+    SCHED 384,416,160,320,384
+    ROUND %ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm7,1408
+    SCHED 416,448,192,352,416
+    ROUND %ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm7,1440
+    SCHED 448,480,224,384,448
+    ROUND %ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm7,1472
+    SCHED 480,0,256,416,480
+    ROUND %ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm7,1504
+    SCHED 0,32,288,448,0
+    ROUND %ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm7,1536
+    SCHED 32,64,320,480,32
+    ROUND %ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm7,1568
+    SCHED 64,96,352,0,64
+    ROUND %ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm7,1600
+    SCHED 96,128,384,32,96
+    ROUND %ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm7,1632
+    SCHED 128,160,416,64,128
+    ROUND %ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm7,1664
+    SCHED 160,192,448,96,160
+    ROUND %ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm7,1696
+    SCHED 192,224,480,128,192
+    ROUND %ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm7,1728
+    SCHED 224,256,0,160,224
+    ROUND %ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm7,1760
+    SCHED 256,288,32,192,256
+    ROUND %ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm7,1792
+    SCHED 288,320,64,224,288
+    ROUND %ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm7,1824
+    SCHED 320,352,96,256,320
+    ROUND %ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm7,1856
+    SCHED 352,384,128,288,352
+    ROUND %ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm12,%ymm7,1888
+    SCHED 384,416,160,320,384
+    ROUND %ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm11,%ymm7,1920
+    SCHED 416,448,192,352,416
+    ROUND %ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm10,%ymm7,1952
+    SCHED 448,480,224,384,448
+    ROUND %ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm9,%ymm7,1984
+    SCHED 480,0,256,416,480
+    ROUND %ymm9,%ymm10,%ymm11,%ymm12,%ymm13,%ymm14,%ymm15,%ymm8,%ymm7,2016
+    vmovd   0(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    vpaddd  %ymm0, %ymm8, %ymm8
+    vmovd   4(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    vpaddd  %ymm0, %ymm9, %ymm9
+    vmovd   8(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    vpaddd  %ymm0, %ymm10, %ymm10
+    vmovd   12(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    vpaddd  %ymm0, %ymm11, %ymm11
+    vmovd   16(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    vpaddd  %ymm0, %ymm12, %ymm12
+    vmovd   20(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    vpaddd  %ymm0, %ymm13, %ymm13
+    vmovd   24(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    vpaddd  %ymm0, %ymm14, %ymm14
+    vmovd   28(%rdi), %xmm0
+    vpbroadcastd %xmm0, %ymm0
+    vpaddd  %ymm0, %ymm15, %ymm15
 
-    /* message schedule */
-    SCHED 16
-    SCHED 17
-    SCHED 18
-    SCHED 19
-    SCHED 20
-    SCHED 21
-    SCHED 22
-    SCHED 23
-    SCHED 24
-    SCHED 25
-    SCHED 26
-    SCHED 27
-    SCHED 28
-    SCHED 29
-    SCHED 30
-    SCHED 31
-    SCHED 32
-    SCHED 33
-    SCHED 34
-    SCHED 35
-    SCHED 36
-    SCHED 37
-    SCHED 38
-    SCHED 39
-    SCHED 40
-    SCHED 41
-    SCHED 42
-    SCHED 43
-    SCHED 44
-    SCHED 45
-    SCHED 46
-    SCHED 47
-    SCHED 48
-    SCHED 49
-    SCHED 50
-    SCHED 51
-    SCHED 52
-    SCHED 53
-    SCHED 54
-    SCHED 55
-    SCHED 56
-    SCHED 57
-    SCHED 58
-    SCHED 59
-    SCHED 60
-    SCHED 61
-    SCHED 62
-    SCHED 63
+    /* 8x8 dword transpose of the final state (ymm8..ymm15) into lanes. */
+    vpunpckldq %ymm9, %ymm8, %ymm0
+    vpunpckhdq %ymm9, %ymm8, %ymm1
+    vpunpckldq %ymm11, %ymm10, %ymm2
+    vpunpckhdq %ymm11, %ymm10, %ymm3
+    vpunpckldq %ymm13, %ymm12, %ymm4
+    vpunpckhdq %ymm13, %ymm12, %ymm5
+    vpunpckldq %ymm15, %ymm14, %ymm6
+    vpunpckhdq %ymm15, %ymm14, %ymm7
 
-    /* initial state */
-    vmovd   0(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm0
-    vmovd   4(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm1
-    vmovd   8(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm2
-    vmovd   12(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm3
-    vmovd   16(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm4
-    vmovd   20(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm5
-    vmovd   24(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm6
-    vmovd   28(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm7
+    vpunpcklqdq %ymm2, %ymm0, %ymm8
+    vpunpckhqdq %ymm2, %ymm0, %ymm9
+    vpunpcklqdq %ymm3, %ymm1, %ymm10
+    vpunpckhqdq %ymm3, %ymm1, %ymm11
+    vpunpcklqdq %ymm6, %ymm4, %ymm12
+    vpunpckhqdq %ymm6, %ymm4, %ymm13
+    vpunpcklqdq %ymm7, %ymm5, %ymm14
+    vpunpckhqdq %ymm7, %ymm5, %ymm15
 
-    /* 64 rounds, register roles rotated */
-    ROUND %ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,0,0
-    ROUND %ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,32,32
-    ROUND %ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,64,64
-    ROUND %ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,96,96
-    ROUND %ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,128,128
-    ROUND %ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,160,160
-    ROUND %ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,192,192
-    ROUND %ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,224,224
-    ROUND %ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,256,256
-    ROUND %ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,288,288
-    ROUND %ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,320,320
-    ROUND %ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,352,352
-    ROUND %ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,384,384
-    ROUND %ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,416,416
-    ROUND %ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,448,448
-    ROUND %ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,480,480
-    ROUND %ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,512,512
-    ROUND %ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,544,544
-    ROUND %ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,576,576
-    ROUND %ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,608,608
-    ROUND %ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,640,640
-    ROUND %ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,672,672
-    ROUND %ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,704,704
-    ROUND %ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,736,736
-    ROUND %ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,768,768
-    ROUND %ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,800,800
-    ROUND %ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,832,832
-    ROUND %ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,864,864
-    ROUND %ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,896,896
-    ROUND %ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,928,928
-    ROUND %ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,960,960
-    ROUND %ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,992,992
-    ROUND %ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,1024,1024
-    ROUND %ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,1056,1056
-    ROUND %ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,1088,1088
-    ROUND %ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,1120,1120
-    ROUND %ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,1152,1152
-    ROUND %ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,1184,1184
-    ROUND %ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,1216,1216
-    ROUND %ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,1248,1248
-    ROUND %ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,1280,1280
-    ROUND %ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,1312,1312
-    ROUND %ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,1344,1344
-    ROUND %ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,1376,1376
-    ROUND %ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,1408,1408
-    ROUND %ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,1440,1440
-    ROUND %ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,1472,1472
-    ROUND %ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,1504,1504
-    ROUND %ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,1536,1536
-    ROUND %ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,1568,1568
-    ROUND %ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,1600,1600
-    ROUND %ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,1632,1632
-    ROUND %ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,1664,1664
-    ROUND %ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,1696,1696
-    ROUND %ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,1728,1728
-    ROUND %ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,1760,1760
-    ROUND %ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,1792,1792
-    ROUND %ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,1824,1824
-    ROUND %ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,%ymm5,1856,1856
-    ROUND %ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,%ymm4,1888,1888
-    ROUND %ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,%ymm3,1920,1920
-    ROUND %ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,%ymm2,1952,1952
-    ROUND %ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,%ymm1,1984,1984
-    ROUND %ymm1,%ymm2,%ymm3,%ymm4,%ymm5,%ymm6,%ymm7,%ymm0,2016,2016
+    vperm2i128 $0x20, %ymm12, %ymm8, %ymm0
+    vperm2i128 $0x31, %ymm12, %ymm8, %ymm4
+    vperm2i128 $0x20, %ymm13, %ymm9, %ymm1
+    vperm2i128 $0x31, %ymm13, %ymm9, %ymm5
+    vperm2i128 $0x20, %ymm14, %ymm10, %ymm2
+    vperm2i128 $0x31, %ymm14, %ymm10, %ymm6
+    vperm2i128 $0x20, %ymm15, %ymm11, %ymm3
+    vperm2i128 $0x31, %ymm15, %ymm11, %ymm7
 
-    /* Add the prefix midstate and write the eight lane digests. */
-    vmovd   0(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm0, %ymm0
-    vmovd   4(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm1, %ymm1
-    vmovd   8(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm2, %ymm2
-    vmovd   12(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm3, %ymm3
-    vmovd   16(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm4, %ymm4
-    vmovd   20(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm5, %ymm5
-    vmovd   24(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm6, %ymm6
-    vmovd   28(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm7, %ymm7
+    vmovdqa .Lavx2_bswap(%rip), %ymm8
+    vpshufb %ymm8, %ymm0, %ymm0
+    vpshufb %ymm8, %ymm1, %ymm1
+    vpshufb %ymm8, %ymm2, %ymm2
+    vpshufb %ymm8, %ymm3, %ymm3
+    vpshufb %ymm8, %ymm4, %ymm4
+    vpshufb %ymm8, %ymm5, %ymm5
+    vpshufb %ymm8, %ymm6, %ymm6
+    vpshufb %ymm8, %ymm7, %ymm7
 
-    vmovdqa %ymm0, 2048(%rsp)
-    movl    2048(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 0(%rdx)
-    movl    2052(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 32(%rdx)
-    movl    2056(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 64(%rdx)
-    movl    2060(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 96(%rdx)
-    movl    2064(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 128(%rdx)
-    movl    2068(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 160(%rdx)
-    movl    2072(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 192(%rdx)
-    movl    2076(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 224(%rdx)
-    vmovdqa %ymm1, 2048(%rsp)
-    movl    2048(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 4(%rdx)
-    movl    2052(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 36(%rdx)
-    movl    2056(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 68(%rdx)
-    movl    2060(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 100(%rdx)
-    movl    2064(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 132(%rdx)
-    movl    2068(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 164(%rdx)
-    movl    2072(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 196(%rdx)
-    movl    2076(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 228(%rdx)
-    vmovdqa %ymm2, 2048(%rsp)
-    movl    2048(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 8(%rdx)
-    movl    2052(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 40(%rdx)
-    movl    2056(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 72(%rdx)
-    movl    2060(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 104(%rdx)
-    movl    2064(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 136(%rdx)
-    movl    2068(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 168(%rdx)
-    movl    2072(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 200(%rdx)
-    movl    2076(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 232(%rdx)
-    vmovdqa %ymm3, 2048(%rsp)
-    movl    2048(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 12(%rdx)
-    movl    2052(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 44(%rdx)
-    movl    2056(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 76(%rdx)
-    movl    2060(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 108(%rdx)
-    movl    2064(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 140(%rdx)
-    movl    2068(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 172(%rdx)
-    movl    2072(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 204(%rdx)
-    movl    2076(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 236(%rdx)
-    vmovdqa %ymm4, 2048(%rsp)
-    movl    2048(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 16(%rdx)
-    movl    2052(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 48(%rdx)
-    movl    2056(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 80(%rdx)
-    movl    2060(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 112(%rdx)
-    movl    2064(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 144(%rdx)
-    movl    2068(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 176(%rdx)
-    movl    2072(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 208(%rdx)
-    movl    2076(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 240(%rdx)
-    vmovdqa %ymm5, 2048(%rsp)
-    movl    2048(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 20(%rdx)
-    movl    2052(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 52(%rdx)
-    movl    2056(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 84(%rdx)
-    movl    2060(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 116(%rdx)
-    movl    2064(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 148(%rdx)
-    movl    2068(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 180(%rdx)
-    movl    2072(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 212(%rdx)
-    movl    2076(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 244(%rdx)
-    vmovdqa %ymm6, 2048(%rsp)
-    movl    2048(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 24(%rdx)
-    movl    2052(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 56(%rdx)
-    movl    2056(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 88(%rdx)
-    movl    2060(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 120(%rdx)
-    movl    2064(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 152(%rdx)
-    movl    2068(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 184(%rdx)
-    movl    2072(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 216(%rdx)
-    movl    2076(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 248(%rdx)
-    vmovdqa %ymm7, 2048(%rsp)
-    movl    2048(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 28(%rdx)
-    movl    2052(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 60(%rdx)
-    movl    2056(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 92(%rdx)
-    movl    2060(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 124(%rdx)
-    movl    2064(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 156(%rdx)
-    movl    2068(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 188(%rdx)
-    movl    2072(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 220(%rdx)
-    movl    2076(%rsp), %eax
-    bswap   %eax
-    movl    %eax, 252(%rdx)
+    vmovdqu %ymm0, 0(%rdx)
+    vmovdqu %ymm1, 32(%rdx)
+    vmovdqu %ymm2, 64(%rdx)
+    vmovdqu %ymm3, 96(%rdx)
+    vmovdqu %ymm4, 128(%rdx)
+    vmovdqu %ymm5, 160(%rdx)
+    vmovdqu %ymm6, 192(%rdx)
+    vmovdqu %ymm7, 224(%rdx)
 
     movq    %rbp, %rsp
     popq    %rbp

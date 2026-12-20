@@ -13,11 +13,16 @@ times slower.
 | | |
 |---|---|
 | CPU | Intel i7-1260P (Alder Lake), 16 threads |
-| Build | `-O3 -march=native`, AVX2 8-way + SHA-NI assembly kernels |
+| Build | `-O3 -march=native`, SHA-NI (single-block and 8-way multi-buffer) + AVX2 8-way + AVX-512 assembly kernels |
 | Threads | 1 (pinned with `taskset -c 0`) |
 | Run | `python3 tools/bench_tiers.py --reps 7`, measured 2026-11-11 |
 | GPU | Intel Iris Xe (Vulkan, and OpenCL through Intel NEO where noted) |
 | Raw data | [`results/speed-tiers.json`](results/speed-tiers.json) |
+
+The per-tier table below was measured before the 2026-12-20 SHA-NI
+multi-buffer and AVX2 kernel update; see
+[SHA-256 kernel update (2026-12-20)](#sha-256-kernel-update-2026-12-20) for
+the current CPU numbers.
 
 The host runs a `powersave` governor on a laptop, so its frequency is not
 stable. Rates were estimated from the total number of nonce candidates tested
@@ -393,13 +398,52 @@ one thread, Vulkan disabled, 2026-11-12:
 | SHA-NI single block | — | not present on this host | — |
 | portable C | 0 | 3.01 MH/s | 3.17 MH/s |
 
-On a client CPU with SHA-NI but no AVX-512 (Alder Lake laptop), the same
-comparison gives AVX2 ≈ 9.1 MH/s, SHA-NI ≈ 8.1 MH/s, portable C ≈ 2.4 MH/s —
-so the dispatch order AVX-512 → AVX2 → SHA-NI → C matches the measurements.
+On a client CPU with SHA-NI but no AVX-512 (Alder Lake laptop), the 2026-12-20
+kernels with CPU boost enabled measure SHA-NI 8-way multi-buffer 27.6 MH/s
+`fast` d6 vs AVX2 8-way 19.0 MH/s and portable C 3.95 MH/s; the non-batchable
+32-byte WASM `sha256` tail uses the SHA-NI single-block path and measures
+16.0 MH/s vs 4.38 MH/s with SHA-NI disabled. The dispatch order is therefore
+AVX-512 16-way → SHA-NI 8-way multi-buffer → AVX2 8-way → portable C.
 
-`tools/bench_isa.py` reproduces the table; `tools/kaggle_avx512.py` compares
-AVX2 vs AVX-512 and verifies every digest against hashlib.
+`tools/bench_isa.py` and `tools/bench_avx512.py` compare the x86 kernels and
+verify every digest against hashlib.
 Raw data: [`results/avx512-kaggle.json`](results/avx512-kaggle.json).
+
+### SHA-256 kernel update (2026-12-20)
+
+The SHA-NI single-block schedule was retuned to interleave msg1/msg2/palignr
+work between the two SHA256RNDS2 halves. `avx2.s` was rewritten to gather
+message words with `vpshufb`, keep a 16-word schedule ring interleaved with the
+rounds, use `vpandn`/`vpand` for Ch, and transpose the final state with vector
+unpacks. `shani.s` gained an 8-way multi-buffer kernel that interleaves four
+pairs of independent SHA-256 states. Correctness was checked against OpenSSL
+on 200 random 8-lane batches and 200 random single-block cases.
+
+Kernel microbenchmarks (one pinned i7-1260P core, boost enabled, median of six
+alternating warmed trials; ns per block):
+
+| kernel | ours | OpenSSL |
+|---|---:|---:|
+| SHA-NI single block | 28.1 | 28.3 |
+| SHA-NI 8-way multi-buffer | 23.8 | 24.3 |
+| AVX2 8-way | 37.2 | 36.7 |
+
+Absolute ns vary with the laptop's clock; the ratios repeated across runs. Our
+SHA-NI multi-buffer is 1.56x faster than our AVX2 8-way and 1.18x faster than
+our SHA-NI single block.
+
+End-to-end solver throughput on the same core and boost state:
+
+| path | `fast` d6 | `sha256` bits 20 |
+|---|---:|---:|
+| portable C | 3.95 MH/s | 3.96 MH/s |
+| AVX2 8-way (SHA-NI disabled) | 19.0 MH/s | 4.38 MH/s |
+| SHA-NI 8-way multi-buffer (default) | **27.6 MH/s** | **16.0 MH/s** |
+
+The `sha256` column uses the 32-byte random WASM payload, which is not
+batch-eligible; those rows measure the single-block path (SHA-NI or scalar C).
+The `fast` rows use the 8-way batch kernels. The AVX-512 path remains first on
+hosts that have it; this CPU does not.
 
 ## CUDA (NVIDIA GPUs)
 

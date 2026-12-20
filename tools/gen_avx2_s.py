@@ -5,8 +5,8 @@ Generate avx2.s: an 8-way AVX2 SHA-256 compression kernel.
 Eight nonces at once. The GPU crowd calls this "batch inference"; the rest of us
 call it Tuesday.
 
-This is our own assembly, not compiler output. The repetitive parts (48
-message-schedule steps and 64 rounds with rotating register names) are expanded
+This is our own assembly, not compiler output. The repetitive parts (the
+16-word message ring, the 64 rounds with rotating register names) are expanded
 here so the .s file stays reviewable and the round macro is written once.
 
     void sha256_compress8_avx2(const uint32_t mid[8],
@@ -17,8 +17,9 @@ The eight input messages are the padded tail blocks (one 64-byte block each)
 that follow a shared prefix whose midstate is `mid`. Lane i's block is at
 tails[i*64]. Output lane i is the 32-byte big-endian digest at out[i*32].
 
-Calling convention: SysV AMD64 (rdi, rsi, rdx); state in ymm0..ymm7,
-temporaries in ymm8..ymm12, message schedule in a 2 KiB stack frame.
+Calling convention: SysV AMD64 (rdi, rsi, rdx); state in ymm8..ymm15,
+temporaries in ymm0..ymm5, byte-swap mask in ymm6, current W in ymm7, and a
+16-word (512-byte) message schedule ring on the stack.
 """
 
 from pathlib import Path
@@ -37,14 +38,13 @@ HEADER = """\
  *                              uint8_t out[8][32]);
  *
  * Each lane hashes one padded 64-byte tail block from a shared midstate.
- * The message schedule lives in a 2 KiB stack frame; the eight SHA-256
- * state words stay in ymm0..ymm7 across all 64 rounds, with the register
- * roles rotated by the macro arguments instead of being moved.
+ * The state lives in ymm8..ymm15, the byte-swap mask in ymm6, and the
+ * message schedule in a 16-word stack ring (512 bytes). Message words are
+ * gathered with one vpshufb per word instead of per-load bswap, the schedule
+ * for W[i] is computed immediately before round i, and the final 8x8 dword
+ * transpose is done with vector unpacks before one vpshufb per lane.
  */
 
-    .section .rodata
-    .align 32
-.Lavx2_kb:
 """
 
 K = [
@@ -61,120 +61,106 @@ K = [
     0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
 ]
 
-PROLOGUE = """
+PROLOGUE = r"""
     .text
     .globl sha256_compress8_avx2
     .hidden sha256_compress8_avx2
     .type sha256_compress8_avx2, @function
 
-/* w[i] = w[i-16] + s0(w[i-15]) + w[i-7] + s1(w[i-2]) */
-.macro SCHED i
-    vmovdqa (\\i-15)*32(%rsp), %ymm8
-    vpsrld  $7, %ymm8, %ymm9
-    vpslld  $25, %ymm8, %ymm10
-    vpor    %ymm10, %ymm9, %ymm9
-    vpsrld  $18, %ymm8, %ymm10
-    vpslld  $14, %ymm8, %ymm11
-    vpor    %ymm11, %ymm10, %ymm10
-    vpxor   %ymm10, %ymm9, %ymm9
-    vpsrld  $3, %ymm8, %ymm10
-    vpxor   %ymm10, %ymm9, %ymm9
-    vpaddd  (\\i-16)*32(%rsp), %ymm9, %ymm9
-    vpaddd  (\\i-7)*32(%rsp), %ymm9, %ymm9
-    vmovdqa (\\i-2)*32(%rsp), %ymm8
-    vpsrld  $17, %ymm8, %ymm10
-    vpslld  $15, %ymm8, %ymm11
-    vpor    %ymm11, %ymm10, %ymm10
-    vpsrld  $19, %ymm8, %ymm11
-    vpslld  $13, %ymm8, %ymm12
-    vpor    %ymm12, %ymm11, %ymm11
-    vpxor   %ymm11, %ymm10, %ymm10
-    vpsrld  $10, %ymm8, %ymm11
-    vpxor   %ymm11, %ymm10, %ymm10
-    vpaddd  %ymm10, %ymm9, %ymm9
-    vmovdqa %ymm9, \\i*32(%rsp)
+/* Gather one message word across the eight lanes and byte-swap it. */
+.macro LOADW off
+    vmovd   \off+0(%rsi), %xmm7
+    vpinsrd $1, \off+64(%rsi), %xmm7, %xmm7
+    vpinsrd $2, \off+128(%rsi), %xmm7, %xmm7
+    vpinsrd $3, \off+192(%rsi), %xmm7, %xmm7
+    vmovd   \off+256(%rsi), %xmm0
+    vpinsrd $1, \off+320(%rsi), %xmm0, %xmm0
+    vpinsrd $2, \off+384(%rsi), %xmm0, %xmm0
+    vpinsrd $3, \off+448(%rsi), %xmm0, %xmm0
+    vinserti128 $1, %xmm0, %ymm7, %ymm7
+    vpshufb %ymm6, %ymm7, %ymm7
 .endm
 
-/* One SHA-256 round. After it, \\h holds the new a and \\d the new e, so the
+/* w[i] = w[i-16] + sigma0(w[i-15]) + w[i-7] + sigma1(w[i-2]).
+ * The destination is the same ring slot as w[i-16]. */
+.macro SCHED w16,w15,w7,w2,dst
+    vmovdqa \w15(%rsp), %ymm4
+    vpsrld  $7, %ymm4, %ymm0
+    vpslld  $25, %ymm4, %ymm1
+    vpor    %ymm1, %ymm0, %ymm0
+    vpsrld  $18, %ymm4, %ymm1
+    vpslld  $14, %ymm4, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpxor   %ymm1, %ymm0, %ymm0
+    vpsrld  $3, %ymm4, %ymm1
+    vpxor   %ymm1, %ymm0, %ymm0
+    vmovdqa \w2(%rsp), %ymm5
+    vpsrld  $17, %ymm5, %ymm1
+    vpslld  $15, %ymm5, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpsrld  $19, %ymm5, %ymm2
+    vpslld  $13, %ymm5, %ymm3
+    vpor    %ymm3, %ymm2, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1
+    vpsrld  $10, %ymm5, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1
+    vpaddd  \w16(%rsp), %ymm0, %ymm0
+    vpaddd  \w7(%rsp), %ymm0, %ymm0
+    vpaddd  %ymm1, %ymm0, %ymm7
+    vmovdqa %ymm7, \dst(%rsp)
+.endm
+
+/* One SHA-256 round.  After it, \h holds the new a and \d the new e, so the
  * next round's arguments are rotated right by one. */
-.macro ROUND a,b,c,d,e,f,g,h,wo,ko
-    vpsrld  $6, \\e, %ymm8
-    vpslld  $26, \\e, %ymm9
-    vpor    %ymm9, %ymm8, %ymm8
-    vpsrld  $11, \\e, %ymm9
-    vpslld  $21, \\e, %ymm10
-    vpor    %ymm10, %ymm9, %ymm9
-    vpxor   %ymm9, %ymm8, %ymm8
-    vpsrld  $25, \\e, %ymm9
-    vpslld  $7, \\e, %ymm10
-    vpor    %ymm10, %ymm9, %ymm9
-    vpxor   %ymm9, %ymm8, %ymm8
+.macro ROUND a,b,c,d,e,f,g,h,w,ko
+    vpsrld  $6, \e, %ymm0
+    vpslld  $26, \e, %ymm1
+    vpor    %ymm1, %ymm0, %ymm0
+    vpsrld  $11, \e, %ymm1
+    vpslld  $21, \e, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpxor   %ymm1, %ymm0, %ymm0
+    vpsrld  $25, \e, %ymm1
+    vpslld  $7, \e, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpxor   %ymm1, %ymm0, %ymm0           /* S1(e) */
 
-    vpxor   \\g, \\f, %ymm9
-    vpand   \\e, %ymm9, %ymm9
-    vpxor   \\g, %ymm9, %ymm9
-    vpaddd  %ymm9, %ymm8, %ymm8
-    vpaddd  .Lavx2_kb+\\ko(%rip), %ymm8, %ymm8
-    vpaddd  \\wo(%rsp), %ymm8, %ymm8
-    vpaddd  \\h, %ymm8, %ymm8
+    vpand   \e, \f, %ymm1
+    vpandn  \g, \e, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1           /* Ch(e,f,g) */
 
-    vpsrld  $2, \\a, %ymm9
-    vpslld  $30, \\a, %ymm10
-    vpor    %ymm10, %ymm9, %ymm9
-    vpsrld  $13, \\a, %ymm10
-    vpslld  $19, \\a, %ymm11
-    vpor    %ymm11, %ymm10, %ymm10
-    vpxor   %ymm10, %ymm9, %ymm9
-    vpsrld  $22, \\a, %ymm10
-    vpslld  $10, \\a, %ymm11
-    vpor    %ymm11, %ymm10, %ymm10
-    vpxor   %ymm10, %ymm9, %ymm10
+    vpaddd  \h, %ymm0, %ymm0
+    vpaddd  %ymm1, %ymm0, %ymm0
+    vpaddd  .Lavx2_kb+\ko(%rip), %ymm0, %ymm0
+    vpaddd  \w, %ymm0, %ymm0              /* T1 */
 
-    vpand   \\b, \\a, %ymm11
-    vpxor   \\b, \\a, %ymm12
-    vpand   \\c, %ymm12, %ymm12
-    vpxor   %ymm12, %ymm11, %ymm11
-    vpaddd  %ymm11, %ymm10, %ymm9
+    vpsrld  $2, \a, %ymm1
+    vpslld  $30, \a, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpsrld  $13, \a, %ymm2
+    vpslld  $19, \a, %ymm3
+    vpor    %ymm3, %ymm2, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1
+    vpsrld  $22, \a, %ymm2
+    vpslld  $10, \a, %ymm3
+    vpor    %ymm3, %ymm2, %ymm2
+    vpxor   %ymm2, %ymm1, %ymm1           /* S0(a) */
 
-    vpaddd  %ymm9, %ymm8, \\h
-    vpaddd  %ymm8, \\d, \\d
-.endm
+    vpxor   \a, \b, %ymm2
+    vpand   \c, %ymm2, %ymm2
+    vpand   \a, \b, %ymm3
+    vpxor   %ymm3, %ymm2, %ymm2
+    vpaddd  %ymm2, %ymm1, %ymm1           /* T2 = S0 + Maj */
 
-/* Build one message word across the eight lanes. */
-.macro LOADW off, woff
-    movl    \\off+0(%rsi), %eax
-    bswap   %eax
-    vmovd   %eax, %xmm8
-    movl    \\off+64(%rsi), %eax
-    bswap   %eax
-    vpinsrd $1, %eax, %xmm8, %xmm8
-    movl    \\off+128(%rsi), %eax
-    bswap   %eax
-    vpinsrd $2, %eax, %xmm8, %xmm8
-    movl    \\off+192(%rsi), %eax
-    bswap   %eax
-    vpinsrd $3, %eax, %xmm8, %xmm8
-    movl    \\off+256(%rsi), %eax
-    bswap   %eax
-    vmovd   %eax, %xmm9
-    movl    \\off+320(%rsi), %eax
-    bswap   %eax
-    vpinsrd $1, %eax, %xmm9, %xmm9
-    movl    \\off+384(%rsi), %eax
-    bswap   %eax
-    vpinsrd $2, %eax, %xmm9, %xmm9
-    movl    \\off+448(%rsi), %eax
-    bswap   %eax
-    vpinsrd $3, %eax, %xmm9, %xmm9
-    vinserti128 $1, %xmm9, %ymm8, %ymm8
-    vmovdqa %ymm8, \\woff(%rsp)
+    vpaddd  %ymm0, \d, \d                 /* new e */
+    vpaddd  %ymm1, %ymm0, \h              /* new a */
 .endm
 
 sha256_compress8_avx2:
     pushq   %rbp
     movq    %rsp, %rbp
     andq    $-32, %rsp
-    subq    $2112, %rsp
+    subq    $512, %rsp
 """
 
 
@@ -187,71 +173,96 @@ def emit_k() -> str:
     return "\n".join(lines)
 
 
-def emit_loadw() -> str:
-    lines = []
-    for i in range(16):
-        lines.append(f"    LOADW {4 * i}, {32 * i}")
+def emit_rodata() -> str:
+    lines = [
+        "    .section .rodata",
+        "    .align 32",
+        ".Lavx2_kb:",
+        emit_k(),
+        "",
+        "    .align 32",
+        ".Lavx2_bswap:",
+        "    .byte 3,2,1,0,7,6,5,4,11,10,9,8,15,14,13,12",
+        "    .byte 3,2,1,0,7,6,5,4,11,10,9,8,15,14,13,12",
+    ]
     return "\n".join(lines)
 
 
-def emit_sched() -> str:
-    return "\n".join(f"    SCHED {i}" for i in range(16, 64))
-
-
-def emit_state_init() -> str:
-    lines = []
+def emit_body() -> str:
+    lines = ["    vmovdqa .Lavx2_bswap(%rip), %ymm6"]
     for i in range(8):
-        lines.append(f"    vmovd   {4 * i}(%rdi), %xmm8")
-        lines.append(f"    vpbroadcastd %xmm8, %ymm{i}")
-    return "\n".join(lines)
-
-
-def emit_rounds() -> str:
-    lines = []
+        lines.append(f"    vmovd   {4 * i}(%rdi), %xmm0")
+        lines.append(f"    vpbroadcastd %xmm0, %ymm{8 + i}")
     for k in range(64):
-        regs = [f"%ymm{((i - k) % 8)}" for i in range(8)]
-        lines.append(
-            f"    ROUND {','.join(regs)},{32 * k},{32 * k}"
-        )
+        regs = [f"%ymm{8 + ((i - k) % 8)}" for i in range(8)]
+        if k < 16:
+            lines.append(f"    LOADW {4 * k}")
+            lines.append(f"    vmovdqa %ymm7, {32 * k}(%rsp)")
+        else:
+            w16 = ((k - 16) & 15) * 32
+            w15 = ((k - 15) & 15) * 32
+            w7 = ((k - 7) & 15) * 32
+            w2 = ((k - 2) & 15) * 32
+            dst = (k & 15) * 32
+            lines.append(f"    SCHED {w16},{w15},{w7},{w2},{dst}")
+        args = ",".join(regs + ["%ymm7", str(32 * k)])
+        lines.append(f"    ROUND {args}")
+    for i in range(8):
+        lines.append(f"    vmovd   {4 * i}(%rdi), %xmm0")
+        lines.append(f"    vpbroadcastd %xmm0, %ymm0")
+        lines.append(f"    vpaddd  %ymm0, %ymm{8 + i}, %ymm{8 + i}")
     return "\n".join(lines)
 
 
 def emit_epilogue() -> str:
-    out = ["""
-    /* Add the prefix midstate and write the eight lane digests. */
-    vmovd   0(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm0, %ymm0
-    vmovd   4(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm1, %ymm1
-    vmovd   8(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm2, %ymm2
-    vmovd   12(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm3, %ymm3
-    vmovd   16(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm4, %ymm4
-    vmovd   20(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm5, %ymm5
-    vmovd   24(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm6, %ymm6
-    vmovd   28(%rdi), %xmm8
-    vpbroadcastd %xmm8, %ymm8
-    vpaddd  %ymm8, %ymm7, %ymm7
-"""]
-    # spill each word vector and write big-endian dwords per lane
-    for i in range(8):
-        out.append(f"    vmovdqa %ymm{i}, 2048(%rsp)")
-        for lane in range(8):
-            out.append(f"    movl    {2048 + 4 * lane}(%rsp), %eax")
-            out.append("    bswap   %eax")
-            out.append(f"    movl    %eax, {32 * lane + 4 * i}(%rdx)")
-    out.append("""
+    return r"""
+    /* 8x8 dword transpose of the final state (ymm8..ymm15) into lanes. */
+    vpunpckldq %ymm9, %ymm8, %ymm0
+    vpunpckhdq %ymm9, %ymm8, %ymm1
+    vpunpckldq %ymm11, %ymm10, %ymm2
+    vpunpckhdq %ymm11, %ymm10, %ymm3
+    vpunpckldq %ymm13, %ymm12, %ymm4
+    vpunpckhdq %ymm13, %ymm12, %ymm5
+    vpunpckldq %ymm15, %ymm14, %ymm6
+    vpunpckhdq %ymm15, %ymm14, %ymm7
+
+    vpunpcklqdq %ymm2, %ymm0, %ymm8
+    vpunpckhqdq %ymm2, %ymm0, %ymm9
+    vpunpcklqdq %ymm3, %ymm1, %ymm10
+    vpunpckhqdq %ymm3, %ymm1, %ymm11
+    vpunpcklqdq %ymm6, %ymm4, %ymm12
+    vpunpckhqdq %ymm6, %ymm4, %ymm13
+    vpunpcklqdq %ymm7, %ymm5, %ymm14
+    vpunpckhqdq %ymm7, %ymm5, %ymm15
+
+    vperm2i128 $0x20, %ymm12, %ymm8, %ymm0
+    vperm2i128 $0x31, %ymm12, %ymm8, %ymm4
+    vperm2i128 $0x20, %ymm13, %ymm9, %ymm1
+    vperm2i128 $0x31, %ymm13, %ymm9, %ymm5
+    vperm2i128 $0x20, %ymm14, %ymm10, %ymm2
+    vperm2i128 $0x31, %ymm14, %ymm10, %ymm6
+    vperm2i128 $0x20, %ymm15, %ymm11, %ymm3
+    vperm2i128 $0x31, %ymm15, %ymm11, %ymm7
+
+    vmovdqa .Lavx2_bswap(%rip), %ymm8
+    vpshufb %ymm8, %ymm0, %ymm0
+    vpshufb %ymm8, %ymm1, %ymm1
+    vpshufb %ymm8, %ymm2, %ymm2
+    vpshufb %ymm8, %ymm3, %ymm3
+    vpshufb %ymm8, %ymm4, %ymm4
+    vpshufb %ymm8, %ymm5, %ymm5
+    vpshufb %ymm8, %ymm6, %ymm6
+    vpshufb %ymm8, %ymm7, %ymm7
+
+    vmovdqu %ymm0, 0(%rdx)
+    vmovdqu %ymm1, 32(%rdx)
+    vmovdqu %ymm2, 64(%rdx)
+    vmovdqu %ymm3, 96(%rdx)
+    vmovdqu %ymm4, 128(%rdx)
+    vmovdqu %ymm5, 160(%rdx)
+    vmovdqu %ymm6, 192(%rdx)
+    vmovdqu %ymm7, 224(%rdx)
+
     movq    %rbp, %rsp
     popq    %rbp
     vzeroupper
@@ -259,18 +270,19 @@ def emit_epilogue() -> str:
     .size sha256_compress8_avx2, .-sha256_compress8_avx2
 
     .section .note.GNU-stack,"",@progbits
-""")
-    return "\n".join(out)
+"""
 
 
 def main() -> None:
-    parts = [HEADER, emit_k(), PROLOGUE, emit_loadw(), "\n    /* message schedule */",
-             emit_sched(), "\n    /* initial state */", emit_state_init(),
-             "\n    /* 64 rounds, register roles rotated */",
-             emit_rounds(), emit_epilogue()]
+    text = "\n".join([
+        HEADER,
+        emit_rodata(),
+        PROLOGUE,
+        emit_body(),
+        emit_epilogue(),
+    ])
     out = Path(__file__).resolve().parent.parent / "src" / "cpu" / "x64" / "avx2.s"
-    with open(out, "w") as f:
-        f.write("\n".join(parts))
+    out.write_text(text)
     print(f"wrote {out}")
 
 

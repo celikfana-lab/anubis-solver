@@ -183,8 +183,8 @@ def main():
             print("   %-10s %s" % (label, "yes" if cpu.get(k) else "no"))
         print("   best SHA-256 path: %s" % {
             "avx512": "src/cpu/x64/avx512.s (16-way)",
-            "avx2": ("src/cpu/x64/shani.s (SHA-NI, 1 way) + src/cpu/x64/avx2.s"
-                     if cpu.get("sha_ni") else "src/cpu/x64/avx2.s"),
+            "avx2": ("src/cpu/x64/shani.s (SHA-NI, 8-way multi-buffer)"
+                     if cpu.get("sha_ni") else "src/cpu/x64/avx2.s (8-way)"),
             "portable": "portable C"}[cpu["simd"]])
     else:
         for k, label in [("neon", "NEON/ASIMD"), ("sha2", "SHA-2"), ("sve", "SVE")]:

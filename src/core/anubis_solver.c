@@ -59,10 +59,12 @@
  *   src/cpu/x64/avx2.s   — sha256_compress8_avx2(), eight candidate messages
  *                           in one SHA-256 compression (one __m256i holds the
  *                           same word of 8 messages)
- *   src/cpu/x64/shani.s  — sha256_block_shani(), one block via the Intel SHA
- *                           extension
- * Runtime dispatch picks SHA-NI for single-block hashing and AVX2 for the
- * 8-way batch, falling back to portable C. ANUBIS_NO_AVX2=1 /
+ *   src/cpu/x64/shani.s  — sha256_block_shani() for one block and
+ *                           sha256_compress8_shani() for four interleaved
+ *                           SHA-NI pairs (eight candidates per call)
+ * Runtime dispatch picks AVX-512 for 16-lane batches, then SHA-NI multi-buffer
+ * or AVX2 for 8-lane batches, and SHA-NI for single-block hashing, falling
+ * back to portable C. ANUBIS_NO_AVX512=1, ANUBIS_NO_AVX2=1 or
  * ANUBIS_NO_SHANI=1 force the lower paths for A/B measurements.
  *
  * Build:  make            (see Makefile)
@@ -964,6 +966,9 @@ static void sha256_compress_scalar(uint32_t h[8], const uint8_t block[64]) {
 #if defined(__x86_64__) && !defined(_WIN32) && (defined(__GNUC__) || defined(__clang__))
 #define ANUBIS_HAVE_SHANI_ASM 1
 extern void sha256_block_shani(uint32_t state[8], const uint8_t block[64]);
+extern void sha256_compress8_shani(const uint32_t mid[8],
+                                   const uint8_t tails[8][64],
+                                   uint8_t out[8][32]);
 
 static int sha_ni_available(void) {
     static int cached = -1;
@@ -977,6 +982,10 @@ static int sha_ni_available(void) {
         }
     }
     return cached;
+}
+
+static int anubis_shani_batch_available(void) {
+    return sha_ni_available();
 }
 #endif
 
@@ -1573,6 +1582,11 @@ static int anubis_batch_lanes(void) {
     if (anubis_avx512_available()) {
         return 16;
     }
+#if defined(ANUBIS_HAVE_SHANI_ASM)
+    if (anubis_shani_batch_available()) {
+        return 8;
+    }
+#endif
     if (anubis_avx2_available()) {
         return 8;
     }
@@ -1586,7 +1600,15 @@ static int anubis_batch_lanes(void) {
 
 static const char *anubis_batch_name(int lanes) {
 #if defined(ANUBIS_HAVE_AVX2)
-    return lanes == 16 ? "avx512" : lanes == 8 ? "avx2" : "cpu";
+    if (lanes == 16) {
+        return "avx512";
+    }
+#if defined(ANUBIS_HAVE_SHANI_ASM)
+    if (lanes == 8 && anubis_shani_batch_available()) {
+        return "shani";
+    }
+#endif
+    return lanes == 8 ? "avx2" : "cpu";
 #elif defined(__aarch64__) && defined(ANUBIS_HAVE_SVE2_ASM)
     return lanes ? "sve2" : "cpu";
 #else
@@ -1602,7 +1624,13 @@ static void sha256_compress_batch(const uint32_t mid[8],
 #if defined(ANUBIS_HAVE_AVX2)
     if (lanes == 16) {
         sha256_compress16_avx512(mid, (const uint8_t (*)[64])tails, out);
-    } else {
+    }
+#if defined(ANUBIS_HAVE_SHANI_ASM)
+    else if (anubis_shani_batch_available()) {
+        sha256_compress8_shani(mid, (const uint8_t (*)[64])tails, out);
+    }
+#endif
+    else {
         sha256_compress8_avx2(mid, (const uint8_t (*)[64])tails, out);
     }
 #elif defined(__aarch64__) && defined(ANUBIS_HAVE_SVE2_ASM)
@@ -5008,13 +5036,19 @@ int anubis_sha256_midstate(const char *data, size_t len, uint32_t out[8]) {
     return ANUBIS_OK;
 }
 
-/* Native SHA-256 batch width: 16 (AVX-512), 8 (AVX2) or 0 (scalar). */
+/* Native SHA-256 batch width: 16 (AVX-512), 8 (SHA-NI multi-buffer or AVX2)
+ * or 0 (scalar). */
 ANUBIS_EXPORT
 int anubis_batch_width(void) {
 #if defined(__x86_64__)
     if (anubis_avx512_available()) {
         return 16;
     }
+#if defined(ANUBIS_HAVE_SHANI_ASM)
+    if (anubis_shani_batch_available()) {
+        return 8;
+    }
+#endif
     if (anubis_avx2_available()) {
         return 8;
     }

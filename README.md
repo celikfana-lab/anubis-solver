@@ -689,7 +689,7 @@ anubis-solver build configuration
    AVX-512F   no
    SHA-NI     yes
    ...
-   best SHA-256 path: src/cpu/x64/shani.s (SHA-NI, 1 way) + src/cpu/x64/avx2.s
+   best SHA-256 path: src/cpu/x64/shani.s (SHA-NI, 8-way multi-buffer)
 ==================================================================
 wrote config.mk
 ```
@@ -1668,24 +1668,38 @@ python3 examples/gpu.py --solve
 
 Per-tier and per-version timings: **[SPEED.md](SPEED.md)**. Difficulty 6
 (`git.ffmpeg.org`'s setting, ~16.7M hashes expected), one pinned core of an
-i7-1260P:
+i7-1260P with CPU boost enabled (AVX2 + SHA-NI, no AVX-512), 2026-12-20:
 
-| path | `fast` | `sha256` (bits 20) |
+| path | `fast` d6 | `sha256` bits 20 |
 |---|---:|---:|
-| portable C | 1.56 MH/s | 1.90 MH/s |
-| `shani.s` only | 5.57 MH/s | 5.65 MH/s |
-| `avx2.s` + C scalar | 7.27 MH/s | — |
-| `avx2.s` + `shani.s` | **7.51 MH/s** | **6.80 MH/s** |
-| `avx512.s` (16-way) | 18.5 MH/s | 25.1 MH/s |
+| portable C | 3.95 MH/s | 3.96 MH/s |
+| AVX2 8-way (SHA-NI disabled) | 19.0 MH/s | 4.38 MH/s† |
+| SHA-NI 8-way multi-buffer (default) | **27.6 MH/s** | **16.0 MH/s†** |
 
-- `avx2.s`: eight candidate messages per SHA-256 compression (the nonce walk
-  shares message length/padding); `avx512.s` does sixteen, with the schedule
-  kept in registers and `vpternlogd` for XOR3.
-- `shani.s`: Intel SHA extensions for single-block hashing; used for `verify_*`
-  and when a batch cannot form.
-- Dispatch on x86-64: AVX-512 16-way → AVX2 8-way → SHA-NI → portable C; on
-  AArch64: ARMv8 SHA-2 → C. `ANUBIS_NO_AVX2`, `ANUBIS_NO_SHANI`,
-  `ANUBIS_NO_AVX512`, `ANUBIS_NO_NEON` force lower paths for A/B tests.
+† The 32-byte random WASM payload is not batch-eligible, so `sha256` runs the
+single-block path: SHA-NI for the default row, scalar C for the AVX2 row.
+The `fast` rows use the 8-way batch kernels. On an AVX-512 Xeon (no SHA-NI)
+the 16-way `avx512.s` kernel measured 18.5 MH/s `fast` and 25.1 MH/s
+`sha256` bits 24.
+
+Kernel microbenchmarks against OpenSSL's generated assembly (per block, one
+core, boosted, median of six alternating warmed trials): SHA-NI single 28.1 vs
+28.3 ns, SHA-NI 8-way multi 23.8 vs 24.3 ns, and AVX2 8-way 37.2 vs 36.7 ns.
+The new SHA-NI multi-buffer kernel is 1.56x faster than our AVX2 8-way kernel
+on this CPU.
+
+- `shani.s`: Intel SHA extensions. One block for `verify_*`, prefix hashing and
+  non-batch tails; an 8-way multi-buffer kernel interleaves four pairs of
+  independent SHA-256 states for batch candidates.
+- `avx2.s`: eight candidate messages per SHA-256 compression, using `vpshufb`
+  for message endianness, a 16-word schedule ring interleaved with the rounds,
+  `vpandn`/`vpand` Ch, and a vector 8x8 final-state transpose. `avx512.s` does
+  sixteen lanes with `vprord` and register-resident schedule/`vpternlogd`.
+- Dispatch on x86-64: AVX-512 16-way → SHA-NI 8-way multi-buffer → AVX2 8-way
+  → portable C; on AArch64: ARMv8 SHA-2 → C. `ANUBIS_NO_AVX512`,
+  `ANUBIS_NO_SHANI`, `ANUBIS_NO_AVX2`, `ANUBIS_NO_NEON` force lower paths for
+  A/B tests (setting both `ANUBIS_NO_SHANI=1` and `ANUBIS_NO_AVX2=1` reaches
+  portable C on a non-AVX-512 x86 host).
 
 Expected time by tier (one core): `fast`/`slow` light 0.1 ms, medium ~10 ms,
 hard ~2 s; `sha256` similar; `hashx` 0.2 ms / 15 ms / 294 ms; `argon2id`

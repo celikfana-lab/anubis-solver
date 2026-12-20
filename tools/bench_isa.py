@@ -4,8 +4,8 @@
     python3 tools/bench_isa.py
 
 Each row runs in its own process because the dispatch caches its choice on
-first use. Modes, fastest to slowest expected: AVX-512 16-way, AVX2 8-way,
-SHA-NI single block, portable C. Digests are verified against hashlib in
+first use. Modes, fastest to slowest expected: AVX-512 16-way, SHA-NI 8-way
+multi-buffer, AVX2 8-way, portable C. Digests are verified against hashlib in
 tools/bench_avx512.py, which this script drives.
 """
 
@@ -22,8 +22,8 @@ BENCH = ROOT / "tools" / "bench_avx512.py"
 
 MODES = [
     ("AVX-512 16-way", {}),
-    ("AVX2 8-way", {"ANUBIS_NO_AVX512": "1"}),
-    ("SHA-NI scalar", {"ANUBIS_NO_AVX512": "1", "ANUBIS_NO_AVX2": "1"}),
+    ("SHA-NI 8-way", {"ANUBIS_NO_AVX512": "1"}),
+    ("AVX2 8-way", {"ANUBIS_NO_AVX512": "1", "ANUBIS_NO_SHANI": "1"}),
     ("portable C", {"ANUBIS_NO_AVX512": "1", "ANUBIS_NO_AVX2": "1",
                     "ANUBIS_NO_SHANI": "1"}),
 ]

@@ -53,12 +53,8 @@ def strip_header(text: str) -> str:
 
 
 def build_avx2(gen) -> str:
-    parts = ["    .section .rodata\n    .align 32\n.Lavx2_kb:\n", gen.emit_k(),
-             gen.PROLOGUE, gen.emit_loadw(),
-             "\n    /* message schedule */", gen.emit_sched(),
-             "\n    /* initial state */", gen.emit_state_init(),
-             "\n    /* 64 rounds, register roles rotated */",
-             gen.emit_rounds(), gen.emit_epilogue()]
+    parts = [gen.emit_rodata(), gen.PROLOGUE, gen.emit_body(),
+             gen.emit_epilogue()]
     body = "\n".join(parts)
     return body.replace("sha256_compress8_avx2", "meatrider_compress8_avx2")
 
@@ -76,8 +72,9 @@ def build_avx512(gen) -> str:
 
 def build_shani() -> str:
     src = (ROOT / "src" / "cpu" / "x64" / "shani.s").read_text()
-    return strip_header(src).replace("sha256_block_shani",
-                                     "meatrider_block_shani")
+    return (strip_header(src)
+            .replace("sha256_block_shani", "meatrider_block_shani")
+            .replace("sha256_compress8_shani", "meatrider_compress8_shani"))
 
 
 HEADER_AVX2 = """\

@@ -112,6 +112,16 @@ sustained 5 seconds (237.3 kH/s when `BENCH` reads the full digest), 8.3x the
 44.7 kH/s software fallback; a live difficulty-16 solve is hashlib-verified.
 [SPEED.md](SPEED.md) has the tier table and the register-endianness note.
 
+And **`src/dreambox/`** is a 2004 Dream Multimedia DM500-S: a freestanding
+PowerPC 405 binary that stops the Gemini/Enigma GUI, takes over the 720x576
+8bpp vulcanfb with the PS1 port's text screen, and listens on TCP with the
+ESP32-S3 line protocol so a Python script can send a challenge and receive the
+nonce and response back. The on-screen solving panel has hashes, rate, average,
+elapsed, ETA and the progress bar; `SCAN <hex> <bits> [start] [id]` is the
+one-line request. The portable C core does **59.3 kH/s** on the 252 MHz PPC 405
+(five 5 s difficulty-32 scans, about 4,250 cycles per digest); the PS1
+difficulty-12 vector and a difficulty-18 solve are hashlib-verified.
+
 And **`src/nintendo/3ds/`** is the Old 3DS family (Old 3DS, Old 3DS XL, 2DS), built like GodMode9 rather than like a homebrew
 app: one FIRM, two freestanding images, no libctru and no Luma. The ARM9
 drives the SHA block at `0x1000A000` and verifies hits with the portable core;
@@ -786,6 +796,12 @@ src/espressif/s3/          the solver on an ESP32-S3: ESP-IDF, UART line
                            protocol, the SHA accelerator in Typical SHA mode,
                            progress logs and the full solved challenge; see
                            src/espressif/s3/README.md
+src/dreambox/              the solver on a Dream Multimedia DM500-S: stops the
+                           Gemini/Enigma GUI, takes over the 720x576 8bpp
+                           vulcanfb with the PS1 text UI, and serves the
+                           ESP32-S3 line protocol over TCP (Python client);
+                           freestanding PPC 405 build; see
+                           src/dreambox/README.md
 src/nintendo/3ds/          the solver on a Nintendo 3DS as a bare-metal FIRM
                            (GodMode9-style): ARM9 drives the 0x1000A000 SHA
                            engine, ARM11 runs the LCD/PDC UI and the software

@@ -50,6 +50,7 @@ between algorithms is what matters.
 | solver as raw CPython 3.15 bytecode (`src/python`) | **~111 k/s** 64-lane `sha256` solve, 3.2 k/s `fast`, 3.0 k/s `hashx`, 0.81 k/s `meatrider`, ~0.05/s `argon2id` | hand-assembled 3.15 bytecode (26 base opcodes, correct cache slots); same source compiled by CPython measured at parity — see [raw CPython 3.15 bytecode](#raw-cpython-315-bytecode-the-same-source-without-the-compiler) |
 | `sha256` (PlayStation 1, 33 MHz MIPS R3000A) | **3.8 k/s** | real PAL console, 2 MB RAM, one 64-byte block per candidate; see [SHA-256 on a PlayStation 1](#sha256-on-a-playstation-1-the-slow-end-with-a-controller) |
 | `sha256` (DuckStation, software renderer) | 4.6 k/s | the same binary in an emulator: **20% faster than the console**, because the number is host-bound |
+| `sha256` (Dream Multimedia DM500-S, PowerPC 405, software) | **59.3 kH/s** | 252 MHz STBx25xx, 32 MB RAM, 720x576 8bpp vulcanfb; five 5 s difficulty-32 TCP scans after a 3 s warm-up; see [SHA-256 on a Dream Multimedia DM500-S](#sha256-on-a-dream-multimedia-dm500-s) |
 | `sha256` (ESP32-S3, SHA accelerator, H0-only scan) | **372.5 k/s** | 240 MHz LX7 + the S3 SHA block engine, one 64-byte block per candidate; 237.3 k/s when the full digest is read. See [SHA-256 on an ESP32-S3](#sha256-on-an-esp32-s3-the-one-block-hardware-engine) |
 | `meatrider` (native, one core) | ~0.91 M/s | SHA-256d over an 80-byte Bitcoin header: two compressions per hash, no SHA-NI path |
 | `meatrider` (WASM) | ~1.04 M/s | the same `src/meatrider/meatrider.c`, compiled for wasm32 |
@@ -1590,6 +1591,46 @@ response table for difficulties 1..32, refusing to report a pass it did not earn
 ```bash
 cd src/sony/ps2 && make hosttest       # the scalar core's known-answer vectors, on this machine
 cd src/sony/ps2 && make hosttest-mmi   # the MMI wrapper + the generated asm in a 128-bit model
+```
+
+## SHA-256 on a Dream Multimedia DM500-S
+
+The port lives in [`src/dreambox/`](src/dreambox/). It is a 2004 satellite
+receiver, not a general-purpose computer: a freestanding PowerPC 405 binary
+stops the Gemini/Enigma GUI, takes over the 720x576 8bpp vulcanfb with the PS1
+port's screen, and serves the ESP32-S3 line protocol over TCP so a Python
+client can send a challenge and receive the nonce and response.
+
+| | |
+|---|---:|
+| SoC | IBM STBx25xx, PowerPC 405, 252 MHz (PLB 63 MHz) |
+| RAM / flash | 32 MB / 8 MB |
+| OS | Linux 2.6.9, Gemini 4.20; the solver is static and freestanding |
+| display | vulcanfb 720x576, 8bpp pseudocolor |
+| benchmark | six TCP `SCAN` runs at difficulty 32; the first 3 s warm-up is discarded; each counted run held the scanner for 5 s |
+| rate | **59.30 kH/s mean**, 59.32 kH/s median, 59.22-59.34 kH/s range |
+| efficiency | ~4,250 cycles per 64-byte-block digest at 252 MHz |
+| implementation | portable C `sha256_soft`, one 64-byte block per nonce, no SHA extension, GPU or SIMD |
+| known-answer | PS1 d12 vector -> nonce 1206 and the expected response; a d18 solve -> nonce 91880; both match `hashlib` |
+
+The five counted runs took 293,888 / 290,816 / 292,864 / 291,840 / 303,104
+tries in 4.953 / 4.911 / 4.937 / 4.923 / 5.108 s. The rate is flat to about
+0.2% across the trials. Do not quote the server's per-250 ms `rate_hs` field
+as the benchmark: it aliases the 1024-hash batch against the millisecond clock,
+so its samples jump between roughly 64 kH/s, 68 kH/s and lower values.
+`tries * 1000 / elapsed_ms` over the run is the stable number.
+
+At 59.3 kH/s the mean times are 0.07 s at difficulty 12, 1.1 s at 16, 17.7 s
+at 20, 4m43s at 24, and 20.1 h at 32. That is 15.6x the PS1's 3.8 kH/s and a
+little over 2x its cycles-per-hash efficiency, on a 252 MHz PowerPC 405 with
+no SHA extension.
+
+Reproduce with [`src/dreambox/benchmark.py`](src/dreambox/benchmark.py) while
+the solver is running on the box:
+
+```bash
+cd src/dreambox
+python3 benchmark.py --host 192.168.1.64
 ```
 
 ## SHA-256 on an ESP32-S3 (the one-block hardware engine)

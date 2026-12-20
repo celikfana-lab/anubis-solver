@@ -4,6 +4,9 @@ Language support for **HASS** (Human-readable Turing SM75 SASS) in VS Code,
 VSCodium, Cursor and other VS Code-compatible editors. This extension is plain
 JavaScript/JSON with no runtime dependencies and no build step.
 
+For a short, example-driven guide to writing HASS, see
+[../WRITING_HASS.md](../WRITING_HASS.md).
+
 ## Features
 
 - **Syntax highlighting** for `.s` and `.hass` files:

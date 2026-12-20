@@ -6,6 +6,10 @@ assembler: it parses the instructions, encodes the 128-bit Turing instruction
 words, resolves labels, packs control codes, and writes the cubin ELF itself.
 No Python interpreter, `ptxas`, or `nvdisasm` is used at assembly time.
 
+New to HASS? Start with the short developer guide:
+[WRITING_HASS.md](WRITING_HASS.md).  This README is the full reference for
+directives, operands, control codes and instruction coverage.
+
 ## Quick start
 
 ```sh

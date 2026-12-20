@@ -45,6 +45,11 @@ algorithm, and the selectors let you pin a different one. The native host owns
 the same `~/.config/anubis-solver/backends.json` the CLI uses, so the panel and
 `python3 anubis_solver.py` agree on the choice.
 
+`i915` (the raw Intel gen12lp backend) is selectable for `fast`, `sha256` and
+`hashx`. For `hashx` it runs the runtime JIT. On an Iris Xe **Benchmark & use
+fastest** still chooses the CPU for HashX, so pin `i915` manually in the selector
+to compare the raw-i915 JIT against the CPU, Vulkan and the in-page wasm JIT.
+
 While it works, the page carries the repository's anti-anti-AI mascot in place
 of Anubis's art and the headline **Hijacked Anubis** (one page in a thousand
 gets `mascot/deepseek-chan.webp` and *"what is the point of life? to like and
@@ -434,7 +439,7 @@ anubis-solver                    hashx · difficulty 26
 ```
 
 The engine name is the kernel that actually answered — `avx512`, `avx2`, `cpu`,
-`cuda`, `vulkan`, `opencl`, `levelzero`, `tpu`, `hashx`, `argon2id` or
+`cuda`, `i915`, `vulkan`, `opencl`, `levelzero`, `tpu`, `hashx`, `argon2id` or
 `meatrider` — reported by the library through `anubis_active_kernel()`, so it
 says what ran rather than what is installed. The rate comes from a calibration
 probe a few bits below the real difficulty, and the bar is `elapsed / estimate`;

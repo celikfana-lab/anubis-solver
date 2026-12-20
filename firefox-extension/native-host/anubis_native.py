@@ -145,7 +145,7 @@ def _engine_hint(solver) -> str:
         available = solver.backends()
     except Exception:
         return solver.active_kernel()
-    for name in ("cuda", "levelzero", "vulkan", "opencl"):
+    for name in ("cuda", "i915", "levelzero", "vulkan", "opencl"):
         if name in available:
             return name
     return "cpu"

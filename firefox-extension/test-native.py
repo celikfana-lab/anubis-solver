@@ -38,7 +38,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import urllib.request
 
@@ -343,10 +343,17 @@ def main() -> int:
                     "id": chal["id"],
                     "response": solved["response"],
                     "nonce": solved["nonce"],
-                    "redir": "/",
+                    # Anubis binds the challenge to the page it was issued
+                    # for; a subpath challenge must redirect back to that page.
+                    "redir": base,
                     "elapsedTime": max(1, round(solved.get("elapsedMs", 1))),
                 })
-                pass_url = base.rstrip("/") + "/.within.website/x/cmd/anubis/api/pass-challenge?" + query
+                # The pass-challenge endpoint lives at the origin root even when
+                # the challenge itself was served from a site subpath (for
+                # example /hashx/ or /sha256/ on the local challenge host).
+                parts = urlsplit(base)
+                origin = f"{parts.scheme}://{parts.netloc}"
+                pass_url = origin + "/.within.website/x/cmd/anubis/api/pass-challenge?" + query
                 opener.open(pass_url, timeout=10).read()
                 page = opener.open(base, timeout=10).read().decode()
                 check("the server let the native solve through", "PAST THE WALL" in page,

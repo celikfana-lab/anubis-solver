@@ -120,10 +120,10 @@
   // started from `python3 anubis_solver.py` agree on which backend to use.
   const ALGORITHMS = ["fast", "sha256", "argon2id", "hashx", "meatrider"];
   const BACKENDS = {
-    fast: ["cuda", "levelzero", "vulkan", "opencl", "cpu"],
-    sha256: ["cuda", "levelzero", "vulkan", "opencl", "tpu", "ptx", "cpu"],
+    fast: ["cuda", "i915", "levelzero", "vulkan", "opencl", "cpu"],
+    sha256: ["cuda", "i915", "levelzero", "vulkan", "opencl", "tpu", "ptx", "cpu"],
     argon2id: ["cuda", "levelzero", "vulkan", "cpu"],
-    hashx: ["cuda", "levelzero", "vulkan", "ptx", "cpu"],
+    hashx: ["cuda", "i915", "levelzero", "vulkan", "ptx", "cpu"],
     meatrider: ["cpu", "shani", "avx2", "avx512", "opencl", "vulkan", "levelzero", "cuda", "tpu"],
   };
   let backendRates = null;   // last benchmark: {alg: [{backend, ok, rate}]}

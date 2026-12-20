@@ -5072,12 +5072,12 @@ int anubis_sha256_hex(const char *data, size_t len, char *out_hex) {
 
 ANUBIS_EXPORT
 const char *anubis_solver_version(void) {
-    return "2.100";
+    return "2.105";
 }
 
 ANUBIS_EXPORT
 const char *anubis_solver_codename(void) {
-    return "AnswerCorrectlyAnswerMepleaseYouAreMyFriendArentYouContempt?2.0";
+    return "SometimesYouKillYourTeacherAndTheyFindYourSemenInHerStomach";
 }
 
 /* The sentence the chip answers with when BAR0 0x0FC is probed, kept here

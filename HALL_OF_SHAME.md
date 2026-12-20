@@ -724,3 +724,55 @@ recovered control flow and constants.
 The longer version, with every measurement and every failed idea, is
 [`SPEED.md`](SPEED.md); the readable version is
 [`web/mistakes.html`](web/mistakes.html).
+
+---
+
+## Appendix: something Intel Xe Iaos will really enjoy
+
+**The AI receipts Xe published under Xe's own name.** This is the petty part. It
+is not needed for any argument above, and every item below is public. Checked on
+**2026-12-20**: GitHub lists 252 public repositories under
+[`Xe`](https://github.com/Xe), and these are the ones whose own descriptions,
+commits, or file trees are about AI agents:
+
+| Public repo | Xe's description | What is actually there |
+| --- | --- | --- |
+| [`Xe/wowaddons`](https://github.com/Xe/wowaddons) | “My vibe coded AI slop addons for WoW Forever” | One `XIVCommands` Lua addon, added in the repo's initial commit (2026-11-10). |
+| [`Xe/slop`](https://github.com/Xe/slop) | “AI slop utilities” | A `.gitignore` and a `LICENSE`. No utilities. |
+| [`Xe/venat`](https://github.com/Xe/venat) | “A personal AI agent” | A `.gitignore`, a `LICENSE`, and a one-line README. No agent. |
+| [`Xe/agents`](https://github.com/Xe/agents) | *(no description)* | A TypeScript agent project with `CLAUDE.md`, `agents/`, `connectors/`; commits include “feat: add basher agent backed by tigris agent shell” (2026-05-13). |
+| [`Xe/skills`](https://github.com/Xe/skills) | “Xe's agent skills” | GORM, templ, and HTMX agent skill packs. |
+| [`Xe/agent-plugins`](https://github.com/Xe/agent-plugins) | “My Claude Code plugins” | A Claude Code plugin marketplace: `xe-writing`, `xe-go`, `xe-templ`, `xe-design`. |
+| [`Xe/mimi2`](https://github.com/Xe/mimi2) | “The support agent Mimi” | A Python Discord agent. Commit [`9b878a2328`](https://github.com/Xe/mimi2/commit/9b878a2328) is authored by `copilot-swe-agent[bot]`; commit [`7eb59b93f5`](https://github.com/Xe/mimi2/commit/7eb59b93f5) is authored by `google-labs-jules[bot]`; both were merged by Xe. |
+| [`Xe/Friendly-AI-Reviewer`](https://github.com/Xe/Friendly-AI-Reviewer) | “A fork of the Friendly AI reviewer for /x/” | A fork of a tool advertised as creating “highly-customizable AI Reviews as PR comments.” |
+| [`Xe/copilot-test-trans-info`](https://github.com/Xe/copilot-test-trans-info) | “This is a test of Copilot” | A README that says “This is a test of Copilot.” |
+
+The blog says the same thing without needing a repo:
+
+- [2025-11-02, “Using Assisted-by commit footers instead of banning AI tools”](https://xeiaso.net/notes/2025/assisted-by-footer/):
+  Xe argues against a “blanket policy of no AI tools” because “it's trivial to
+  lie about not using them,” recommends `Assisted-by:` footers, and prefers
+  them to “having witch hunts trying to figure out who used what tool.” The
+  example footer is `Assisted-by: GLM 4.6 via Claude Code`, and the post ends:
+  “This post was edited with help from GPT-OSS 120b on a DGX Spark.”
+- [2026-01-11, “I made a simple agent for PR reviews. Don't use it.”](https://xeiaso.net/blog/2026/reviewbot/):
+  Xe says “My coworkers really like AI-powered code review tools” and “I
+  decided to see how easy it would be to develop my own AI-powered code review
+  bot.” The result is reviewbot, a ~350-line Go agent running GPT-OSS 120b via
+  llama.cpp on a DGX Spark, triggered by `/reviewbot`. The post's own example
+  prompt contains a commit message ending in
+  `Assisted-by: GLM 4.7 via Claude Code`. Xe's FAQ answer: “Does the world
+  really need another AI agent? Probably not!”
+- [2025-03-09, “Affording your AI chatbot friends”](https://xeiaso.net/talks/2025/ai-chatbot-friends/):
+  a talk about “the parts involved in a production-grade AI agent workload.”
+
+The policy note says the way to handle this is disclosure, not witch hunts.
+PR #2154's body already carried a visible “powered by DSH” badge and listed AI
+review findings; the response was “你是机器人还是人类？”, a request that “your
+human” apologise for spam, and the paragraph about the CCP. Meanwhile the same
+public profile carries a review agent, agent skills, Claude Code plugins, a
+support agent, a personal-agent repo, a fork of an AI PR reviewer, a Copilot test
+repo, and a repo that calls itself “vibe coded AI slop”.
+
+The rule is not “no AI agents.” It is “no AI agents without Xe's permission.”
+The word “permission” in the PR comment was doing a lot of work.

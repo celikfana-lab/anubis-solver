@@ -65,7 +65,8 @@
  * Runtime dispatch picks AVX-512 for 16-lane batches, then SHA-NI multi-buffer
  * or AVX2 for 8-lane batches, and SHA-NI for single-block hashing, falling
  * back to portable C. ANUBIS_NO_AVX512=1, ANUBIS_NO_AVX2=1 or
- * ANUBIS_NO_SHANI=1 force the lower paths for A/B measurements.
+ * ANUBIS_NO_SHANI=1 force the lower paths for A/B measurements;
+ * ANUBIS_USE_OPENSSL=1 replaces the CPU SHA-256 paths with OpenSSL.
  *
  * Build:  make            (see Makefile)
  * Test:   make check
@@ -79,6 +80,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+/* Optional OpenSSL SHA-256 backend for A/B comparisons. The build already
+ * links libcrypto; if its headers are available, ANUBIS_USE_OPENSSL=1 routes
+ * the CPU SHA-256 compression paths through OpenSSL's public
+ * SHA256_Transform() instead of our assembly. */
+#if !defined(_WIN32) && defined(__has_include)
+#if __has_include(<openssl/sha.h>)
+#define OPENSSL_SUPPRESS_DEPRECATED 1
+#include <openssl/sha.h>
+#define ANUBIS_HAVE_OPENSSL_SHA 1
+#endif
+#endif
 
 #if defined(__linux__)
 #include <sched.h>
@@ -925,6 +938,25 @@ static inline void store_be32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)v;
 }
 
+#ifdef ANUBIS_HAVE_OPENSSL_SHA
+static int anubis_use_openssl(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *on = getenv("ANUBIS_USE_OPENSSL");
+        cached = (on != NULL && on[0] != '\0' && on[0] != '0') ? 1 : 0;
+    }
+    return cached;
+}
+
+static void sha256_compress_openssl(uint32_t h[8], const uint8_t block[64]) {
+    SHA256_CTX c;
+    /* SHA256_Transform() only reads/writes the state words in h[]. */
+    memcpy(c.h, h, sizeof(c.h));
+    SHA256_Transform(&c, block);
+    memcpy(h, c.h, sizeof(c.h));
+}
+#endif
+
 static void sha256_compress_scalar(uint32_t h[8], const uint8_t block[64]) {
     uint32_t w[64];
     uint32_t a, b, c, d, e, f, g, hh;
@@ -1007,6 +1039,12 @@ static int arm_sha2_available(void) {
 #endif
 
 static void sha256_compress(uint32_t h[8], const uint8_t block[64]) {
+#ifdef ANUBIS_HAVE_OPENSSL_SHA
+    if (anubis_use_openssl()) {
+        sha256_compress_openssl(h, block);
+        return;
+    }
+#endif
 #ifdef ANUBIS_HAVE_SHANI_ASM
     if (sha_ni_available()) {
         sha256_block_shani(h, block);
@@ -1576,6 +1614,23 @@ static int anubis_sve2_available(void) {
 }
 #endif
 
+#ifdef ANUBIS_HAVE_OPENSSL_SHA
+static void sha256_compress_batch_openssl(const uint32_t mid[8],
+                                          const uint8_t tails[16][64],
+                                          uint8_t out[16][32], int lanes) {
+    int lane;
+    for (lane = 0; lane < lanes; lane++) {
+        SHA256_CTX c;
+        int i;
+        memcpy(c.h, mid, sizeof(c.h));
+        SHA256_Transform(&c, tails[lane]);
+        for (i = 0; i < 8; i++) {
+            store_be32(out[lane] + 4 * i, c.h[i]);
+        }
+    }
+}
+#endif
+
 /* Candidates per batch kernel call, 0 when the CPU has no usable batch path. */
 static int anubis_batch_lanes(void) {
 #if defined(ANUBIS_HAVE_AVX2)
@@ -1599,6 +1654,11 @@ static int anubis_batch_lanes(void) {
 }
 
 static const char *anubis_batch_name(int lanes) {
+#ifdef ANUBIS_HAVE_OPENSSL_SHA
+    if (anubis_use_openssl()) {
+        return "openssl";
+    }
+#endif
 #if defined(ANUBIS_HAVE_AVX2)
     if (lanes == 16) {
         return "avx512";
@@ -1621,6 +1681,12 @@ static const char *anubis_batch_name(int lanes) {
 static void sha256_compress_batch(const uint32_t mid[8],
                                   const uint8_t tails[16][64],
                                   uint8_t out[16][32], int lanes) {
+#ifdef ANUBIS_HAVE_OPENSSL_SHA
+    if (anubis_use_openssl()) {
+        sha256_compress_batch_openssl(mid, tails, out, lanes);
+        return;
+    }
+#endif
 #if defined(ANUBIS_HAVE_AVX2)
     if (lanes == 16) {
         sha256_compress16_avx512(mid, (const uint8_t (*)[64])tails, out);

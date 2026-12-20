@@ -87,22 +87,25 @@ regeneration and parity commands.
 |---|---|
 | `src/cpu/x64/avx2.s` | `sha256_compress8_avx2()`, eight candidates per compression |
 | `src/cpu/x64/avx512.s` | `sha256_compress16_avx512()`, sixteen |
-| `src/cpu/x64/shani.s` | `sha256_block_shani()`, one block via the Intel SHA extension |
+| `src/cpu/x64/shani.s` | `sha256_block_shani()` one block and `sha256_compress8_shani()` eight candidates, via the Intel SHA extension |
 | `src/cpu/arm/neon.s` | `sha256_block_neon()`, one block via ARMv8 SHA-2 (`sha256h`) |
 | `src/cpu/arm/sve2.s` | `sha256_compress_sve2()`, `svcntw()` candidates per compression |
 
 The x86-64 batched kernels and the SVE2 one hash N *independent* candidate
 messages that share a midstate (the prefix is folded once, then each candidate
 only hashes its own padded tail block): lane i of every vector register is
-candidate i. `neon.s` and `shani.s` are the single-block paths for one-off
-hashing (`verify_*`, `anubis_sha256`), and they use the CPU's own SHA-2
-instructions.
+candidate i. `neon.s` is the single-block AArch64 SHA-2 path; `shani.s` has
+both the single-block path and the 8-way multi-buffer SHA-NI path.
 
 Dispatch is at run time and per arch: `anubis_batch_lanes()` returns 16
-(AVX-512), 8 (AVX2) or `svcntw()` (SVE2), or 0, and the `fast`/`slow` and
-wasm-`sha256` search loops hash that many nonces per call. Kill switches for
-A/B measurements: `ANUBIS_NO_AVX512`, `ANUBIS_NO_AVX2`, `ANUBIS_NO_SHANI`,
-`ANUBIS_NO_NEON`; the SVE2 batch kernel is opt-in with `ANUBIS_SVE2=1`.
+(AVX-512), 8 (SHA-NI multi-buffer or AVX2) or `svcntw()` (SVE2), or 0, and the
+`fast`/`slow` and wasm-`sha256` search loops hash that many nonces per call.
+Kill switches for A/B measurements: `ANUBIS_NO_AVX512`, `ANUBIS_NO_AVX2`,
+`ANUBIS_NO_SHANI`, `ANUBIS_NO_NEON`; the SVE2 batch kernel is opt-in with
+`ANUBIS_SVE2=1`. `ANUBIS_USE_OPENSSL=1` routes the CPU SHA-256 single-block
+and batch compression paths through OpenSSL's public `SHA256_Transform()`
+instead of our assembly; it keeps the normal batch width but does not use
+OpenSSL's internal multi-buffer entry points, which libcrypto does not export.
 
 ### What SVE2 does and does not buy (measured)
 

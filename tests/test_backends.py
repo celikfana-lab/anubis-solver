@@ -31,7 +31,8 @@ def main() -> int:
         check("pin sha256=cpu", solver.get_backend("sha256") == "cpu")
         nonce, _, _ = solver.solve_bits("cd" * 64, 12, 2, 0)
         check("CPU preference is used", solver.active_kernel() in
-              ("cpu", "avx2", "avx512", "shani"), solver.active_kernel())
+              ("cpu", "avx2", "avx512", "shani", "openssl"),
+              solver.active_kernel())
         check("CPU solve found a nonce", nonce >= 0)
 
         saved = json.loads(solver._backend_config_path().read_text())

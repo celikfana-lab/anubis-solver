@@ -1699,7 +1699,11 @@ on this CPU.
   → portable C; on AArch64: ARMv8 SHA-2 → C. `ANUBIS_NO_AVX512`,
   `ANUBIS_NO_SHANI`, `ANUBIS_NO_AVX2`, `ANUBIS_NO_NEON` force lower paths for
   A/B tests (setting both `ANUBIS_NO_SHANI=1` and `ANUBIS_NO_AVX2=1` reaches
-  portable C on a non-AVX-512 x86 host).
+  portable C on a non-AVX-512 x86 host). `ANUBIS_USE_OPENSSL=1` routes the CPU
+  SHA-256 single-block and batch paths through OpenSSL's public
+  `SHA256_Transform()` instead of our assembly; it keeps the normal batch width
+  and reports `active_kernel() == "openssl"`, but uses OpenSSL's single-block
+  transform (libcrypto does not export its internal multi-buffer entry points).
 
 Expected time by tier (one core): `fast`/`slow` light 0.1 ms, medium ~10 ms,
 hard ~2 s; `sha256` similar; `hashx` 0.2 ms / 15 ms / 294 ms; `argon2id`

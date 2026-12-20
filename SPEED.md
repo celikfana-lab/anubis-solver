@@ -445,6 +445,12 @@ batch-eligible; those rows measure the single-block path (SHA-NI or scalar C).
 The `fast` rows use the 8-way batch kernels. The AVX-512 path remains first on
 hosts that have it; this CPU does not.
 
+For an A/B comparison, `ANUBIS_USE_OPENSSL=1` routes the CPU SHA-256 paths
+through OpenSSL's public `SHA256_Transform()` instead of our assembly. On the
+same core it measured 18.4 MH/s `fast` d6 and 12.2 MH/s `sha256` bits 20; the
+public OpenSSL entry point is single-block, so it does not use OpenSSL's
+internal multi-buffer kernel.
+
 ## CUDA (NVIDIA GPUs)
 
 Built automatically when `nvcc` is on PATH (`make CUDA=0` disables it), and

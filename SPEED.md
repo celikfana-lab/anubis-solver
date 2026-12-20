@@ -336,6 +336,31 @@ The HashX JIT is ~5.3× the interpreter: 0.30 / 0.60 / 1.20 MH/s for
 1 / 2 / 4 threads with `FB_HASHX_NOJIT=1`. Argon2id is memory-bound and
 peaks at two threads on this board.
 
+### NEON/SHA-2 vs OpenSSL on the Pi 5 (2026-12-20)
+
+The current 2.105 tree was built on the same Pi 5 with GCC 14.2.0 and OpenSSL
+3.5.7, one thread pinned to one Cortex-A76 core with `taskset -c 0` (ondemand
+governor). The 200 single-block correctness cases matched OpenSSL's public
+`SHA256_Transform()`, and the kernel cost is the same within noise:
+
+| kernel | ours | OpenSSL |
+|---|---:|---:|
+| `sha256_block_neon` (one block) | 34.20 ns | 34.38 ns |
+
+SVE2 is not available on Cortex-A76 and the ARM batch path is off by default,
+so both solver rows below hash one candidate per block:
+
+| path | `fast` d6 | `sha256` bits 20 |
+|---|---:|---:|
+| `neon.s` default | **10.09 MH/s** | **12.38 MH/s** |
+| `ANUBIS_USE_OPENSSL=1` | 9.90 MH/s | 11.77 MH/s |
+| `ANUBIS_NO_NEON=1` (portable C) | 2.11 MH/s | 2.22 MH/s |
+
+So the single-block NEON/SHA-2 kernel is ~4.8x the portable C fallback and
+within measurement noise of OpenSSL's ARMv8 SHA-2 assembly. The remaining ARM
+headroom is a multi-stream interleaved SHA-2 kernel (the ARM analogue of the
+x86 SHA-NI multi-buffer path), not a rewrite of the single-block schedule.
+
 
 ## GitHub arm64 runner (Cobalt 100): `sha256h` vs SVE2
 

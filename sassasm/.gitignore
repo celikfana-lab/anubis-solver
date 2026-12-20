@@ -1,0 +1,4 @@
+/hassasm
+/*.o
+/examples/*.cubin
+/examples/run_example

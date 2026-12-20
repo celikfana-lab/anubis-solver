@@ -20,7 +20,7 @@
 
 #include <level_zero/ze_api.h>
 
-#include "argon2id_l0.spv.h"
+#include "core/anubis_blob.h"
 
 #define A2_M 19456u   /* 19 MiB. Some of us have made a tower run out of RAM with less. */
 #define A2_L0_LANES 64u
@@ -276,8 +276,8 @@ static int l0_a2_init(void) {
     memset(&mdesc, 0, sizeof(mdesc));
     mdesc.stype = ZE_STRUCTURE_TYPE_MODULE_DESC;
     mdesc.format = ZE_MODULE_FORMAT_IL_SPIRV;
-    mdesc.inputSize = argon2id_l0_spv_bytes;
-    mdesc.pInputModule = (const uint8_t *)argon2id_l0_spv;
+    mdesc.inputSize = (uint32_t)anubis_blob_len("argon2id_l0_spv");
+    mdesc.pInputModule = (const uint8_t *)anubis_blob_get("argon2id_l0_spv", NULL);
     if (p_zeModuleCreate(g_a2.ctx, g_a2.dev, &mdesc, &g_a2.module, NULL) !=
         ZE_RESULT_SUCCESS) {
         return 0;

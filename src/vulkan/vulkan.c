@@ -36,10 +36,7 @@
 
 #include <vulkan/vulkan.h>
 
-#include "sha256_comp.spv.h"
-#include "argon2id.spv.h"
-#include "hashx.spv.h"
-#include "meatrider_comp.spv.h"
+#include "core/anubis_blob.h"
 
 #define VK_FUNCS(X)                                                            \
     X(vkCreateInstance)                                                        \
@@ -373,8 +370,8 @@ static int vk_init(void) {
 
     VkShaderModuleCreateInfo smci = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = sha256_comp_spv_bytes,
-        .pCode = sha256_comp_spv,
+        .codeSize = anubis_blob_len("sha256_comp_spv"),
+        .pCode = anubis_blob_get("sha256_comp_spv", NULL),
     };
     if (p_vkCreateShaderModule(g_vk.device, &smci, NULL, &g_vk.smod) != VK_SUCCESS) {
         return 0;
@@ -459,8 +456,8 @@ static int vk_init(void) {
     {
         VkShaderModuleCreateInfo mci = {
             .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            .codeSize = meatrider_comp_spv_bytes,
-            .pCode = meatrider_comp_spv,
+            .codeSize = anubis_blob_len("meatrider_comp_spv"),
+            .pCode = anubis_blob_get("meatrider_comp_spv", NULL),
         };
         int ok = 0;
 
@@ -1183,8 +1180,8 @@ static int vk_a2_init(void) {
     smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     smci.pNext = NULL;
     smci.flags = 0;
-    smci.codeSize = argon2id_spv_bytes;
-    smci.pCode = argon2id_spv;
+    smci.codeSize = anubis_blob_len("argon2id_spv");
+    smci.pCode = anubis_blob_get("argon2id_spv", NULL);
     if (p_vkCreateShaderModule(g_vk.device, &smci, NULL, &g_a2vk.smod) !=
         VK_SUCCESS) {
         return 0;
@@ -1515,8 +1512,8 @@ static int vk_hx_init(void) {
     smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     smci.pNext = NULL;
     smci.flags = 0;
-    smci.codeSize = hashx_spv_bytes;
-    smci.pCode = hashx_spv;
+    smci.codeSize = anubis_blob_len("hashx_spv");
+    smci.pCode = anubis_blob_get("hashx_spv", NULL);
     if (p_vkCreateShaderModule(g_vk.device, &smci, NULL, &g_hxvk.smod) !=
         VK_SUCCESS) {
         return 0;

@@ -41,9 +41,7 @@
 #include <time.h>
 
 #include "nvidia/rm/anubis_nv.h"
-
-extern const unsigned char anubis_meatrider_cubin_start[];
-extern const unsigned char anubis_meatrider_cubin_end[];
+#include "core/anubis_blob.h"
 
 #define p_cuInit anubis_nv_cuInit
 #define p_cuDeviceGetCount anubis_nv_cuDeviceGetCount
@@ -97,7 +95,8 @@ static double now_s(void) {
 
 static int mr_init(void) {
     char name[128];
-    const unsigned char *cubin = anubis_meatrider_cubin_start;
+    const unsigned char *cubin = NULL;
+    size_t cubin_len = 0;
     CUresult err;
     int i, n = 0;
 
@@ -114,7 +113,9 @@ static int mr_init(void) {
     if (n > MR_MAX_DEV) {
         n = MR_MAX_DEV;
     }
-    if (cubin == NULL || anubis_meatrider_cubin_end <= cubin) {
+    cubin = (const unsigned char *)anubis_blob_get("anubis_meatrider_cubin",
+                                                   &cubin_len);
+    if (cubin == NULL || cubin_len == 0) {
         return 0;
     }
 

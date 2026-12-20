@@ -840,7 +840,15 @@ make clean
 make CUDA=0          # force-skip CUDA
 make VULKAN=0        # force-skip Vulkan
 make L0_INC=/path    # where level_zero/ze_api.h lives
+make LZ4=1           # LZ4-compress the embedded GPU blobs (smaller .so)
 ```
+
+`make LZ4=1` stores the embedded SPIR-V, PTX, CUBIN, i915 kernels, OpenCL C
+source and the meatrider cubin as LZ4 blocks and decompresses each one on
+first use (`src/core/anubis_blob.c`). The build-time compressor is C
+(`tools/lz4_pack.c`); no liblz4 is linked at build or run time, and the
+behaviour is unchanged — the no-CUDA build shrinks from ~4.69 MiB to
+~3.11 MiB.
 
 `./libanubis_solver.so` is a shared library, not a program: run it and it says
 so (and who made it) and exits 1, instead of crashing at address 0. Load it

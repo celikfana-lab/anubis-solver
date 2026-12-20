@@ -15,8 +15,7 @@
 #include <time.h>
 
 #include "meatrider/meatrider.h"
-#include "opencl_kernels.h"
-#include "sha256_pow_spirv.h"
+#include "core/anubis_blob.h"
 #include "hashx.h"
 
 #define A2_M 19456u
@@ -312,9 +311,9 @@ static int ocl_init(void) {
             if (path != NULL && path[0] != '\0') {
                 g_ocl.prog_sha = ocl_build_il_file(path, "sha256_pow");
             } else {
-                g_ocl.prog_sha = ocl_program_il(ocl_sha256_spirv,
-                                                ocl_sha256_spirv_len,
-                                                "sha256_pow");
+                g_ocl.prog_sha = ocl_program_il(
+                    anubis_blob_get("ocl_sha256_spirv", NULL),
+                    anubis_blob_len("ocl_sha256_spirv"), "sha256_pow");
             }
             if (g_ocl.prog_sha == NULL) {
                 fprintf(stderr, "opencl: falling back to OpenCL C source\n");
@@ -322,10 +321,10 @@ static int ocl_init(void) {
         }
     }
     if (g_ocl.prog_sha == NULL) {
-        g_ocl.prog_sha = ocl_build(ocl_sha256_src, "sha256_pow");
+        g_ocl.prog_sha = ocl_build(anubis_blob_str("ocl_sha256_src"), "sha256_pow");
     }
-    g_ocl.prog_a2 = ocl_build(ocl_argon2_src, "argon2id_pow");
-    g_ocl.prog_hx = ocl_build(ocl_hashx_src, "hashx_pow");
+    g_ocl.prog_a2 = ocl_build(anubis_blob_str("ocl_argon2_src"), "argon2id_pow");
+    g_ocl.prog_hx = ocl_build(anubis_blob_str("ocl_hashx_src"), "hashx_pow");
     if (g_ocl.prog_sha) {
         g_ocl.k_sha = p_clCreateKernel(g_ocl.prog_sha, "sha256_pow", &err);
         if (g_ocl.k_sha == NULL) {
@@ -344,7 +343,7 @@ static int ocl_init(void) {
             g_ocl.prog_hx = NULL;
         }
     }
-    g_ocl.prog_mr = ocl_build(ocl_meatrider_src, "meatrider_pow");
+    g_ocl.prog_mr = ocl_build(anubis_blob_str("ocl_meatrider_src"), "meatrider_pow");
     if (g_ocl.prog_mr) {
         g_ocl.k_mr = p_clCreateKernel(g_ocl.prog_mr, "meatrider_pow", &err);
         if (g_ocl.k_mr == NULL) {

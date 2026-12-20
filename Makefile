@@ -283,6 +283,48 @@ endif
 # The meatrider cubin is embedded so the direct NVIDIA runtime never needs
 # a PTX JIT (and in particular never dlopen()s libcuda).
 ASM_SRC  += src/meatrider/meatrider_cubin.s
+
+# ---- embedded GPU payloads, optionally LZ4-compressed ----------------------
+# Every large blob baked into the .so (SPIR-V, PTX, CUBIN, the raw i915
+# kernels, OpenCL C source, the meatrider cubin) is registered in
+# src/core/anubis_blob.c and reached through anubis_blob_get(). With
+#
+#     make LZ4=1
+#
+# the build compiles tools/lz4_pack.c (plain C, no Python, no liblz4), which
+# compresses the blobs into build/anubis_blobs_lz4.h; the .so then stores the
+# LZ4 blocks and src/core/anubis_blob.c decompresses each one on first use.
+# No external library is needed either at build or at run time. The output is
+# bit-for-bit the same library, just a smaller file.
+LZ4 ?= 0
+CORE_SRC += src/core/anubis_blob.c
+BLOB_HEADERS := src/vulkan/sha256_comp.spv.h src/vulkan/argon2id.spv.h \
+                src/vulkan/hashx.spv.h src/vulkan/meatrider_comp.spv.h \
+                src/intel/levelzero/sha256_pow.spv.h \
+                src/intel/levelzero/argon2id_l0.spv.h \
+                src/intel/levelzero/hashx_l0.spv.h \
+                src/opencl/opencl_kernels.h src/opencl/sha256_pow_spirv.h \
+                src/nvidia/ptx/ptx_embedded.h \
+                src/i915/i915_kernel.h src/i915/hashx_jit_templates.h
+BLOB_CUBIN := src/meatrider/meatrider_sm75.cubin
+LZ4_BLOB_HEADER := $(BUILD)/anubis_blobs_lz4.h
+ifeq ($(LZ4),1)
+CFLAGS   += -DANUBIS_BLOBS_LZ4 -I$(BUILD)
+HAVE_LZ4 := 1
+# The raw cubin is not linked in this mode; lz4_pack reads the file and the
+# runtime gets it from anubis_blob_get("anubis_meatrider_cubin", ...).
+ASM_SRC  := $(filter-out src/meatrider/meatrider_cubin.s,$(ASM_SRC))
+$(BUILD)/lz4_pack: tools/lz4_pack.c $(BLOB_HEADERS) | $(BUILD)
+	$(CC) -O2 -Isrc/vulkan -Isrc/nvidia/ptx -Isrc/opencl \
+	    -Isrc/intel/levelzero -Isrc/i915 -o $@ tools/lz4_pack.c
+$(LZ4_BLOB_HEADER): $(BUILD)/lz4_pack $(BLOB_HEADERS) $(BLOB_CUBIN)
+	$(BUILD)/lz4_pack $(BLOB_CUBIN) $@
+LZ4_DEP := $(LZ4_BLOB_HEADER)
+else
+HAVE_LZ4 := 0
+LZ4_DEP :=
+endif
+LZ4_ROW := $(if $(filter 1,$(LZ4)),yes (blobs LZ4-compressed),no)
 # The C fetch layer: follow an Anubis challenge and solve it, over HTTPS.
 # It lives in the library so the services and every .so consumer (Python, the
 # language bindings) share one client. It needs OpenSSL headers; the
@@ -419,7 +461,7 @@ $(FLAGS_STAMP): FORCE | $(BUILD)
 	@printf '%s\n' '$(CC) $(CFLAGS) $(NATIVE) $(INC) $(CUDAFLAGS)' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 
-$(OBJ): $(FLAGS_STAMP)
+$(OBJ): $(FLAGS_STAMP) $(LZ4_DEP)
 
 $(BUILD)/%.o: src/%.c | $(BUILD)
 	@mkdir -p $(dir $@)
@@ -557,7 +599,8 @@ report:
 	@printf '  %-9s %s\n' cpu "yes" \
 	    cuda "$(CUDA_ROW)" ptx "yes" \
 	    levelzero "$(L0_ROW)" i915 "$(I915_ROW)" vulkan "$(VULKAN_ROW)" \
-	    opencl "$(OPENCL_ROW)" tpu "$(TPU_ROW)" fetch "$(FETCH_ROW)"
+	    opencl "$(OPENCL_ROW)" tpu "$(TPU_ROW)" fetch "$(FETCH_ROW)" \
+	    lz4 "$(LZ4_ROW)"
 	@if [ -f $(LIB) ]; then \
 	    echo "  deps:    $$(readelf -d $(LIB) 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | paste -sd' ')"; \
 	    echo "  run:     python3 -c \"import anubis_solver as a; print(a.AnubisSolver().backends())\""; \

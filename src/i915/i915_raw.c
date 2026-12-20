@@ -35,8 +35,8 @@
 #include <drm/i915_drm.h>
 
 #include "hashx.h"
-#include "i915_kernel.h"
-#include "hashx_jit_templates.h"
+#include "core/anubis_blob.h"
+#include "i915_layout.h"
 
 /* ------------------------------------------------------------------ */
 /* address plan (all inside one 48-bit private VA space)              */
@@ -193,8 +193,13 @@ static int i915_jit_put(uint8_t *out, size_t cap, size_t *pos,
 static int i915_jit_put_blob(uint8_t *out, size_t cap, size_t *pos,
                              const anubis_i915_jit_blob_range *r)
 {
-    return i915_jit_put(out, cap, pos,
-                        anubis_i915_jit_blob + r->off, r->len);
+    const unsigned char *blob =
+        (const unsigned char *)anubis_blob_get("anubis_i915_jit_blob", NULL);
+
+    if (blob == NULL) {
+        return 0;
+    }
+    return i915_jit_put(out, cap, pos, blob + r->off, r->len);
 }
 
 static int i915_jit_put_named(uint8_t *out, size_t cap, size_t *pos,
@@ -228,8 +233,16 @@ static int i915_jit_put_arith(uint8_t *out, size_t cap, size_t *pos,
     if (t >= ANUBIS_I915_JIT_UNIT_COUNT) {
         return 0;
     }
-    unit = pred ? &anubis_i915_jit_unit_pred[t]
-                : &anubis_i915_jit_unit_main[t];
+    {
+        const anubis_i915_jit_blob_range *units =
+            (const anubis_i915_jit_blob_range *)anubis_blob_get(
+                pred ? "anubis_i915_jit_unit_pred"
+                     : "anubis_i915_jit_unit_main", NULL);
+        if (units == NULL) {
+            return 0;
+        }
+        unit = &units[t];
+    }
     if (!i915_jit_put_blob(out, cap, pos, unit)) {
         return 0;
     }
@@ -908,14 +921,17 @@ static int i915_init(void)
 
     memset(g_i915.iob.map, 0, I915_IOB_SIZE);
     memcpy((uint8_t *)g_i915.iob.map + I915_IOB_KERNEL_SHA_OFF,
-           anubis_i915_kernel_sha_text, ANUBIS_I915_KERNEL_SHA_TEXT_SIZE);
+           anubis_blob_get("anubis_i915_kernel_sha_text", NULL),
+           (size_t)anubis_blob_len("anubis_i915_kernel_sha_text"));
     memcpy((uint8_t *)g_i915.iob.map + I915_IOB_KERNEL_FAST_OFF,
-           anubis_i915_kernel_fast_text, ANUBIS_I915_KERNEL_FAST_TEXT_SIZE);
+           anubis_blob_get("anubis_i915_kernel_fast_text", NULL),
+           (size_t)anubis_blob_len("anubis_i915_kernel_fast_text"));
     memcpy((uint8_t *)g_i915.iob.map + I915_IOB_KERNEL_HASHX_OFF,
-           anubis_i915_kernel_hashx_text,
-           ANUBIS_I915_KERNEL_HASHX_TEXT_SIZE);
+           anubis_blob_get("anubis_i915_kernel_hashx_text", NULL),
+           (size_t)anubis_blob_len("anubis_i915_kernel_hashx_text"));
     memcpy((uint8_t *)g_i915.iob.map + I915_IOB_CONST_OFF,
-           anubis_i915_kernel_const, ANUBIS_I915_CONST_SIZE);
+           anubis_blob_get("anubis_i915_kernel_const", NULL),
+           (size_t)anubis_blob_len("anubis_i915_kernel_const"));
     i915_fill_payload((uint8_t *)g_i915.iob.map + I915_IOB_PAYLOAD_OFF);
     i915_fill_ssh((uint8_t *)g_i915.ssh.map);
     i915_fill_idd((uint8_t *)g_i915.dsh.map);
@@ -1076,7 +1092,8 @@ int anubis_i915_solve(const uint32_t mid[8], const uint8_t *prefix,
             else if (n == 0u) p->masks[i] = 0u;
             else p->masks[i] = 0xFFFFFFFFu << (32u - n);
         }
-        memcpy(p->K, anubis_i915_kernel_const, ANUBIS_I915_CONST_SIZE);
+        memcpy(p->K, anubis_blob_get("anubis_i915_kernel_const", NULL),
+               (size_t)anubis_blob_len("anubis_i915_kernel_const"));
     }
 
     chunk = i915_pick_chunk(difficulty, check_bits);

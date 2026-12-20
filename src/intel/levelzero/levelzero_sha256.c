@@ -34,7 +34,7 @@
 
 #include <level_zero/ze_api.h>
 
-#include "sha256_pow.spv.h"
+#include "core/anubis_blob.h"
 
 typedef struct {
     uint32_t mid[8];
@@ -306,8 +306,8 @@ static int l0_init(void) {
     memset(&mdesc, 0, sizeof(mdesc));
     mdesc.stype = ZE_STRUCTURE_TYPE_MODULE_DESC;
     mdesc.format = ZE_MODULE_FORMAT_IL_SPIRV;
-    mdesc.inputSize = sha256_pow_spv_bytes;
-    mdesc.pInputModule = (const uint8_t *)sha256_pow_spv;
+    mdesc.inputSize = (uint32_t)anubis_blob_len("sha256_pow_spv");
+    mdesc.pInputModule = (const uint8_t *)anubis_blob_get("sha256_pow_spv", NULL);
     mdesc.pBuildFlags = NULL;
     {
         ze_module_build_log_handle_t log = NULL;

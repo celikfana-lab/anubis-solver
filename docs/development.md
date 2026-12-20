@@ -39,6 +39,7 @@ results/                raw benchmark JSON
 make                 # ./libanubis_solver.so
 make -j8
 make CUDA=0          # force-skip CUDA
+make LZ4=1           # LZ4-compress the embedded GPU blobs (smaller .so)
 make L0_INC=/path    # where level_zero/ze_api.h lives
 make clean
 ```

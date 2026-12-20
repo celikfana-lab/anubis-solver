@@ -801,7 +801,10 @@ static int i915_submit_bo(struct i915_bo *batch_bo, uint32_t batch_len)
     exec.batch_len = batch_len;
     exec.flags = I915_EXEC_FENCE_OUT | I915_EXEC_NO_RELOC;
     exec.rsvd1 = g_i915.ctx_id;
-    if (ioctl(g_i915.fd, DRM_IOCTL_I915_GEM_EXECBUFFER2, &exec) < 0) {
+    /* FENCE_OUT only writes the out-fence fd back through the _WR variant;
+     * the plain (DRM_IOW) ioctl leaves rsvd2 untouched, which used to make
+     * fence_fd look like 0 and close fd 0 (stdin) on every prime submit. */
+    if (ioctl(g_i915.fd, DRM_IOCTL_I915_GEM_EXECBUFFER2_WR, &exec) < 0) {
         i915_fail("EXECBUFFER2");
         return -1;
     }

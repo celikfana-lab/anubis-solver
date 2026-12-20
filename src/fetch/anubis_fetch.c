@@ -44,7 +44,7 @@
 
 #define MAX_HEADER 65536
 #define MAX_BODY (32u << 20)
-#define UA "anubis-c/2.105"
+#define UA "anubis-c/2.110"
 
 /* ------------------------------------------------------------------ util */
 
@@ -1134,7 +1134,7 @@ static int open_transport(xport *x, const char *target, anubis_page *out) {
 }
 
 const char *anubis_fetch_version(void) {
-    return "2.105 \"SometimesYouKillYourTeacherAndTheyFindYourSemenInHerStomach\"";
+    return "2.110 \"TrekStor_iBeatBlaxxIsAnGreatMp3PlayerFrom2007\"";
 }
 
 void anubis_page_free(anubis_page *page) {

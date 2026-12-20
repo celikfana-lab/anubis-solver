@@ -338,7 +338,7 @@ peaks at two threads on this board.
 
 ### NEON/SHA-2 vs OpenSSL on the Pi 5 (2026-12-20)
 
-The current 2.105 tree was built on the same Pi 5 with GCC 14.2.0 and OpenSSL
+The current 2.110 tree was built on the same Pi 5 with GCC 14.2.0 and OpenSSL
 3.5.7, one thread pinned to one Cortex-A76 core with `taskset -c 0` (ondemand
 governor). The 200 single-block correctness cases matched OpenSSL's public
 `SHA256_Transform()`, and the kernel cost is the same within noise:
@@ -651,13 +651,15 @@ AVX2 kernels beat them. Raw data:
 
 ## Intel GPU: raw i915 (no Mesa, OpenCL, NEO, Vulkan or Level Zero)
 
-`src/i915/i915_raw.c` runs two hand-written gen12lp kernels through the i915
-GEM uAPI alone: `/dev/dri/renderD128`, a private VM and context, a GPGPU batch
-with the gen12lp compute state, and the kernel text embedded in the library
-(12.5 KB for mode 1, 14.4 KB for mode 0). The whole user-space stack (OpenCL
+`src/i915/i915_raw.c` runs hand-written gen12lp kernels through the i915 GEM
+uAPI alone: `/dev/dri/renderD128`, a private VM and context, a GPGPU batch with
+the gen12lp compute state, and the kernel text embedded in the library
+(12.5 KB for SHA-256 mode 1, 14.4 KB for `fast` mode 0, plus the HashX
+interpreter and preassembled JIT units). The whole user-space stack (OpenCL
 ICD, NEO, Level Zero, Vulkan, Mesa) is gone at run time; only the i915 kernel
-driver remains. The assembly is in `src/i915/sha256_pow_{sha,fast}.asm`,
-assembled with IGA by `tools/gen_i915_asm.py`; see
+driver remains. The assembly is in `src/i915/sha256_pow_{sha,fast}.asm` and
+`src/i915/hashx_pow.asm`, assembled with IGA by `tools/gen_i915_asm.py`; the
+HashX JIT units are built by `tools/gen_i915_hashx_jit.py`. See
 [`src/i915/README.md`](src/i915/README.md).
 
 **Fixed-work throughput**, Iris Xe (ADL GT2, 96 EU, PCI 8086:46a6) on the
@@ -702,6 +704,52 @@ The gen12lp-specific launch details (the out-fence not being a completion
 fence, the first request on a fresh VM, and the `STATE_COMPUTE_MODE` preamble)
 are in [docs/gpu.md](docs/gpu.md#raw-i915-intel-gen12lp-no-mesaopenclneo).
 Raw data: [`results/intel-xe-i915-2026-12-20.json`](results/intel-xe-i915-2026-12-20.json).
+
+### HashX on raw i915: interpreter and runtime JIT
+
+The raw i915 HashX path runs a SIMD16 interpreter (`src/i915/hashx_pow.asm`)
+and, by default, a program-specialized runtime JIT. The JIT is a template
+compiler: `tools/gen_i915_hashx_jit.py` preassembles complete units per
+`(opcode, dst, src, main/replay)` with IGA into
+`src/i915/hashx_jit_templates.h`, and `i915_raw.c` concatenates them per
+challenge. The eight 64-bit HashX registers stay in GRF `r64..r95` for the
+whole program, so the JIT body has no opcode dispatch, loop, or `a0` register
+file access. A taken branch is a predicated second copy of the target segment
+on the current MR state, matching the interpreter's replay semantics. Gen12
+has no register scoreboard, so the generator normalizes the first
+instruction's SWSB `RegDist` at each unit boundary; the JIT is correct only
+with those explicit dependencies.
+
+Fixed work on the same Iris Xe (ADL GT2, 96 EU), 4,194,304 nonces per dispatch
+at difficulty 64 (no hit expected), 3 warm-up dispatches then 9 measured
+dispatches:
+
+| HashX kernel | rate | time per dispatch |
+|---|---:|---:|
+| runtime JIT | **41.93 MH/s** | 100.04 ms |
+| SIMD16 interpreter | 15.35 MH/s | 273.31 ms |
+
+The JIT is **2.73x** the interpreter. In the library's find-hit benchmark at
+difficulty 20 (`anubis_benchmark_algorithm("hashx", 1500)` after
+`anubis_set_preferred_backend("hashx", "i915")`), the JIT reports 7.58 MH/s,
+the interpreter 2.90 MH/s, Vulkan 1.30 MH/s, and the CPU 40.86 MH/s. The CPU
+is still fastest for HashX on this Iris Xe, so the raw-i915 HashX path stays
+opt-in (`ANUBIS_I915_HASHX=1` or preferring `i915`); the JIT is default-on
+once that path is selected and `ANUBIS_I915_HASHX_JIT=0` selects the
+interpreter. The Firefox panel exposes `i915` in its per-algorithm backend
+selector, so the JIT can be compared against the CPU, Vulkan and the in-page
+wasm JIT without environment variables.
+
+The JIT was checked against `hashx_hash`: a deterministic nonce-0 matrix
+covered every opcode, every `dst`/`src` register index and the immediate edge
+values for `ADD_RS`, `ROR_C`, `ADD_C` and `XOR_C`; synthetic branch programs
+covered taken, not-taken and empty replay segments; and 300 random challenges
+at difficulty 4 verified every returned digest, with all 16 hit lanes covered.
+The full matrix (1241 checks per mode) passed with 0 failures for both
+`ANUBIS_I915_HASHX_JIT=1` and `=0`. Raw data:
+[`results/hashx-i915-jit-irisxe-2026-12-20.json`](results/hashx-i915-jit-irisxe-2026-12-20.json);
+the earlier interpreter-only run is
+[`results/hashx-i915-irisxe-2026-12-20.json`](results/hashx-i915-irisxe-2026-12-20.json).
 
 ## Argon2id on CUDA (opt-in)
 

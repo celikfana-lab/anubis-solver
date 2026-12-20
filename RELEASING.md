@@ -290,5 +290,5 @@ anywhere. It needs a one-time *pending publisher* on PyPI (project name
 `libanubis-solver`, this repository, workflow `pypi.yml`, environment `pypi`)
 and the same on TestPyPI for `workflow_dispatch` runs.
 
-Push a tag (`git tag v2.105 && git push origin v2.105`) or run the workflow
+Push a tag (`git tag v2.110 && git push origin v2.110`) or run the workflow
 manually with `test: true` first.

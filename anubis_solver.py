@@ -75,7 +75,7 @@ REQUEST_ERRORS: tuple[type[BaseException], ...] = (
     else (requests.RequestException,)
 )
 
-__version__ = "2.105"
+__version__ = "2.110"
 __all__ = [
     "AnubisClient",
     "make_session",

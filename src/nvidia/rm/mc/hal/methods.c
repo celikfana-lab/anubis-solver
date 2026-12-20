@@ -315,7 +315,8 @@ static uint32_t *compute_launch_prefix(const mc_arch_desc_t *arch,
      * channel because the prior launch already fired its release sema before
      * the caller polled it. */
     *pb++ = INCR_HEADER_COMPUTE(NVC7C0_INVALIDATE_SHADER_CACHES_NO_WFI, 1);
-    *pb++ = DRF_DEF(C7C0, _INVALIDATE_SHADER_CACHES_NO_WFI, _CONSTANT,    _TRUE)
+    *pb++ = DRF_DEF(C7C0, _INVALIDATE_SHADER_CACHES_NO_WFI, _INSTRUCTION, _TRUE)
+          | DRF_DEF(C7C0, _INVALIDATE_SHADER_CACHES_NO_WFI, _CONSTANT,    _TRUE)
           | DRF_DEF(C7C0, _INVALIDATE_SHADER_CACHES_NO_WFI, _GLOBAL_DATA, _TRUE);
   }
 

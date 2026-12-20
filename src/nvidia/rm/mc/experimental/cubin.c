@@ -239,6 +239,15 @@ mc_status_t mc_kernel_launch(mc_ctx_t *ctx, mc_kernel_t *k,
     cb0 = (uint8_t *)k->qmd_cb_cpu + MC_CB0_OFFSET;
     memset(cb0, 0, cb0_bytes);
     if (k->const0_size > 0) memcpy(cb0, k->const0, k->const0_size);
+    /* CUDA's implicit CB0 header.  ptxas emits loads from these slots (for
+     * example blockDim.x at 0x0 for the global thread index, and gridDim.x
+     * at 0xc for grid-stride loops).  The driver fills them per launch; a
+     * zeroed header makes every CTA compute the same block of nonces. */
+    {
+        uint32_t *hdr = (uint32_t *)cb0;
+        hdr[0] = block_x; hdr[1] = block_y; hdr[2] = block_z;
+        hdr[3] = grid_x;  hdr[4] = grid_y;  hdr[5] = grid_z;
+    }
     if (args != NULL) {
         for (i = 0; i < k->nparams; i++) {
             uint32_t off = k->params_offset + k->params[i].offset;

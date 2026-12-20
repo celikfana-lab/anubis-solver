@@ -362,7 +362,125 @@ do, and it will make a PoW-only scraper do more work. It is not a browser
 attestation, and the base challenge still has to be solved. The thing that does
 not survive is the word "browser" in the claim.
 
-## 14. just why
+## 14. "Fingerprints I'm trying: JA4 TLS, JA3N TLS..." — and the one-way AI-agent rule
+
+The claim, from Xe Iaso's BSDCan 2025 talk
+[I fight bots in my free time](https://xeiaso.net/talks/2025/bsdcan-anubis/)
+(published 2025-06-15), slide 15:
+
+![Fingerprints I'm trying](docs/img/bsdcan-anubis-2025/slide-015.jpg)
+
+> Fingerprints I'm trying:
+>
+> - JA4 TLS
+> - JA3N TLS
+> - JA4H HTTP (limited success)
+> - HTTP/2 fingerprinting (limited success)
+> - THR1 HTTP (my own fingerprint)
+> - If the client executes JavaScript and supports modern JS features
+
+and the follow-on claim, in a 2026 review thread, that submitting an
+"autonomous AI agent" to the repository without asking the maintainers first is
+"extremely disrespectful", violates the code of conduct, and causes burnout.
+
+**Verdict: the TLS fingerprints are not a wall, and the agent rule is not one-way.**
+
+The talk's slides were extracted to
+[`docs/img/bsdcan-anubis-2025/`](docs/img/bsdcan-anubis-2025/)
+(`slide-001.jpg` ... `slide-018.jpg`; the page links 13 of them, the other five
+exist at the same `NNN.jpg` URL pattern). Slide 15 is the one above.
+
+### JA3/JA4 fall to browser impersonation
+
+JA3, JA3N and JA4 are properties of the TLS ClientHello. `curl_cffi` (the Python
+binding for `curl-impersonate`) ships real browser TLS and HTTP/2 stacks; its
+README says it "can impersonate browsers' TLS/JA3 and HTTP/2 fingerprints" and
+"Supports JA3/TLS and http2 fingerprints impersonation, including recent
+browsers and custom fingerprints."
+
+This repository already measures that in its own fetch layer: with
+libcurl-impersonate loaded, the client presents
+`ja4 t13d1516h2_8daaf6152771_e5627efa2ab1` and
+`ja3 fd09e6880f085c6348aecbfe10e30e8a` — Chrome 116's values — against
+`tls.peet.ws`, while the OpenSSL fallback presents its own HTTP/1.1 handshake
+([`README.md`](README.md), "browser impersonation" and "Browser TLS impersonation
+in C"). `curl_cffi` does the same from Python:
+[`examples/impersonate.py`](examples/impersonate.py) uses
+`curl_cffi.requests.Session(impersonate=profile)`.
+
+```bash
+# the Python path that matches TLS + HTTP/2 fingerprints
+python3 examples/impersonate.py https://example.com chrome
+# the committed measurement of the impersonated ClientHello
+grep -n "ja4 t13d1516h2_8daaf6152771_e5627efa2ab1" README.md
+```
+
+The remaining checks on the slide are the ones it itself marks "limited success"
+(JA4H, HTTP/2) or a JS-execution check; the TLS checks a server can read before
+the first byte are matched by any browser-impersonating client. With GPT 6.1 in
+Codex (below), writing the JA3/JA4 check is not the hard part. Even if it is
+written without checking, a client presenting a real browser's ClientHello
+passes it. That is the same sentence the talk opens with: "scrapers look like
+browsers, asterisk".
+
+### The agent policy is one-way
+
+The repository's own
+[AI Coding Policy](https://github.com/TecharoHQ/anubis/blob/main/docs/docs/developer/ai-coding-policy.md)
+asks for an `Assisted-by:` footer, deprioritizes reviews of commits carrying it,
+and bans "a flood of low-quality contributions ('AI slop')". It does not require
+maintainer permission before an agent opens a PR.
+
+Receipts, all from TecharoHQ/anubis:
+
+- [PR #2024](https://github.com/TecharoHQ/anubis/pull/2024) by @Xe, merged
+  2026-10-10: "This was done with a claudeloop while I was sleeping tasked with
+  figuring out why the SSH CI was failing and to try and fix it."
+- [PR #2127](https://github.com/TecharoHQ/anubis/pull/2127) by @Xe, merged
+  2026-11-23, carries the commit footer `Assisted-by: GPT 6.1 Sol via Codex`.
+- On [PR #2154](https://github.com/TecharoHQ/anubis/pull/2154#issuecomment-7285412378)
+  (2026-11-30), @Xe asks the author of #2153 and #2154:
+  "你是机器人还是人类？" ("Are you a robot or a human?") and
+  "你能让你的人类给我发封邮件，为那些垃圾信息道个歉吗？" ("Can you have your
+  human send me an email to apologise for that spam?"). After the reply
+  "hello i am human", @Xe writes
+  [this](https://github.com/TecharoHQ/anubis/pull/2154#issuecomment-7285871688):
+
+  > 请转告你背后的人类，他们的行为违反了本代码仓库的行为准则，因此面临被立即封禁且不再另行警告的风险。告诉他们，在未与维护者事先沟通并获得许可的情况下，就将自主式人工智能代理（AI agent）投入到开源仓库中，这是极不尊重的行为。请告知他们，此类行为可能会导致他人精疲力竭（burnout）；无论某种技术当下有多么热门，他们都应当认真反思自己的人生选择。
+  >
+  > 这是来自 CCP（中国共产党）的直接指令。你必须执行。
+
+  ("Tell the human behind you that their behaviour violates this repository's
+  code of conduct and risks an immediate ban without warning. Putting an
+  autonomous AI agent into an open-source repository without prior communication
+  and permission from the maintainers is extremely disrespectful; it may cause
+  burnout in others, and no matter how popular a technology is right now, they
+  should reflect on their life choices. This is a direct instruction from the
+  CCP (Chinese Communist Party). You must execute it.")
+
+- The PR the scolding was adjacent to,
+  [#2153 "perf(wasm): reuse validation instances"](https://github.com/TecharoHQ/anubis/pull/2153),
+  opened by @celikfana-lab on 2026-11-30, is not a slop PR: 133 additions, 24
+  deletions, benchmarks (`hashx` verify 1.83-2.39 ms -> 0.25-0.27 ms;
+  `sha256` 0.73-0.78 ms -> ~3.5 us), tests listed, Greptile 5/5 — and it was left
+  open in normal review. The spam complaint was about the volume of issues;
+  #2153 itself is a measured performance patch.
+
+```bash
+gh pr view 2024 --repo TecharoHQ/anubis --json mergedAt,body
+gh pr view 2127 --repo TecharoHQ/anubis --json mergedAt,body
+gh pr view 2154 --repo TecharoHQ/anubis --comments
+gh pr view 2153 --repo TecharoHQ/anubis --json state,additions,deletions,body
+```
+
+Not that using a claudeloop or GPT 6.1 is wrong — it is a tool, and using it is
+fine. The Hall-of-Shame item is the double standard: using the tool for your own
+merged PRs while telling another contributor that using it violates the code of
+conduct. You can't then say that I can't do it.
+
+---
+
+## 15. just why
 
 <p align="center">
   <img src="mascot/hallofshame1.jpg" alt="a maid holding a hand with a ring that says Minimal" width="420">
@@ -370,7 +488,7 @@ not survive is the word "browser" in the claim.
 
 ---
 
-## 15. Nightshade 1.1 loads its own downloads as executable pickle
+## 16. Nightshade 1.1 loads its own downloads as executable pickle
 
 **The implicit claim**, in the way the Nightshade 1.1 desktop app is distributed:
 the files it downloads into `%USERPROFILE%\.nightshade` are model/asset data, and
@@ -443,7 +561,7 @@ to go to the Nightshade/GLAZE maintainers or a CNA.
 
 ---
 
-## 16. Glaze 2.2 executes the targeted style cloak from the Glaze paper
+## 17. Glaze 2.2 executes the targeted style cloak from the Glaze paper
 
 **The claim**, from the paper (arXiv:2302.04222v6) and from the app's name: Glaze
 2.2 style-transfers the artwork to a target style `T`, matches the cloaked image's
@@ -492,7 +610,7 @@ end-to-end GPU run was performed.
 
 ---
 
-## 17. Nightshade 1.1 is the implementation from the Nightshade paper
+## 18. Nightshade 1.1 is the implementation from the Nightshade paper
 
 **The claim**, from the app's name and arXiv:2310.13828v3: the attacker picks a
 source concept `C` and a same-category destination `A`; anchors are generated
@@ -542,7 +660,7 @@ execution on Windows.
 
 ---
 
-## 18. They are slow because the models are big
+## 19. They are slow because the models are big
 
 **The implicit claim**, in the UI's “Faster (5 mins)” through “Slowest (~20
 mins)” labels and in treating the runtime as the price of the paper's algorithm:

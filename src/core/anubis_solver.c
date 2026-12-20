@@ -376,6 +376,10 @@ extern int anubis_i915_solve(const uint32_t mid[8], const uint8_t *prefix,
                              int difficulty, int check_bits, uint64_t max_nonce,
                              double budget_ms, uint32_t *out_nonce,
                              char out_hex[65], double *out_ms);
+extern int anubis_i915_hashx_solve(const void *state, size_t state_size,
+                                   int difficulty, uint64_t max_nonce,
+                                   double budget_ms, uint32_t *out_nonce,
+                                   char out_hex[65], double *out_ms);
 
 static uint64_t i915_min_work(int bits_mode) {
     const char *s = getenv("ANUBIS_I915_MIN_WORK");
@@ -437,6 +441,17 @@ static int l0_hashx_enabled(void) {
     e = getenv("ANUBIS_L0_HASHX");
     return e != NULL && e[0] != '\0' && e[0] != '0';
 }
+
+#if defined(ANUBIS_HAVE_I915)
+static int i915_hashx_enabled(void) {
+    const char *e;
+    if (pref_is(A_HASHX, "i915")) {
+        return 1;
+    }
+    e = getenv("ANUBIS_I915_HASHX");
+    return e != NULL && e[0] != '\0' && e[0] != '0';
+}
+#endif
 
 static int gpu_hashx_enabled(void) {
     const char *e;
@@ -3292,6 +3307,34 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
     }
 #endif
 
+#if defined(ANUBIS_HAVE_I915)
+    if (backend_allowed(A_HASHX, "i915") && i915_hashx_enabled() &&
+        anubis_i915_available()) {
+        uint64_t expected = 1;
+        uint64_t cap;
+        uint32_t gnonce = 0;
+        char ghex[65];
+        double gms = 0.0;
+        int i;
+        for (i = 0; i < difficulty && i < 32; i++) {
+            expected *= 2;
+        }
+        cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
+        note_kernel("i915");
+        if (anubis_i915_hashx_solve(state, state_size, difficulty, cap,
+                                    budget_ms, &gnonce, ghex, &gms) == 0 &&
+            gpu_hit_ok_hashx(challenge_hex, gnonce, difficulty, ghex)) {
+            hashx_free(state);
+            *out_nonce = gnonce;
+            memcpy(out_hex, ghex, 65);
+            if (out_ms != NULL) {
+                *out_ms = gms;
+            }
+            return ANUBIS_OK;
+        }
+    }
+#endif
+
 #if defined(ANUBIS_HAVE_LEVELZERO)
     if (backend_allowed(A_HASHX, "levelzero") && l0_hashx_enabled() &&
         anubis_l0_hashx_available()) {
@@ -3730,7 +3773,7 @@ static const char *const BENCH_ARGON_BACKENDS[] = {
     "cuda", "levelzero", "vulkan", "cpu"
 };
 static const char *const BENCH_HASHX_BACKENDS[] = {
-    "cuda", "levelzero", "vulkan", "ptx", "cpu"
+    "cuda", "i915", "levelzero", "vulkan", "ptx", "cpu"
 };
 
 /* Run one backend on a fixed challenge and return its rate.  The preference

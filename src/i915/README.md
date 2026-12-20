@@ -1,22 +1,23 @@
 # Raw i915 (Intel gen12lp)
 
-`i915_raw.c` runs SHA-256 PoW on an Intel Xe-LP GPU through the i915 GEM uAPI
-alone. No Mesa, libdrm, OpenCL, Level Zero, Vulkan or IGC runtime is involved:
-the two gen12lp kernels are hand-written Intel GEN assembly in
-`sha256_pow_sha.asm` (mode 1, raw 4-byte nonce) and `sha256_pow_fast.asm`
-(mode 0, decimal nonce). `tools/gen_i915_asm.py` emits both and assembles them
-with Intel IGA into `i915_kernel.h`; the header is checked in, so normal builds
-need only `drm/i915_drm.h`. Only `make i915-kernel` needs `iga64` (for example
-from `libigc2-tools`).
+`i915_raw.c` runs SHA-256 and HashX PoW on an Intel Xe-LP GPU through the i915
+GEM uAPI alone. No Mesa, libdrm, OpenCL, Level Zero, Vulkan or IGC runtime is
+involved: the gen12lp kernels are hand-written Intel GEN assembly in
+`sha256_pow_sha.asm` (mode 1, raw 4-byte nonce), `sha256_pow_fast.asm`
+(mode 0, decimal nonce) and `hashx_pow.asm` (SIMD16 HashX interpreter).
+`tools/gen_i915_asm.py` emits all three and assembles them with Intel IGA into
+`i915_kernel.h`; the header is checked in, so normal builds need only
+`drm/i915_drm.h`. Only `make i915-kernel` needs `iga64` (for example from
+`libigc2-tools`).
 
 The kernels target the Xe-LP / gen12lp ISA (Tiger Lake, DG1, Alder Lake-P):
 96 EU, 7 threads/EU, SIMD16, 128 GRFs of 32 bytes, 96 bytes of per-thread
 local-id data. The development machine is an Alder Lake-P Iris Xe GT2
 (PCI `8086:46a6`).
 
-## Kernels
+## SHA-256 kernels
 
-Both kernels launch one hardware thread per 16 candidate nonces (SIMD16) and
+All three kernels launch one hardware thread per 16 candidate nonces (SIMD16) and
 16 hardware threads per workgroup, so one workgroup scans 256 nonces. The host
 computes the fixed part of the SHA-256 block and the leading-zero masks, and
 the kernel does the nonce-dependent tail, SHA-256 compression, hit test and
@@ -48,10 +49,45 @@ slot. The nonce and the two 4-word hash halves are written with untyped surface
 writes (`x` and `xyzw` descriptors), which handle all 16 SIMD lanes. The host
 reads slot 0 and verifies the full digest in the core solver.
 
+## HashX kernel
+
+`hashx_pow.asm` is a SIMD16 interpreter for the HashX program exported by
+`hashx_export()`. The host puts the hash keys, difficulty masks, base nonce and
+chunk count in the first 96 bytes of the data BO and copies the program
+(16 bytes per instruction, at most 512 instructions) to data+0x2000. The
+eight 64-bit HashX registers live in GRF `r64..r95` and are addressed through
+`a0`; opcodes 0..10 (MUL_R, SMULH_R, UMULH_R, SUB_R, XOR_R, ADD_RS, ROR_C,
+ADD_C, XOR_C, TARGET, BRANCH) are decoded from the 16-byte instruction stream.
+The kernel performs the SipHash24 register expansion, executes the generated
+program, performs the finalization additions and two SipRounds, then applies
+the same leading-zero test, atomic slot claim and slot-cap-8 result store as
+the SHA kernels.
+
+HashX programs have 16 blocks with a TARGET at `1 + 32k` and a BRANCH at
+`17 + 32k`; the replay segment `2 + 32k .. 16 + 32k` contains only arithmetic
+opcodes. The interpreter keeps per-lane `BE` (branch-enable) and `ACTIVE`
+vectors. When a branch is taken by any lanes, it replays the segment for those
+lanes by setting `ACTIVE = TAKEN` and stores the results through predicated
+`a0` writes. The replay is entered whenever the segment is non-empty, even if
+`TAKEN` is zero: with `ACTIVE = 0` every write is predicated off, so a
+zero-taken replay is a no-op. A scalar `.any16h` gate on `TAKEN` was observed
+to drop a single taken lane after earlier replays on gen12lp, so the kernel
+does not rely on one. TARGET and BRANCH opcodes are additionally ignored while
+`MODE == 1` (inside a replay), which keeps a malformed program from nesting
+replays.
+
+The host API is `anubis_i915_hashx_solve()`, opt-in via
+`ANUBIS_I915_HASHX=1` (or `anubis_set_preferred_backend("hashx", "i915")`).
+`ANUBIS_I915_HASHX_CHUNK` sets the nonces per dispatch (default 4,194,304),
+clamped to 1024..67,108,864. The core re-verifies every hit with
+`anubis_verify_hashx`. On the Iris Xe the interpreter is slower than the CPU
+for HashX, so it remains opt-in; see the benchmark below.
+
 ## Register and parameter ABI
 
-The parameter block (`l0_params`) lives at data offset 0 and is 480 bytes; the
-surface state covers 512 bytes:
+For SHA-256 the parameter block lives at data offset 0 and is 480 bytes. BTI 0
+now covers the full 64 KiB data BO (the HashX program lives at data+0x2000), so
+the first 512 bytes remain the SHA parameter area:
 
 | offset | field |
 |---:|---|
@@ -69,9 +105,23 @@ surface state covers 512 bytes:
 | 192..223 | `masks[8]`, digest masks for the leading-zero test |
 | 224..479 | `K[64]`, SHA-256 round constants |
 
+For HashX the first 96 bytes of the data BO are:
+
+| offset | field |
+|---:|---|
+| 0 | `code_size` (instruction count) |
+| 4 | `difficulty` (informational) |
+| 8 | `base_nonce` |
+| 12 | `count` (lanes with `gid >= count` are masked off) |
+| 16..47 | `keys[8]`: `k0_lo, k0_hi, ..., k3_lo, k3_hi` |
+| 48..79 | `masks[8]`, leading-zero digest masks |
+
+The HashX program is at data+0x2000 (`code_size * 16` bytes, maximum 8 KiB).
+
 The result block is at data+`0x400` (304 bytes: count, nonces[8], hashes[8][8]);
 the completion store used by the backend is at data+`0x300`. Both live in the
-data BO, clear of the 512-byte parameter surface.
+data BO, clear of the SHA parameters and the HashX program. Only slots 0..7
+are written, even if more threads hit.
 
 The kernel selects its BTI 0/BTI 1 surfaces from the shared surface states:
 BTI 0 is the parameter surface and BTI 1 is the result surface. The argument
@@ -85,18 +135,19 @@ All GPU objects live in one private 48-bit VA space at `0x0000700000000000`:
 
 | object | VA | holds |
 |---|---|---|
-| IOB (1 MiB) | `+0x000000` | `sha256_pow_sha` at `+0x10000`, `sha256_pow_fast` at `+0x14000`, K constants at `+0x20000`, indirect-data payload at `+0x30000` |
+| IOB (1 MiB) | `+0x000000` | `sha256_pow_sha` at `+0x10000`, `sha256_pow_fast` at `+0x14000`, `hashx_pow` at `+0x18000`, K constants at `+0x20000`, indirect-data payload at `+0x30000` |
 | SSH (64 KiB) | `+0x200000` | surface states at `+0x40`/`+0x80`, binding table at `+0xc0` |
 | DSH (64 KiB) | `+0x300000` | the 32-byte `INTERFACE_DESCRIPTOR_DATA` at `+0` |
-| data (64 KiB) | `+0x400000` | `l0_params` at `+0` (0..0x1DF), completion store at `+0x300`, `l0_results` at `+0x400` |
+| data (64 KiB) | `+0x400000` | SHA params at `+0` (0..0x1DF), HashX params at `+0` (0..0x5F), completion store at `+0x300`, results at `+0x400`, HashX program at `+0x2000..0x3FFF` |
 | batch (64 KiB) | `+0x500000` | the command stream |
 | prime (4 KiB) | `+0x600000` | one `MI_BATCH_BUFFER_END`, for the first-request quirk |
 
 The dispatch is fixed at a 256-lane workgroup (16 hardware threads, SIMD16,
 96 bytes of local-id data per thread), i.e. 0x680 bytes of indirect data. The
 batch reloads the interface descriptor from DSH on every dispatch, so
-`anubis_i915_solve` selects the mode 1 or mode 0 kernel by writing the kernel
-start pointer (`DSH+0`/`DSH+4`) before submitting the batch.
+`anubis_i915_solve` selects the SHA mode 1 or mode 0 kernel and
+`anubis_i915_hashx_solve` selects the HashX kernel by writing the kernel start
+pointer (`DSH+0`/`DSH+4`) before submitting the batch.
 
 ## The compute batch
 
@@ -155,6 +206,21 @@ them.
   returns the slot in `r4.0`, and the hit mask is captured before the atomic
   and recombined after it with `slot < 8` so the stores are disabled once the
   8-slot result buffer is full.
+* **HashX needs split 32x32->64 multiplies.** A full 32-bit source in a SIMD16
+  `mul`/`mach` pair hung the GPU; split it into M0/M8 `mul ... :uw` +
+  `mach ... {AccWrEn}` + `mov ... acc0`, using the base and base+1 registers.
+  Unsigned compares (`:ud`) are required for all carries and borrows.
+* **`a0` indirect GRF access** uses a uniform byte offset (`0x800` is GRF 64,
+  each 64-bit HashX register takes 128 bytes, and a 16-lane vector occupies
+  two GRFs). `ROR_C` by 32 must set the `>= 32` predicate before masking the
+  count to 5 bits, because gen12lp masks shift counts by 31.
+* **The replay gate uses `ACTIVE = TAKEN` instead of a scalar branch on
+  `.any16h`.** After earlier replays, `.any16h` on a single taken lane could
+  report false even though a per-lane predicated instruction saw the flag.
+  Entering replay for a zero-taken branch is semantically a no-op because all
+  destination writes are predicated on `ACTIVE`.
+* **BTI 0 must cover the full 64 KiB data BO** for HashX, because the program is
+  fetched from data+0x2000. The SHA parameter reads are unchanged.
 
 ## References
 
@@ -172,13 +238,13 @@ them.
 ## Tests / benchmark
 
 ```sh
-# pure-Python checks (no IGA needed): block construction, division magics, SHA ring
+# pure-Python checks (no IGA needed): SHA block/ring and HashX kernel structure
 python3 tools/gen_i915_asm.py --selftest
 # regenerate the checked-in .asm sources and i915_kernel.h (needs iga64)
 make i915-kernel
-# backend self-test (compile-time test main)
-cc -O2 -Isrc/i915 -DANUBIS_I915_TEST_MAIN -o /tmp/i915_raw_test \
-   src/i915/i915_raw.c -lpthread && /tmp/i915_raw_test
+# backend self-test (SHA-256 and HashX on the GPU; compile-time test main)
+cc -O2 -Isrc/i915 -Isrc/hashx -DANUBIS_I915_TEST_MAIN -o /tmp/i915_raw_test \
+   src/i915/i915_raw.c src/hashx/hashx.c -lpthread && /tmp/i915_raw_test
 # fixed-work benchmark and solve-until-hit benchmark
 python3 tools/bench_backend_fixed.py --backends i915,opencl,vulkan --reps 15
 python3 tools/bench_gpu.py --modes "raw i915,opencl" --reps 5
@@ -188,6 +254,27 @@ The kernels were checked against Python/hashlib on hardware for both modes,
 both byte orders, prefix lengths 0..51 (mode 1) and 0..35 (mode 0) including
 multi-block prefixes, first-chunk and second-chunk searches (`base_nonce != 0`),
 non-multiples of 256, and nonces through `0xFFFFFFFF`.
+
+The HashX kernel was checked against `hashx_hash` on the same GPU: all 16 SIMD
+lanes, every opcode and immediate edge case, synthetic branch/replay programs,
+all 256 lanes of several challenges (digests compared word for word),
+multi-group searches (e.g. difficulty 8, 4096 nonces, 16 groups: all 16 hit
+threads found with matching digests), difficulties 0..256, counts that are not
+multiples of 256, high nonces through `0xFFFFFFFF`, a no-op program and an
+empty replay segment. The integrated path was exercised through
+`anubis_solve_hashx` with `ANUBIS_I915_HASHX=1` and
+`anubis_set_preferred_backend("hashx", "i915")`; every returned hit was
+re-verified by `anubis_verify_hashx`, and the raw i915 SHA-256 path was
+re-verified after the change.
+
+HashX fixed-work throughput (difficulty 64, no hit expected, one 4,194,304-nonce
+dispatch) is **23.55 MH/s** median of 7 runs after 2 warm-up dispatches. The
+library's find-hit benchmark at difficulty 20 (`anubis_benchmark_algorithm
+("hashx", 1500)`) reports raw i915 4.31 MH/s, Vulkan 2.33 MH/s and CPU
+45.14 MH/s (the benchmark's rate is based on the returned nonce, not the whole
+dispatched chunk). CPU is still fastest for HashX on this Iris Xe, so the raw
+i915 HashX path stays behind `ANUBIS_I915_HASHX`; the raw data is in
+`results/hashx-i915-irisxe-2026-12-20.json`.
 
 Fixed-work throughput on the Iris Xe (ADL GT2, 96 EU), 4,194,304 nonces per
 dispatch, median of 15 runs after 3 warm-ups; the table is the median of three

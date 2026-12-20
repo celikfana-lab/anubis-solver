@@ -1,10 +1,11 @@
 /*
- * i915_raw.c — raw i915 compute backend for the SHA-256 PoW kernel.
+ * i915_raw.c — raw i915 compute backend for the SHA-256 and HashX kernels.
  *
  * No Mesa, no OpenCL, no Level Zero, no libdrm: only the i915 GEM uAPI
  * (DRM_IOCTL_I915_GEM_*), a private VM, a batch buffer with the gen12lp
- * compute state, and two hand-written gen12lp kernels (mode 1: raw 4-byte
- * nonce, mode 0: decimal nonce) embedded in src/i915/i915_kernel.h.
+ * compute state, and hand-written gen12lp kernels for SHA-256 (mode 1: raw
+ * 4-byte nonce, mode 0: decimal nonce) and HashX (SIMD16 interpreter)
+ * embedded in src/i915/i915_kernel.h.
  *
  * The state below is built from the video driver's own source (Mesa's
  * genxml/executor for the command encodings and NEO's gen12lp command
@@ -31,6 +32,7 @@
 #include <drm/drm.h>
 #include <drm/i915_drm.h>
 
+#include "hashx.h"
 #include "i915_kernel.h"
 
 /* ------------------------------------------------------------------ */
@@ -53,10 +55,12 @@
 
 #define I915_IOB_KERNEL_SHA_OFF  0x00010000u
 #define I915_IOB_KERNEL_FAST_OFF 0x00014000u
+#define I915_IOB_KERNEL_HASHX_OFF 0x00018000u
 #define I915_IOB_CONST_OFF   0x00020000u
 #define I915_IOB_PAYLOAD_OFF 0x00030000u
 #define I915_IOB_KERNEL_SHA_VA   (I915_VA_IOB + I915_IOB_KERNEL_SHA_OFF)
 #define I915_IOB_KERNEL_FAST_VA  (I915_VA_IOB + I915_IOB_KERNEL_FAST_OFF)
+#define I915_IOB_KERNEL_HASHX_VA (I915_VA_IOB + I915_IOB_KERNEL_HASHX_OFF)
 #define I915_IOB_CONST_VA    (I915_VA_IOB + I915_IOB_CONST_OFF)
 #define I915_IOB_PAYLOAD_VA  (I915_VA_IOB + I915_IOB_PAYLOAD_OFF)
 
@@ -66,6 +70,10 @@
 #define I915_DATA_RES_VA (I915_VA_DATA + I915_DATA_RES_OFF)
 #define I915_DATA_P_SIZE  512u
 #define I915_DATA_RES_SIZE 304u
+
+#define I915_HASHX_PROG_OFF 0x2000u
+#define I915_HASHX_MAX_INSTR 512u
+#define I915_HASHX_PARAM_READ 96u
 
 #define I915_SSH_SS_P   0x40u   /* 64-byte surface state */
 #define I915_SSH_SS_RES 0x80u
@@ -104,6 +112,25 @@ typedef struct {
     uint32_t nonces[8];
     uint32_t hashes[8][8];
 } i915_sha_results;
+
+/* The HashX kernel reads three 8-dword chunks at data+0, data+32 and data+64.
+ * keys[] is interleaved k0_lo,k0_hi,...,k3_lo,k3_hi as the kernel's SipHash
+ * state expects; masks[] are the leading-zero digest masks. */
+typedef struct {
+    uint32_t code_size;
+    uint32_t difficulty;
+    uint32_t base_nonce;
+    uint32_t count;
+    uint32_t keys[8];
+    uint32_t masks[8];
+} i915_hashx_params;
+
+_Static_assert(offsetof(i915_hashx_params, keys) == 16,
+               "asm ABI: HashX keys");
+_Static_assert(offsetof(i915_hashx_params, masks) == 48,
+               "asm ABI: HashX masks");
+_Static_assert(sizeof(i915_hashx_params) <= I915_HASHX_PARAM_READ,
+               "i915_hashx_params must fit the kernel's 96-byte read");
 
 struct i915_bo {
     uint32_t handle;
@@ -217,8 +244,10 @@ static void i915_fill_surface_state(uint8_t *ss, uint64_t base, uint32_t size,
 static void i915_fill_ssh(uint8_t *ssh)
 {
     memset(ssh, 0, I915_SSH_SIZE);
+    /* The SHA kernels only touch the first 512 bytes, but the HashX kernel
+     * fetches its program from data+0x2000, so BTI 0 spans the whole data BO. */
     i915_fill_surface_state(ssh + I915_SSH_SS_P, I915_DATA_P_VA,
-                            I915_DATA_P_SIZE, 4);
+                            I915_DATA_SIZE, 4);
     i915_fill_surface_state(ssh + I915_SSH_SS_RES, I915_DATA_RES_VA,
                             I915_DATA_RES_SIZE, 4);
     put32(ssh + I915_SSH_BTI + 0, I915_SSH_SS_P);
@@ -241,6 +270,15 @@ static void i915_fill_idd(uint8_t *dsh)
     idd[7] = (uint32_t)(ANUBIS_I915_CROSS_THREAD_DATA_SIZE / ANUBIS_I915_GRF_SIZE);
 }
 
+/* Write the kernel start pointer into the 32-byte interface descriptor. */
+static void i915_set_ksp(uint64_t ksp)
+{
+    uint32_t *idd = (uint32_t *)g_i915.dsh.map;
+
+    idd[0] = (uint32_t)ksp;
+    idd[1] = (uint32_t)(ksp >> 32);
+}
+
 /*
  * The batch reloads the 32-byte interface descriptor from DSH on every
  * dispatch, so changing the kernel start pointer only means writing the first
@@ -248,12 +286,13 @@ static void i915_fill_idd(uint8_t *dsh)
  */
 static void i915_select_kernel(int mode)
 {
-    uint32_t *idd = (uint32_t *)g_i915.dsh.map;
-    uint64_t ksp = (mode == 0) ? I915_IOB_KERNEL_FAST_OFF
-                               : I915_IOB_KERNEL_SHA_OFF;
+    i915_set_ksp((mode == 0) ? I915_IOB_KERNEL_FAST_OFF
+                             : I915_IOB_KERNEL_SHA_OFF);
+}
 
-    idd[0] = (uint32_t)ksp;
-    idd[1] = (uint32_t)(ksp >> 32);
+static void i915_select_hashx_kernel(void)
+{
+    i915_set_ksp(I915_IOB_KERNEL_HASHX_OFF);
 }
 
 /* Emit MOCS + address + modify-enable for one SBA base pointer. */
@@ -567,6 +606,40 @@ static int i915_submit_bo(struct i915_bo *batch_bo, uint32_t batch_len)
     return rc;
 }
 
+/* Submit one dispatch and wait for the batch's post-sync store. */
+static int i915_run_batch(uint32_t groups)
+{
+    volatile uint64_t *done =
+        (volatile uint64_t *)((uint8_t *)g_i915.data.map + 0x300);
+    uint32_t *batch = (uint32_t *)g_i915.batch.map;
+    uint64_t seq = ++g_i915.seq;
+    uint64_t deadline;
+    uint32_t batch_len;
+
+    *done = 0;
+    __sync_synchronize();
+    batch_len = i915_build_batch(batch, groups, seq);
+    __sync_synchronize();
+    if (i915_submit_bo(&g_i915.batch, batch_len) != 0) {
+        return -1;
+    }
+    deadline = (uint64_t)(i915_now() * 1000.0) + 30000u;
+    while (*done != seq) {
+        if ((uint64_t)(i915_now() * 1000.0) > deadline) {
+            if (i915_debug()) {
+                fprintf(stderr, "i915: completion store timed out\n");
+            }
+            return -1;
+        }
+        usleep(50);
+    }
+    __sync_synchronize();
+    if (i915_debug()) {
+        fprintf(stderr, "i915: batch_len=%u bytes\n", batch_len);
+    }
+    return 0;
+}
+
 static int i915_init(void)
 {
     struct drm_i915_gem_vm_control vm;
@@ -620,6 +693,9 @@ static int i915_init(void)
            anubis_i915_kernel_sha_text, ANUBIS_I915_KERNEL_SHA_TEXT_SIZE);
     memcpy((uint8_t *)g_i915.iob.map + I915_IOB_KERNEL_FAST_OFF,
            anubis_i915_kernel_fast_text, ANUBIS_I915_KERNEL_FAST_TEXT_SIZE);
+    memcpy((uint8_t *)g_i915.iob.map + I915_IOB_KERNEL_HASHX_OFF,
+           anubis_i915_kernel_hashx_text,
+           ANUBIS_I915_KERNEL_HASHX_TEXT_SIZE);
     memcpy((uint8_t *)g_i915.iob.map + I915_IOB_CONST_OFF,
            anubis_i915_kernel_const, ANUBIS_I915_CONST_SIZE);
     i915_fill_payload((uint8_t *)g_i915.iob.map + I915_IOB_PAYLOAD_OFF);
@@ -872,10 +948,151 @@ int anubis_i915_solve(const uint32_t mid[8], const uint8_t *prefix,
     return rc;
 }
 
+/*
+ * HashX solve: export the program once into the data BO at +0x2000, then
+ * dispatch chunks of nonces.  Returns 0 on a hit (the caller re-verifies),
+ * 1 when max_nonce is exhausted, -1 on a backend failure.
+ */
+int anubis_i915_hashx_solve(const void *state, size_t state_size,
+                            int difficulty, uint64_t max_nonce,
+                            double budget_ms, uint32_t *out_nonce,
+                            char out_hex[65], double *out_ms)
+{
+    uint64_t keys[4];
+    uint64_t base = 0, maxn;
+    uint32_t chunk;
+    uint32_t bits;
+    double t0;
+    int rc = 1;
+    int i;
+    uint8_t *data;
+    i915_hashx_params *p;
+    i915_sha_results *res;
+    size_t ninstr = 0;
+
+    if (state == NULL || out_nonce == NULL || out_hex == NULL) {
+        return -1;
+    }
+    if (difficulty < 0 || difficulty > 256) {
+        return -1;
+    }
+    if (!i915_init()) {
+        return -1;
+    }
+
+    data = (uint8_t *)g_i915.data.map;
+    pthread_mutex_lock(&g_i915.mu);
+    t0 = i915_now();
+
+    p = (i915_hashx_params *)data;
+    res = (i915_sha_results *)(data + I915_DATA_RES_OFF);
+    memset(p, 0, I915_HASHX_PARAM_READ);
+    if (hashx_export(state, state_size, keys,
+                     (uint32_t *)(data + I915_HASHX_PROG_OFF),
+                     &ninstr) != 0 ||
+        ninstr == 0 || ninstr > I915_HASHX_MAX_INSTR) {
+        pthread_mutex_unlock(&g_i915.mu);
+        return -1;
+    }
+
+    i915_select_hashx_kernel();
+    p->code_size = (uint32_t)ninstr;
+    p->difficulty = (uint32_t)difficulty;
+    for (i = 0; i < 4; i++) {
+        p->keys[2 * i] = (uint32_t)keys[i];
+        p->keys[2 * i + 1] = (uint32_t)(keys[i] >> 32);
+    }
+    bits = (uint32_t)difficulty;
+    if (bits > 256u) {
+        bits = 256u;
+    }
+    for (i = 0; i < 8; i++) {
+        uint32_t n = bits > 32u * (uint32_t)i
+                         ? bits - 32u * (uint32_t)i
+                         : 0u;
+        if (n >= 32u) {
+            p->masks[i] = 0xFFFFFFFFu;
+        } else if (n == 0u) {
+            p->masks[i] = 0u;
+        } else {
+            p->masks[i] = 0xFFFFFFFFu << (32u - n);
+        }
+    }
+
+    chunk = i915_env_u32("ANUBIS_I915_HASHX_CHUNK", 1u << 22);
+    if (chunk < 1024u) {
+        chunk = 1024u;
+    }
+    if (chunk > (1u << 26)) {
+        chunk = 1u << 26;
+    }
+    maxn = max_nonce > 0xFFFFFFFFull ? 0xFFFFFFFFull : max_nonce;
+    memset(res, 0, sizeof(*res));
+
+    while (base <= maxn) {
+        uint64_t remaining = maxn - base + 1u;
+        uint32_t count = (uint32_t)(remaining < (uint64_t)chunk
+                                        ? remaining
+                                        : (uint64_t)chunk);
+        uint32_t groups;
+
+        if (count == 0u) {
+            break;
+        }
+        groups = (count + ANUBIS_I915_LOCAL_SIZE - 1u) /
+                 ANUBIS_I915_LOCAL_SIZE;
+        p->base_nonce = (uint32_t)base;
+        p->count = count;
+        __sync_synchronize();
+        if (i915_run_batch(groups) != 0) {
+            rc = -1;
+            break;
+        }
+        if (i915_debug()) {
+            fprintf(stderr, "i915 hashx: base=%u count=%u groups=%u "
+                            "chunk_ms~%.2f\n",
+                    (uint32_t)base, count, groups,
+                    (i915_now() - t0) * 1000.0);
+        }
+        if (res->count > 0) {
+            i915_hex(res->hashes[0], out_hex);
+            *out_nonce = res->nonces[0];
+            if (out_ms != NULL) {
+                *out_ms = (i915_now() - t0) * 1000.0;
+            }
+            rc = 0;
+            break;
+        }
+        base += count;
+        if (budget_ms > 0.0 && (i915_now() - t0) * 1000.0 > budget_ms) {
+            rc = 1;
+            break;
+        }
+    }
+
+    pthread_mutex_unlock(&g_i915.mu);
+    return rc;
+}
+
 /* ------------------------------------------------------------------ */
 /* standalone test harness (cc -DANUBIS_I915_TEST_MAIN ...)           */
 
 #ifdef ANUBIS_I915_TEST_MAIN
+static int i915_test_hex_ok(const char *hex, const unsigned char digest[32])
+{
+    int i;
+    for (i = 0; i < 32; i++) {
+        int hi = hex[2 * i] <= '9' ? hex[2 * i] - '0'
+                                   : (hex[2 * i] | 32) - 'a' + 10;
+        int lo = hex[2 * i + 1] <= '9' ? hex[2 * i + 1] - '0'
+                                       : (hex[2 * i + 1] | 32) - 'a' + 10;
+        if (((hi << 4) | lo) != digest[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(void)
 {
     uint32_t mid[8] = {
@@ -895,6 +1112,39 @@ int main(void)
     rc = anubis_i915_solve(mid, NULL, 0, 1, 1, 8, 1, 255, 5000.0,
                            &nonce, hex, &ms);
     printf("rc=%d nonce=%u hash=%s ms=%.3f\n", rc, nonce, hex, ms);
-    return rc == 0 ? 0 : 1;
+    if (rc != 0) {
+        return 1;
+    }
+    {
+        uint8_t seed[32];
+        void *hstate = NULL;
+        size_t hsize = 0;
+        unsigned char digest[32];
+        uint32_t hnonce = 0;
+        char hhex[65];
+        double hms = 0;
+        int hrc;
+        unsigned i;
+
+        for (i = 0; i < sizeof(seed); i++) {
+            seed[i] = (uint8_t)i;
+        }
+        if (hashx_init(seed, sizeof(seed), &hstate, &hsize) != 0) {
+            fprintf(stderr, "hashx_init failed\n");
+            return 2;
+        }
+        hrc = anubis_i915_hashx_solve(hstate, hsize, 8, 2047, 5000.0,
+                                      &hnonce, hhex, &hms);
+        hashx_hash(hstate, hsize, (unsigned long long)hnonce, digest);
+        hashx_free(hstate);
+        if (hrc != 0 || digest[0] != 0 || !i915_test_hex_ok(hhex, digest)) {
+            fprintf(stderr, "hashx selftest failed: rc=%d nonce=%u hash=%s\n",
+                    hrc, hnonce, hhex);
+            return 3;
+        }
+        printf("hashx rc=%d nonce=%u hash=%s ms=%.3f\n",
+               hrc, hnonce, hhex, hms);
+    }
+    return 0;
 }
 #endif

@@ -1,0 +1,45 @@
+{
+  "date": "2026-12-20",
+  "host": {
+    "gpu": "Intel Iris Xe Graphics (ADL GT2, 96 EU), PCI 8086:46a6",
+    "driver": "i915 (renderD128), kernel 6.17",
+    "cpu": "laptop CPU, one thread in the find-hit benchmark"
+  },
+  "kernel": "hand-written gen12lp SIMD16 HashX interpreter in src/i915/hashx_pow.asm, assembled with IGA into src/i915/i915_kernel.h",
+  "fixed_work": {
+    "dispatch_nonces": 4194304,
+    "difficulty": 64,
+    "note": "difficulty 64 made a hit effectively impossible, so every dispatch ran to completion; 2 warm-up dispatches then 7 measured dispatches, one process, GPU clocks warm",
+    "rate_mhps": [23.05, 23.55, 23.36, 24.23, 24.61, 24.26, 23.17],
+    "time_ms": [181.97, 178.11, 179.54, 173.10, 170.44, 172.86, 181.04],
+    "median_mhps": 23.55,
+    "median_time_ms": 178.11
+  },
+  "find_hit_benchmark": {
+    "call": "anubis_benchmark_algorithm(\"hashx\", 1500.0)",
+    "difficulty": 20,
+    "note": "the library reports (returned nonce + 1) / elapsed time, so a GPU that dispatches a whole chunk before reading the hit reports the position of the first stored nonce rather than the full batch work",
+    "results": [
+      {"backend": "cuda", "ok": false, "rate": 0.0, "ms": 0.0},
+      {"backend": "i915", "ok": true, "rate": 4311912.3, "ms": 171.648},
+      {"backend": "levelzero", "ok": false, "rate": 0.0, "ms": 0.0},
+      {"backend": "vulkan", "ok": true, "rate": 2326775.2, "ms": 318.094},
+      {"backend": "ptx", "ok": false, "rate": 0.0, "ms": 0.0},
+      {"backend": "cpu", "ok": true, "rate": 45137035.0, "ms": 16.397}
+    ],
+    "fastest": "cpu"
+  },
+  "correctness": {
+    "reference": "src/hashx/hashx.c (hashx_hash / hashx_export)",
+    "checks": [
+      "all 16 SIMD lanes, every opcode, and immediate edge cases for ADD_RS, ROR_C, ADD_C and XOR_C",
+      "all 256 lanes of several challenges compared word-for-word with hashx_hash",
+      "synthetic branch/replay programs, no-op program and empty replay segment",
+      "difficulty 8, count 4096, 16 groups: all 16 hit threads found with matching digests",
+      "difficulties 0..256, non-multiples of 256 and high nonces through 0xFFFFFFFF",
+      "integrated anubis_solve_hashx with ANUBIS_I915_HASHX=1 and preferred backend i915; every hit re-verified with anubis_verify_hashx",
+      "raw i915 SHA-256 path re-verified after the surface and kernel-layout change"
+    ]
+  },
+  "notes": "Correct and faster than the Level Zero and Vulkan HashX paths on this Iris Xe, but still slower than the CPU; gated behind ANUBIS_I915_HASHX=1 (or an explicit hashx=i915 preference)."
+}

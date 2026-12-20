@@ -48,12 +48,16 @@ If the headers are missing the backend is simply not compiled; see
 |---|---|---|
 | Argon2id | `ANUBIS_GPU_ARGON2=1` | CUDA, Level Zero, Vulkan |
 | HashX | `ANUBIS_GPU_HASHX=1` | CUDA |
-| HashX (Intel iGPU) | `ANUBIS_L0_HASHX=1` | Level Zero |
+| HashX (Intel iGPU, raw i915) | `ANUBIS_I915_HASHX=1` | raw i915 |
+| HashX (Intel iGPU, Level Zero) | `ANUBIS_L0_HASHX=1` | Level Zero |
 | HashX (portable) | `ANUBIS_VULKAN_HASHX=1` | Vulkan |
 | SHA-256 (`sha256`/`wasm-sha256`, `fast`/`slow`) | on by default | CUDA, PTX, raw i915, Level Zero, Vulkan, OpenCL |
 
-The Level Zero and Vulkan HashX kernels are correct but slower than the CPU on
-an Iris Xe, hence their separate flags.
+The raw i915, Level Zero and Vulkan HashX kernels are correct but slower than
+the CPU on an Iris Xe, hence their separate flags. Raw i915 is the fastest of
+the three GPU HashX paths (23.55 MH/s fixed work vs 2–3 MH/s for Level Zero /
+Vulkan in the same 2026-12-20 run) but still below the CPU's 45.14 MH/s
+find-hit benchmark.
 
 ## Benchmark and choose a backend
 
@@ -115,7 +119,8 @@ applies, so a mis-set preference cannot wedge a solve.
 | `ANUBIS_I915_MIN_WORK` | minimum expected nonces before a raw-i915 dispatch is worth it (default 2^16 for `sha256`, 2^20 for `fast`/`slow`) |
 | `ANUBIS_L0_ARGON2_LANES` | concurrent Argon2id hashes on Level Zero (default 64) |
 | `ANUBIS_VULKAN_ARGON2_LANES` | concurrent Argon2id hashes on Vulkan (default 64) |
-| `ANUBIS_CUDA_HASHX_CHUNK`, `ANUBIS_L0_HASHX_CHUNK`, `ANUBIS_VULKAN_HASHX_CHUNK` | HashX nonces per dispatch |
+| `ANUBIS_I915_HASHX` | enable HashX on the raw i915 backend (opt-in) |
+| `ANUBIS_CUDA_HASHX_CHUNK`, `ANUBIS_I915_HASHX_CHUNK`, `ANUBIS_L0_HASHX_CHUNK`, `ANUBIS_VULKAN_HASHX_CHUNK` | HashX nonces per dispatch |
 | `ANUBIS_OPENCL_CHUNK`, `ANUBIS_OPENCL_HASHX_CHUNK` | OpenCL dispatch sizes |
 | `ANUBIS_OPENCL_SPIRV` | build SHA-256 from the embedded OpenCL-SPIR-V blob instead of OpenCL C (experimental) |
 | `ANUBIS_OPENCL_SPIRV_PATH` | load a different `.spv` file instead of the embedded blob |
@@ -170,6 +175,10 @@ than a digest.
 | Vulkan | Intel Iris Xe | ~230–330 h/s | error |
 | Level Zero | Intel Iris Xe | ~200–290 h/s | ~2–3 MH/s |
 | CPU | 1 thread | ~40 h/s | ~4 MH/s |
+
+The 2026-12-20 HashX run on the Iris Xe measured raw i915 at 23.55 MH/s
+(4,194,304-nonce fixed-work dispatch), Vulkan at 2.33 MH/s and CPU at
+45.14 MH/s in the library's find-hit benchmark (`results/hashx-i915-irisxe-2026-12-20.json`).
 
 Full tables, per-version numbers and raw JSON live in [SPEED.md](../SPEED.md)
 and `results/`.
@@ -270,27 +279,30 @@ Argon2id kernel; a vendor ICD (Intel NEO, NVIDIA, AMD) is the intended target.
 
 ## Raw i915 (Intel gen12lp, no Mesa/OpenCL/NEO)
 
-`src/i915/i915_raw.c` is a self-contained SHA-256 backend for Intel Xe-LP
+`src/i915/i915_raw.c` is a self-contained SHA-256 and HashX backend for Intel Xe-LP
 (gen12lp: Iris Xe / Tiger Lake / Rocket Lake / Alder Lake / DG1). It opens
 `/dev/dri/renderD128`, creates a private i915 VM and context, and submits a
 batch carrying the gen12lp compute state (STATE_BASE_ADDRESS, MEDIA_VFE_STATE,
 the interface descriptor, surface states and the GPGPU walker) together with a
 hand-written gen12lp kernel: `sha256_pow_sha.asm` for mode 1 (raw 4-byte
-nonce) and `sha256_pow_fast.asm` for mode 0 (decimal nonce). The assembly is
-generated and assembled with IGA by `tools/gen_i915_asm.py` into
-`src/i915/i915_kernel.h`; the normal build needs only `drm/i915_drm.h`, and
-the run-time path needs only the i915 kernel driver. Mesa, libdrm, OpenCL,
-Level Zero, Vulkan, IGC and IGA are not linked or opened at run time.
+nonce), `sha256_pow_fast.asm` for mode 0 (decimal nonce) and `hashx_pow.asm`
+for the SIMD16 HashX interpreter. The assembly is generated and assembled with
+IGA by `tools/gen_i915_asm.py` into `src/i915/i915_kernel.h`; the normal build
+needs only `drm/i915_drm.h`, and the run-time path needs only the i915 kernel
+driver. Mesa, libdrm, OpenCL, Level Zero, Vulkan, IGC and IGA are not linked
+or opened at run time.
 
 `make` auto-detects the headers (`I915=auto`); `make I915=0` skips the backend.
 Regenerating the embedded kernels is `make i915-kernel`, which needs `iga64`
 (for example from libigc2-tools) on the build machine and writes
-`src/i915/sha256_pow_{sha,fast}.asm` and `src/i915/i915_kernel.h`. This is a
-build-time step only; `tools/gen_i915_asm.py --selftest` checks the block
-construction, division magics and SHA ring without IGA. The backend is
-work-threshold gated like the others; pick it explicitly with
-`solver.set_backend("sha256", "i915")`, the CLI `--set-backend`, or the
-backend-preference API.
+`src/i915/sha256_pow_{sha,fast}.asm`, `src/i915/hashx_pow.asm` and
+`src/i915/i915_kernel.h`. This is a build-time step only;
+`tools/gen_i915_asm.py --selftest` checks the SHA block construction, division
+mags, SHA ring and HashX kernel structure without IGA. The SHA-256 path is
+work-threshold gated like the others; the HashX path is opt-in with
+`ANUBIS_I915_HASHX=1`. Pick either explicitly with
+`solver.set_backend("sha256", "i915")` / `solver.set_backend("hashx", "i915")`,
+the CLI `--set-backend`, or the backend-preference API.
 
 Three quirks of the i915 compute path are worth writing down, because each one
 looks like a kernel bug:

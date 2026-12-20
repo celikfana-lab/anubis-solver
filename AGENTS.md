@@ -50,7 +50,7 @@ python3 src/nvidia/ptx/altcha_gpu_selftest.py  # clone-only GPU self-test: kerne
 make bench-ptx && ./build/bench_ptx           # the PTX tier, benchmarked in C
 python3 tools/bench_gpu.py --reps 5           # GPU backends: auto/raw i915/L0/Vulkan/OpenCL/CPU
 python3 tools/bench_backend_fixed.py --backends i915,opencl,vulkan --reps 15  # fixed-work MH/s
-make i915-kernel                              # regenerate src/i915/{i915_kernel.h,sha256_pow_*.asm} (needs iga64)
+make i915-kernel                              # regenerate src/i915/{i915_kernel.h,sha256_pow_*.asm,hashx_pow.asm} (needs iga64)
 python3 src/nvidia/ptx/bench_ptx_high.py --reps 3  # 2^32-nonce sustained rate
 kaggle kernels push -p src/nvidia/ptx/kaggle_gpu_c   # the same on 2x T4
 python3 src/nvidia/ptx/bench_argon2id_ptx.py  # Argon2id as PTX vs CUDA, needs nvcc + GPU
@@ -108,7 +108,7 @@ webgpu/run.sh                              # HashX on WebGPU (needs Chrome; see 
 | `src/meatrider/` | the Bitcoin-header tier: the portable reference, `meatrider_*` clones of the CPU kernels, one kernel per accelerator, the backend table, the PTX kernel, and a README that says which byte is what |
 | `src/nvidia/cuda/*.cu` | CUDA backends (SHA-256, Argon2id, HashX) |
 | `src/nvidia/ptx/` | the PTX tier: embedded kernels, the driver loader, the C HashX JIT emitter (`ptx_hashx_jit.c`), the C benchmark, and the Kaggle job |
-| `src/i915/` | raw i915 (gen12lp) backend: GEM uAPI + compute state in `i915_raw.c`; hand-written gen12lp assembly in `sha256_pow_sha.asm` (mode 1) and `sha256_pow_fast.asm` (mode 0), assembled into `i915_kernel.h` by `tools/gen_i915_asm.py` (needs `iga64` at regeneration time only) |
+| `src/i915/` | raw i915 (gen12lp) backend: GEM uAPI + compute state in `i915_raw.c`; hand-written gen12lp assembly in `sha256_pow_sha.asm` (mode 1), `sha256_pow_fast.asm` (mode 0) and `hashx_pow.asm` (SIMD16 HashX interpreter), assembled into `i915_kernel.h` by `tools/gen_i915_asm.py` (needs `iga64` at regeneration time only) |
 | `src/intel/levelzero/*.c` | Level Zero backends; kernels in `src/intel/levelzero/*.cl` |
 | `src/intel/levelzero/level_zero/` | vendored `ze_api.h`, so the one `.so` builds without `libze-dev` |
 | `src/google/tpu/` | Google TPU through the PJRT C API, `sha256` tier; `libtpu.so` is `dlopen`ed |
@@ -155,8 +155,9 @@ webgpu/run.sh                              # HashX on WebGPU (needs Chrome; see 
 ## Backend rules (important)
 
 - GPU use is **opt-in** for Argon2id/HashX (`ANUBIS_GPU_ARGON2`,
-  `ANUBIS_GPU_HASHX`, `ANUBIS_L0_HASHX`, `ANUBIS_VULKAN_HASHX`) and threshold
-  gated for SHA-256. The CPU is always built and always the fallback.
+  `ANUBIS_GPU_HASHX`, `ANUBIS_I915_HASHX`, `ANUBIS_L0_HASHX`,
+  `ANUBIS_VULKAN_HASHX`) and threshold gated for SHA-256. The CPU is always
+  built and always the fallback.
 - Dispatch order: **CUDA → PTX → raw i915 → Level Zero → Vulkan → OpenCL →
   CPU**. The PTX tier is part of the NVIDIA path: `ANUBIS_PTX=1` forces SHA-256
   onto it, and the HashX JIT runs whenever `ANUBIS_GPU_HASHX`/`ANUBIS_PTX_HASHX`
@@ -181,7 +182,7 @@ webgpu/run.sh                              # HashX on WebGPU (needs Chrome; see 
 | `src/vulkan/hashx.spv(.h)` | `tools/build_vulkan_spvasm.sh` (source: `src/vulkan/spvasm/hashx.spvasm`) |
 | `src/intel/levelzero/hashx_l0.spv(.h)` | clang/llvm-spirv (see `docs/development.md`) |
 | `src/opencl/opencl_kernels.h` | `python3 tools/embed_opencl_kernels.py` |
-| `src/i915/i915_kernel.h`, `src/i915/sha256_pow_{sha,fast}.asm` | `make i915-kernel` (`tools/gen_i915_asm.py`; needs `iga64` from libigc2-tools) |
+| `src/i915/i915_kernel.h`, `src/i915/sha256_pow_{sha,fast}.asm`, `src/i915/hashx_pow.asm` | `make i915-kernel` (`tools/gen_i915_asm.py`; needs `iga64` from libigc2-tools) |
 | `src/cpu/x64/avx2.s`, `src/cpu/x64/avx512.s` | `tools/gen_avx2_s.py`, `tools/gen_avx512_s.py` |
 | `src/meatrider/meatrider_{avx2,avx512,shani}.s` | `python3 tools/gen_meatrider_s.py` (re-emits the `sha256` tier's kernels under meatrider symbols; `--check` fails when stale) |
 | `src/vulkan/meatrider_comp.spv(.h)` | `tools/build_vulkan_spvasm.sh` (source: `src/vulkan/spvasm/meatrider_comp.spvasm`) |

@@ -47,6 +47,33 @@
     ],
     "description": "One-thread 1+1 kernel"
   },
+  "HASS coin flip game kernel": {
+    "prefix": "coinflip",
+    "body": [
+      ".kernel ${1:coin_flip}",
+      ".regs 16",
+      ".param 8",
+      ".param 4",
+      "",
+      "start:",
+      "    [B------:R-:W0:Y:S01] S2R R0, SR_CLOCKLO ;",
+      "    [B------:R-:W1:Y:S01] S2R R1, SR_TID.X ;",
+      "    [B------:R-:W-:Y:S15] MOV R3, 0x9e3779b9 ;",
+      "    [B01----:R-:W-:Y:S15] LOP3.LUT R2, R0, R1, RZ, 0x3c, !PT ;",
+      "    [B------:R-:W-:Y:S15] IMAD R4, R2, R3, RZ ;",
+      "    [B------:R-:W-:Y:S15] SHF.R.U32.HI R5, R4, 0x1f, RZ ;",
+      "    [B------:R-:W-:Y:S15] MOV R6, c[0x0][0x160] ;",
+      "    [B------:R-:W-:Y:S15] MOV R7, c[0x0][0x164] ;",
+      "    [B------:R-:W-:Y:S15] MOV R8, c[0x0][0x168] ;",
+      "    [B------:R-:W-:Y:S15] MOV R9, 0x0 ;",
+      "    [B------:R-:W-:Y:S15] ISETP.EQ.U32.AND P0, PT, R5, R8, PT ;",
+      "    [B------:R-:W-:Y:S15] @P0 MOV R9, 0x1 ;",
+      "    [B------:R-:W-:Y:S15] STG.E.SYS [R6], R5 ;",
+      "    [B------:R-:W-:Y:S15] STG.E.SYS [R6+0x4], R9 ;",
+      "    [B------:R-:W-:Y:S15] EXIT ;"
+    ],
+    "description": "Classic heads/tails coin flip game kernel"
+  },
   "HASS control code": {
     "prefix": "ctrl",
     "body": [

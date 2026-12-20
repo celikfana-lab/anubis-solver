@@ -12,6 +12,7 @@ No Python interpreter, `ptxas`, or `nvdisasm` is used at assembly time.
 make
 ./hassasm examples/hello.s -o examples/hello.cubin
 ./hassasm examples/one_plus_one.s -o examples/one_plus_one.cubin
+./hassasm examples/coin_flip.s -o examples/coin_flip.cubin
 ./hassasm --selftest
 ./hassasm --check examples/hello.s
 ```
@@ -31,11 +32,16 @@ can load and run a cubin without requiring CUDA headers at build time:
 make host
 ./examples/run_example examples/hello.cubin hello_kernel
 ./examples/run_example examples/one_plus_one.cubin one_plus_one
+./examples/coin_flip_game examples/coin_flip.cubin
 ```
 
 `examples/hello.s` writes `HELLO\0\0\0` to a pointer argument, and
 `examples/one_plus_one.s` computes `1 + 1` and stores the 32-bit result `2`.
-Both examples are intended to be launched as one block of one thread.
+`examples/coin_flip.s` is the classic heads/tails guessing game: it mixes the
+SM75 clock counter with the thread id, stores the coin result (0 = tails,
+1 = heads) and a win flag, and `examples/coin_flip_game.c` prompts for `h` or
+`t` and reports whether you guessed right.  These examples are intended to be
+launched as one block of one thread.
 
 ## VS Code extension
 

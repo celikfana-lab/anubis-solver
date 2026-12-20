@@ -25,9 +25,9 @@ JavaScript/JSON with no runtime dependencies and no build step.
   - instruction modifiers (`.WIDE`, `.U32`, `.SYS`, `.reuse`, ...)
   - registers, predicates, barriers and special registers
   - control-code templates
-- **Snippets** for a kernel skeleton, Hello World, `1 + 1`, common instructions
-  (`MOV`, `IADD3`, `IMAD.WIDE`, `LOP3`, `SHF`, `ISETP`, `LDG`, `STG`, `BRA`,
-  `BSSY`) and control codes.
+- **Snippets** for a kernel skeleton, Hello World, `1 + 1`, the heads/tails
+  coin-flip game, common instructions (`MOV`, `IADD3`, `IMAD.WIDE`, `LOP3`,
+  `SHF`, `ISETP`, `LDG`, `STG`, `BRA`, `BSSY`) and control codes.
 - **Hover documentation** for directives, control codes and mnemonics.
 - **Outline symbols** for the kernel name and labels.
 - **Commands**:

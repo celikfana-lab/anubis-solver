@@ -124,6 +124,47 @@ LDFLAGS  += -ldl
 CORE_SRC += src/nvidia/ptx/ptx_loader.c src/nvidia/ptx/ptx_backend.c \
             src/nvidia/ptx/ptx_hashx_jit.c src/nvidia/sass/sass_jit.c
 
+# Direct NVIDIA runtime: libcuda is replaced by a user-space RM/UVM client
+# and the Turing (SM75) SASS launcher vendored under src/nvidia/rm/.
+# Cubins are resolved from the existing sm_75 blobs; PTX JIT is not used.
+NV_RM        := src/nvidia/rm
+NV_RM_SDK    ?= $(NV_RM)/third_party/nvidia
+NV_RM_EXTRA  ?= $(NV_RM_SDK)/extra
+NV_RM_CONFIG ?= $(NV_RM)/mc_nv_config.h
+INC += -I$(NV_RM) -I$(NV_RM)/mc/include -I$(NV_RM)/mc \
+       -I$(NV_RM_EXTRA) \
+       -I$(NV_RM_SDK)/src/common/sdk/nvidia/inc \
+       -I$(NV_RM_SDK)/src/common/sdk/nvidia/inc/class \
+       -I$(NV_RM_SDK)/src/common/sdk/nvidia/inc/alloc \
+       -I$(NV_RM_SDK)/src/nvidia/arch/nvalloc/unix/include \
+       -I$(NV_RM_SDK)/src/common/inc \
+       -I$(NV_RM_SDK)/src/nvidia/inc \
+       -I$(NV_RM_SDK)/kernel-open/nvidia-uvm \
+       -I$(NV_RM_SDK)/kernel-open/common/inc
+CFLAGS += -DANUBIS_NV_DIRECT -DMC_ENABLE_EXPERIMENTAL=1 \
+          -DMC_HAVE_ARCH_TURING=1 -include $(NV_RM_CONFIG)
+CORE_SRC += $(NV_RM)/anubis_nv.c \
+            $(NV_RM)/mc/core/context.c \
+            $(NV_RM)/mc/core/alloc.c \
+            $(NV_RM)/mc/core/channel.c \
+            $(NV_RM)/mc/core/feature.c \
+            $(NV_RM)/mc/core/memcpy.c \
+            $(NV_RM)/mc/core/vaspace.c \
+            $(NV_RM)/mc/driver/rm.c \
+            $(NV_RM)/mc/driver/uvm.c \
+            $(NV_RM)/mc/hal/submit.c \
+            $(NV_RM)/mc/hal/methods.c \
+            $(NV_RM)/mc/hal/registry.c \
+            $(NV_RM)/mc/hal/detect.c \
+            $(NV_RM)/mc/hal/cbuf.c \
+            $(NV_RM)/mc/arch/turing/backend.c \
+            $(NV_RM)/mc/arch/turing/ops.c \
+            $(NV_RM)/mc/arch/turing/qmd_v02_03.c \
+            $(NV_RM)/mc/experimental/compute.c \
+            $(NV_RM)/mc/experimental/sm_owner.c \
+            $(NV_RM)/mc/experimental/doorbell.c \
+            $(NV_RM)/mc/experimental/cubin.c
+
 # The header is generated from the .ptx files and the precompiled sm_75
 # cubins; regenerate it when either changes.
 src/nvidia/ptx/ptx_embedded.h: tools/embed_ptx.py $(wildcard src/nvidia/ptx/*.ptx) $(wildcard src/nvidia/ptx/cubin/*.cubin)
@@ -215,6 +256,9 @@ CFLAGS   += -DANUBIS_HAVE_NEON_ASM -DANUBIS_HAVE_SVE2_ASM
 else
 ASM_SRC  :=
 endif
+# The meatrider cubin is embedded so the direct NVIDIA runtime never needs
+# a PTX JIT (and in particular never dlopen()s libcuda).
+ASM_SRC  += src/meatrider/meatrider_cubin.s
 # The C fetch layer: follow an Anubis challenge and solve it, over HTTPS.
 # It lives in the library so the services and every .so consumer (Python, the
 # language bindings) share one client. It needs OpenSSL headers; the

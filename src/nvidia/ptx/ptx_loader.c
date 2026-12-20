@@ -64,7 +64,41 @@
 #include "ptx_embedded.h"
 #endif
 
-#if defined(ANUBIS_DLOPEN_CUDA)
+#if defined(ANUBIS_NV_DIRECT)
+/*
+ * Direct NVIDIA runtime: the CUDA driver entry points are implemented by the
+ * vendored RM/UVM client in src/nvidia/rm.  libcuda.so is neither linked nor
+ * dlopen()ed.  The same cu* spellings are used below so the rest of the
+ * loader stays unchanged.
+ */
+#include "nvidia/rm/anubis_nv.h"
+
+#define cuInit anubis_nv_cuInit
+#define cuDeviceGetCount anubis_nv_cuDeviceGetCount
+#define cuDeviceGet anubis_nv_cuDeviceGet
+#define cuDeviceGetAttribute anubis_nv_cuDeviceGetAttribute
+#define cuDevicePrimaryCtxRetain anubis_nv_cuDevicePrimaryCtxRetain
+#define cuCtxSetCurrent anubis_nv_cuCtxSetCurrent
+#define cuCtxSynchronize anubis_nv_cuCtxSynchronize
+#define cuMemAlloc_v2 anubis_nv_cuMemAlloc_v2
+#define cuMemFree_v2 anubis_nv_cuMemFree_v2
+#define cuMemcpyDtoH_v2 anubis_nv_cuMemcpyDtoH_v2
+#define cuMemcpyHtoD_v2 anubis_nv_cuMemcpyHtoD_v2
+#define cuMemcpyHtoD cuMemcpyHtoD_v2
+#define cuMemsetD8_v2 anubis_nv_cuMemsetD8_v2
+#define cuModuleLoadData anubis_nv_cuModuleLoadData
+#define cuModuleLoadDataEx anubis_nv_cuModuleLoadDataEx
+#define cuModuleGetFunction anubis_nv_cuModuleGetFunction
+#define cuModuleUnload anubis_nv_cuModuleUnload
+#define cuLaunchKernel anubis_nv_cuLaunchKernel
+#define cuEventCreate anubis_nv_cuEventCreate
+#define cuEventRecord anubis_nv_cuEventRecord
+#define cuEventSynchronize anubis_nv_cuEventSynchronize
+#define cuEventElapsedTime anubis_nv_cuEventElapsedTime
+#undef cuEventDestroy
+#define cuEventDestroy anubis_nv_cuEventDestroy_v2
+
+#elif defined(ANUBIS_DLOPEN_CUDA)
 /*
  * Some images (Kaggle's, for one) ship the CUDA toolkit but no libcuda.so to
  * link against: the driver library only exists at run time. Resolve the entry
@@ -394,7 +428,7 @@ static int ptx_init(void) {
     g_ptx.inited = 1;
     pthread_mutex_init(&g_ptx.mu, NULL);
 
-#if defined(ANUBIS_DLOPEN_CUDA)
+#if defined(ANUBIS_DLOPEN_CUDA) && !defined(ANUBIS_NV_DIRECT)
     if (load_libcuda() != 0) {
         snprintf(g_ptx.reason, sizeof(g_ptx.reason),
                  "dlopen(libcuda.so.1) failed: no CUDA driver library");
@@ -1436,7 +1470,7 @@ int anubis_ptx_hashx_set_program(const uint64_t keys[4], const uint32_t *prog,
  * compare bench_ptx rows with and without it.
  */
 static CUresult module_load_jit(CUmodule *mod, const char *ptx) {
-#if defined(ANUBIS_DLOPEN_CUDA)
+#if defined(ANUBIS_DLOPEN_CUDA) && !defined(ANUBIS_NV_DIRECT)
     const char *fast = getenv("ANUBIS_PTX_JIT_FAST");
 
     if (fast != NULL && *fast != '\0' && *fast != '0' &&

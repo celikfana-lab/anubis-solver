@@ -22,8 +22,6 @@
  *        src/meatrider/meatrider_ptx_loader.c -ldl
  *
  * Environment:
- *   ANUBIS_MEATRIDER_PTX    path to meatrider.ptx (default: meatrider.ptx,
- *                           then src/meatrider/meatrider.ptx)
  *   ANUBIS_PTX_CHUNK        nonces per launch (default 1<<22)
  *   ANUBIS_PTX_BLOCK        threads per block (default 256, clamp 32..1024)
  *
@@ -35,7 +33,6 @@
 
 #define _POSIX_C_SOURCE 199309L
 
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,31 +40,26 @@
 #include <string.h>
 #include <time.h>
 
-typedef int CUresult;
-typedef int CUdevice;
-typedef unsigned long long CUdeviceptr;
-typedef struct CUctx_st *CUcontext;
-typedef struct CUmod_st *CUmodule;
-typedef struct CUfunc_st *CUfunction;
+#include "nvidia/rm/anubis_nv.h"
 
-static CUresult (*p_cuInit)(unsigned int);
-static CUresult (*p_cuDeviceGetCount)(int *);
-static CUresult (*p_cuDeviceGet)(CUdevice *, int);
-static CUresult (*p_cuDeviceGetName)(char *, int, CUdevice);
-static CUresult (*p_cuDevicePrimaryCtxRetain)(CUcontext *, CUdevice);
-static CUresult (*p_cuCtxSetCurrent)(CUcontext);
-static CUresult (*p_cuCtxSynchronize)(void);
-static CUresult (*p_cuMemAlloc_v2)(CUdeviceptr *, size_t);
-static CUresult (*p_cuMemFree_v2)(CUdeviceptr);
-static CUresult (*p_cuMemcpyDtoH_v2)(void *, CUdeviceptr, size_t);
-static CUresult (*p_cuMemcpyHtoD_v2)(CUdeviceptr, const void *, size_t);
-static CUresult (*p_cuMemsetD8_v2)(CUdeviceptr, unsigned char, size_t);
-static CUresult (*p_cuModuleLoadData)(CUmodule *, const void *);
-static CUresult (*p_cuModuleGetFunction)(CUfunction *, CUmodule, const char *);
-static CUresult (*p_cuLaunchKernel)(CUfunction, unsigned int, unsigned int,
-                                    unsigned int, unsigned int, unsigned int,
-                                    unsigned int, unsigned int, void *,
-                                    void **, void **);
+extern const unsigned char anubis_meatrider_cubin_start[];
+extern const unsigned char anubis_meatrider_cubin_end[];
+
+#define p_cuInit anubis_nv_cuInit
+#define p_cuDeviceGetCount anubis_nv_cuDeviceGetCount
+#define p_cuDeviceGet anubis_nv_cuDeviceGet
+#define p_cuDeviceGetName anubis_nv_cuDeviceGetName
+#define p_cuDevicePrimaryCtxRetain anubis_nv_cuDevicePrimaryCtxRetain
+#define p_cuCtxSetCurrent anubis_nv_cuCtxSetCurrent
+#define p_cuCtxSynchronize anubis_nv_cuCtxSynchronize
+#define p_cuMemAlloc_v2 anubis_nv_cuMemAlloc_v2
+#define p_cuMemFree_v2 anubis_nv_cuMemFree_v2
+#define p_cuMemcpyDtoH_v2 anubis_nv_cuMemcpyDtoH_v2
+#define p_cuMemcpyHtoD_v2 anubis_nv_cuMemcpyHtoD_v2
+#define p_cuMemsetD8_v2 anubis_nv_cuMemsetD8_v2
+#define p_cuModuleLoadData anubis_nv_cuModuleLoadData
+#define p_cuModuleGetFunction anubis_nv_cuModuleGetFunction
+#define p_cuLaunchKernel anubis_nv_cuLaunchKernel
 
 typedef struct {
     uint32_t count;
@@ -78,8 +70,9 @@ typedef struct {
 
 #define MR_MAX_DEV 4
 
-/* One of these per visible device: a context, its own JITed module (the driver
- * compiles the PTX per context), a results buffer and a host mirror. */
+/* One of these per visible device: a context, its module, a results buffer
+ * and a host mirror.  The module is a precompiled sm_75 cubin embedded in
+ * the library; PTX JIT is not available through the direct runtime. */
 typedef struct {
     CUdevice dev;
     CUcontext ctx;
@@ -102,92 +95,9 @@ static double now_s(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-static int load_libcuda(void) {
-    static const char *const cands[] = {
-        "libcuda.so.1",
-        "libcuda.so",
-        "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
-        "/usr/local/nvidia/lib64/libcuda.so.1",
-        "/usr/lib64/libcuda.so.1",
-    };
-    static const struct {
-        const char *name;
-        void **slot;
-    } syms[] = {
-        {"cuInit", (void **)(void *)&p_cuInit},
-        {"cuDeviceGetCount", (void **)(void *)&p_cuDeviceGetCount},
-        {"cuDeviceGet", (void **)(void *)&p_cuDeviceGet},
-        {"cuDeviceGetName", (void **)(void *)&p_cuDeviceGetName},
-        {"cuDevicePrimaryCtxRetain", (void **)(void *)&p_cuDevicePrimaryCtxRetain},
-        {"cuCtxSetCurrent", (void **)(void *)&p_cuCtxSetCurrent},
-        {"cuCtxSynchronize", (void **)(void *)&p_cuCtxSynchronize},
-        {"cuMemAlloc_v2", (void **)(void *)&p_cuMemAlloc_v2},
-        {"cuMemFree_v2", (void **)(void *)&p_cuMemFree_v2},
-        {"cuMemcpyDtoH_v2", (void **)(void *)&p_cuMemcpyDtoH_v2},
-        {"cuMemcpyHtoD_v2", (void **)(void *)&p_cuMemcpyHtoD_v2},
-        {"cuMemsetD8_v2", (void **)(void *)&p_cuMemsetD8_v2},
-        {"cuModuleLoadData", (void **)(void *)&p_cuModuleLoadData},
-        {"cuModuleGetFunction", (void **)(void *)&p_cuModuleGetFunction},
-        {"cuLaunchKernel", (void **)(void *)&p_cuLaunchKernel},
-    };
-    size_t i, j;
-
-    if (p_cuInit != NULL) {
-        return 0;
-    }
-    for (i = 0; i < sizeof cands / sizeof cands[0]; i++) {
-        void *h = dlopen(cands[i], RTLD_NOW | RTLD_GLOBAL);
-        int ok = 1;
-        if (h == NULL) {
-            continue;
-        }
-        for (j = 0; j < sizeof syms / sizeof syms[0]; j++) {
-            *syms[j].slot = dlsym(h, syms[j].name);
-            if (*syms[j].slot == NULL) {
-                ok = 0;
-            }
-        }
-        if (ok) {
-            return 0;
-        }
-        dlclose(h);
-        for (j = 0; j < sizeof syms / sizeof syms[0]; j++) {
-            *syms[j].slot = NULL;
-        }
-    }
-    return -1;
-}
-
-static char *read_text(const char *path, long *len_out) {
-    FILE *f = fopen(path, "rb");
-    long len;
-    char *buf;
-
-    if (f == NULL) {
-        return NULL;
-    }
-    if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) <= 0 ||
-        fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        return NULL;
-    }
-    buf = (char *)malloc((size_t)len + 1);
-    if (buf == NULL || fread(buf, 1, (size_t)len, f) != (size_t)len) {
-        free(buf);
-        fclose(f);
-        return NULL;
-    }
-    buf[len] = '\0';
-    fclose(f);
-    *len_out = len;
-    return buf;
-}
-
 static int mr_init(void) {
-    const char *env, *path;
     char name[128];
-    char *ptx;
-    long len = 0;
+    const unsigned char *cubin = anubis_meatrider_cubin_start;
     CUresult err;
     int i, n = 0;
 
@@ -195,9 +105,6 @@ static int mr_init(void) {
         return g_mr.state == 1;
     }
     g_mr.state = -1;
-    if (load_libcuda() != 0) {
-        return 0;
-    }
     if (p_cuInit(0) != 0) {
         return 0;
     }
@@ -207,16 +114,7 @@ static int mr_init(void) {
     if (n > MR_MAX_DEV) {
         n = MR_MAX_DEV;
     }
-
-    env = getenv("ANUBIS_MEATRIDER_PTX");
-    path = (env != NULL && env[0] != '\0') ? env : "meatrider.ptx";
-    ptx = read_text(path, &len);
-    if (ptx == NULL) {
-        path = "src/meatrider/meatrider.ptx";
-        ptx = read_text(path, &len);
-    }
-    if (ptx == NULL) {
-        fprintf(stderr, "meatrider_ptx: cannot read the PTX (set ANUBIS_MEATRIDER_PTX)\n");
+    if (cubin == NULL || anubis_meatrider_cubin_end <= cubin) {
         return 0;
     }
 
@@ -228,20 +126,17 @@ static int mr_init(void) {
             p_cuCtxSetCurrent(d->ctx) != 0) {
             return 0;
         }
-        err = p_cuModuleLoadData(&d->mod, ptx);
+        err = p_cuModuleLoadData(&d->mod, cubin);
         if (err != 0) {
-            fprintf(stderr, "meatrider_ptx: device %d: cuModuleLoadData failed: %d\n",
+            fprintf(stderr, "meatrider_ptx: device %d: cuModuleLoadData(cubin) failed: %d\n",
                     i, (int)err);
-            free(ptx);
             return 0;
         }
         if (p_cuModuleGetFunction(&d->fn, d->mod, "meatrider_kernel") != 0) {
             fprintf(stderr, "meatrider_ptx: device %d: no meatrider_kernel entry\n", i);
-            free(ptx);
             return 0;
         }
         if (p_cuMemAlloc_v2(&d->d_results, sizeof d->h_results) != 0) {
-            free(ptx);
             return 0;
         }
         memset(&d->h_results, 0, sizeof d->h_results);
@@ -252,15 +147,14 @@ static int mr_init(void) {
             }
         }
     }
-    free(ptx);
     if (p_cuCtxSetCurrent(g_mr.dev[0].ctx) != 0) {
         return 0;
     }
     g_mr.ndev = n;
     if (n == 1) {
-        snprintf(g_mr.info, sizeof g_mr.info, "CUDA: %.80s (PTX)", name);
+        snprintf(g_mr.info, sizeof g_mr.info, "CUDA: %.80s (SASS)", name);
     } else {
-        snprintf(g_mr.info, sizeof g_mr.info, "CUDA: %.64s x%d (PTX)", name, n);
+        snprintf(g_mr.info, sizeof g_mr.info, "CUDA: %.64s x%d (SASS)", name, n);
     }
     g_mr.state = 1;
     return 1;

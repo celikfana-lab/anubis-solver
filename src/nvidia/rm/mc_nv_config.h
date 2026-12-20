@@ -1,0 +1,6 @@
+/* Target ABI for NVIDIA 620.70.10 (Turing / SM75). */
+#ifndef MC_NV_CONFIG_H
+#define MC_NV_CONFIG_H
+#define MC_NVIDIA_DRIVER_VERSION "620.70.10"
+#define MC_NV_HAVE_CHANNEL_HANDLE_VASPACE 1
+#endif

@@ -53,6 +53,7 @@ with the per-epoch key module.
 | `anubis_crowdsec_verify` | re-check one nonce against the salt |
 | `anubis_crowdsec_key` | run the module in QuickJS and capture `{key, epoch}` |
 | `anubis_crowdsec_submit` | derive `s`, `f`, `sig` |
+| `anubis_mikudom_fingerprint` | the fpscanner document for a modelled browser (see [mikudom.md](mikudom.md)) |
 | `anubis_crowdsec_js_available` | 1 when the build has QuickJS |
 
 Python mirrors them on `AnubisSolver` (`crowdsec_pow`, `crowdsec_verify`,
@@ -73,14 +74,38 @@ Every challenge the runtime can actually issue is covered:
   difficulty and then always rejects;
 - the built-in page, and an operator page that includes
   `{{.CrowdsecChallenge}}`;
+- fingerprint rules that read a complete, internally consistent document
+  (MikuDOM profiles); a rule that requires a real canvas/WebGL rendering, or
+  executes `custom.js`, is still outside what a synthetic client can prove;
 - `SameSite=Lax` and `SameSite=None; Secure; Partitioned` cookies;
 - epoch rotation, difficulty escalation, and the single-use `r`.
 
 Not covered, because it is not the challenge protocol: a rule that denies
-instead of challenging, an `on_challenge_submit` rule that rejects on the
-fingerprint or `custom.js` signals, and the rest of CrowdSec (WAF rules,
-scenarios, LAPI, bouncers). A cryptographically valid submission can still be
-denied by policy.
+instead of challenging, a `on_challenge_submit` rule that demands a specific
+real rendering or the effects of an operator's `custom.js`, and the rest of
+CrowdSec (WAF rules, scenarios, LAPI, bouncers). A cryptographically valid
+submission can still be denied by policy.
+
+## The fingerprint: MikuDOM
+
+The server does not verify the fingerprint cryptographically; it only
+unmarshals `f`. It does, however, expose the decoded document to
+`on_challenge_submit` and score rules. `crowdsec_fingerprint()` used to
+return a minimal object with empty sections, which those rules can flag.
+
+MikuDOM fixes that without a browser: fpscanner is a pure function of the
+environment, so a fixed profile (UA, screen, CPU/memory, WebGL, canvas,
+codecs, locale, iframe/worker contexts) is evaluated through the scanner's
+own output function and `fsid` hash cascade in C. The result is the document
+fpscanner would emit for that device, all detection rules clean.
+
+```python
+from anubis_solver import CrowdSecClient
+CrowdSecClient(url, profile="chrome-linux").get("/")
+```
+
+See [mikudom.md](mikudom.md) for the profile list, the C entry point and the
+node cross-check against the real fpscanner source.
 
 ## The QuickJS sandbox
 

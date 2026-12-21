@@ -1,0 +1,18 @@
+// Constants for the assembler test: an elementwise add whose right operand is
+// K. Compiling this twice with K and K+1 gives two bodies that differ in
+// exactly the record that carries the immediate, which is what lets the test
+// predict what pfasm's patched word must make the device compute.
+//
+// Compiled by asmtest.py through `hashx_pjrt --mlir`.
+module {
+  func.func @main(%n: tensor<i32>) -> tensor<8192xi8> {
+    %lane = stablehlo.iota dim = 0 : tensor<8192xi32>
+    %base = stablehlo.broadcast_in_dim %n, dims = [] : (tensor<i32>) -> tensor<8192xi32>
+    %v = stablehlo.add %lane, %base : tensor<8192xi32>
+    %k = stablehlo.constant dense<{{K}}> : tensor<i32>
+    %kb = stablehlo.broadcast_in_dim %k, dims = [] : (tensor<i32>) -> tensor<8192xi32>
+    %sum = stablehlo.add %v, %kb : tensor<8192xi32>
+    %out = "stablehlo.convert"(%sum) : (tensor<8192xi32>) -> tensor<8192xi8>
+    return %out : tensor<8192xi8>
+  }
+}

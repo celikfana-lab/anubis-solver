@@ -919,6 +919,31 @@ static int gpu_hit_ok_hashx(const char *ch, uint32_t nonce, int diff,
 }
 #endif
 
+#if defined(ANUBIS_HAVE_CUDA) || defined(ANUBIS_HAVE_LEVELZERO) || \
+    defined(ANUBIS_HAVE_VULKAN) || defined(ANUBIS_HAVE_OPENCL) || \
+    defined(ANUBIS_HAVE_PTX) || defined(ANUBIS_HAVE_I915) || \
+    defined(ANUBIS_HAVE_TPU)
+static double now_seconds(void);
+
+/* An accelerator returns 1 both for "the whole requested range was swept"
+ * and for "budget_ms ran out". On the full 32-bit space a 1 that came back
+ * before the budget is proof no nonce exists: falling through to the CPU
+ * would repeat the same 2^32 sweep (the SHA-NI screen lingering for ~97 s
+ * at difficulty 32) only to report the same answer. Return 1 only for a
+ * completed full-space sweep; -1 and partial-range 1 still fall back. */
+static int gpu_search_exhausted(int rc, uint64_t cap, double budget_ms,
+                                double started) {
+    if (rc <= 0 || cap < 0xFFFFFFFFull) {
+        return 0;
+    }
+    if (budget_ms > 0.0 &&
+        (now_seconds() - started) * 1000.0 >= budget_ms) {
+        return 0;
+    }
+    return 1;
+}
+#endif
+
 #if defined(ANUBIS_HAVE_TPU)
 static int tpu_hit_ok_bits(const char *ch, uint32_t nonce, int diff,
                            const char *hex) {
@@ -2454,9 +2479,13 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("ptx");
+            double gstart = now_seconds();
             int grc = anubis_ptx_solve(ctx.base.h, (uint32_t)clen, 0, 0,
                                        difficulty, 0, cap, budget_ms, &gnonce,
                                        ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_nibbles(challenge, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2485,9 +2514,13 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
             uint64_t cap = expected < (0xFFFFFFFFull / 8)
                                ? expected * 8
                                : 0xFFFFFFFFull;
+            double gstart = now_seconds();
             int grc = anubis_cuda_solve(ctx.base.h, (uint32_t)clen, 0, 0,
                                         difficulty, 0, cap, budget_ms,
                                         &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_nibbles(challenge, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2517,9 +2550,13 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("i915");
+            double gstart = now_seconds();
             int grc = anubis_i915_solve(ctx.base.h, (const uint8_t *)challenge,
                                         (uint32_t)clen, 0, 0, difficulty, 0,
                                         cap, budget_ms, &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_nibbles(challenge, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2548,9 +2585,13 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
             uint64_t cap = expected < (0xFFFFFFFFull / 8)
                                ? expected * 8
                                : 0xFFFFFFFFull;
+            double gstart = now_seconds();
             int grc = anubis_l0_solve(ctx.base.h, (uint32_t)clen, 0, 0,
                                       difficulty, 0, cap, budget_ms, &gnonce,
                                       ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_nibbles(challenge, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2579,9 +2620,13 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
             uint64_t cap = expected < (0xFFFFFFFFull / 8)
                                ? expected * 8
                                : 0xFFFFFFFFull;
+            double gstart = now_seconds();
             int grc = anubis_vulkan_solve(ctx.base.h, (uint32_t)clen, 0, 0,
                                           difficulty, 0, cap, budget_ms,
                                           &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_nibbles(challenge, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2610,9 +2655,13 @@ int anubis_solve_nibbles(const char *challenge, int difficulty, int threads,
             uint64_t cap = expected < (0xFFFFFFFFull / 8)
                                ? expected * 8
                                : 0xFFFFFFFFull;
+            double gstart = now_seconds();
             int grc = anubis_opencl_solve(ctx.base.h, (const uint8_t *)challenge,
                                           (uint32_t)clen, 0, 0, difficulty, 0,
                                           cap, budget_ms, &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_nibbles(challenge, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2731,9 +2780,13 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("ptx");
+            double gstart = now_seconds();
             int grc = anubis_ptx_solve(ctx.base.h, (uint32_t)raw_len, 1,
                                        ctx.use_le, difficulty, 1, cap,
                                        budget_ms, &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2763,9 +2816,13 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("cuda");
+            double gstart = now_seconds();
             int grc = anubis_cuda_solve(ctx.base.h, (uint32_t)raw_len, 1,
                                         ctx.use_le, difficulty, 1, cap,
                                         budget_ms, &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2795,9 +2852,13 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("i915");
+            double gstart = now_seconds();
             int grc = anubis_i915_solve(ctx.base.h, raw, (uint32_t)raw_len,
                                         1, ctx.use_le, difficulty, 1,
                                         cap, budget_ms, &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2827,9 +2888,13 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("levelzero");
+            double gstart = now_seconds();
             int grc = anubis_l0_solve(ctx.base.h, (uint32_t)raw_len, 1,
                                       ctx.use_le, difficulty, 1, cap,
                                       budget_ms, &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2859,9 +2924,13 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("vulkan");
+            double gstart = now_seconds();
             int grc = anubis_vulkan_solve(ctx.base.h, (uint32_t)raw_len, 1,
                                           ctx.use_le, difficulty, 1, cap,
                                           budget_ms, &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2891,9 +2960,13 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("opencl");
+            double gstart = now_seconds();
             int grc = anubis_opencl_solve(ctx.base.h, raw, (uint32_t)raw_len,
                                           1, ctx.use_le, difficulty, 1, cap,
                                           budget_ms, &gnonce, ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 gpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -2925,9 +2998,13 @@ int anubis_solve_bits(const char *challenge_hex, int difficulty, int threads,
                                ? expected * 8
                                : 0xFFFFFFFFull;
             note_kernel("tpu");
+            double gstart = now_seconds();
             int grc = anubis_tpu_solve(raw, (uint32_t)raw_len, difficulty,
                                        ctx.use_le, cap, budget_ms, &gnonce,
                                        ghex, &gms);
+            if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+                return ANUBIS_ERR_UNSOLVED;
+            }
             if (grc == 0 &&
                 tpu_hit_ok_bits(challenge_hex, gnonce, difficulty, ghex)) {
                 *out_nonce = gnonce;
@@ -3079,8 +3156,13 @@ int anubis_solve_argon2id(const char *challenge_hex, int difficulty, int threads
             expected *= 2;
         }
         cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
-        if (anubis_cuda_argon2_solve(raw, raw_len, ctx.use_le, difficulty, cap,
-                                     budget_ms, &gnonce, ghex, &gms) == 0 &&
+        double gstart = now_seconds();
+        int grc = anubis_cuda_argon2_solve(raw, raw_len, ctx.use_le, difficulty,
+                                           cap, budget_ms, &gnonce, ghex, &gms);
+        if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+            return ANUBIS_ERR_UNSOLVED;
+        }
+        if (grc == 0 &&
             gpu_hit_ok_argon2id(challenge_hex, gnonce, difficulty, ghex)) {
             *out_nonce = gnonce;
             memcpy(out_hex, ghex, 65);
@@ -3105,8 +3187,13 @@ int anubis_solve_argon2id(const char *challenge_hex, int difficulty, int threads
             expected *= 2;
         }
         cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
-        if (anubis_l0_argon2_solve(raw, raw_len, ctx.use_le, difficulty, cap,
-                                   budget_ms, &gnonce, ghex, &gms) == 0 &&
+        double gstart = now_seconds();
+        int grc = anubis_l0_argon2_solve(raw, raw_len, ctx.use_le, difficulty,
+                                         cap, budget_ms, &gnonce, ghex, &gms);
+        if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+            return ANUBIS_ERR_UNSOLVED;
+        }
+        if (grc == 0 &&
             gpu_hit_ok_argon2id(challenge_hex, gnonce, difficulty, ghex)) {
             *out_nonce = gnonce;
             memcpy(out_hex, ghex, 65);
@@ -3131,8 +3218,14 @@ int anubis_solve_argon2id(const char *challenge_hex, int difficulty, int threads
             expected *= 2;
         }
         cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
-        if (anubis_vulkan_argon2_solve(raw, raw_len, ctx.use_le, difficulty, cap,
-                                       budget_ms, &gnonce, ghex, &gms) == 0 &&
+        double gstart = now_seconds();
+        int grc = anubis_vulkan_argon2_solve(raw, raw_len, ctx.use_le,
+                                             difficulty, cap, budget_ms,
+                                             &gnonce, ghex, &gms);
+        if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+            return ANUBIS_ERR_UNSOLVED;
+        }
+        if (grc == 0 &&
             gpu_hit_ok_argon2id(challenge_hex, gnonce, difficulty, ghex)) {
             *out_nonce = gnonce;
             memcpy(out_hex, ghex, 65);
@@ -3257,15 +3350,20 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
         }
         cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
         note_kernel("ptx");
+        double gstart = now_seconds();
         grc = anubis_ptx_hashx_solve_state(state, state_size, difficulty, cap,
                                            budget_ms,
                                            anubis_ptx_hashx_jit_enabled_for(
                                                difficulty),
                                            &gnonce, ghex, &gms);
-        if (grc != 0 && anubis_ptx_hashx_available()) {
+        if (grc < 0 && anubis_ptx_hashx_available()) {
             grc = anubis_ptx_hashx_solve_state(state, state_size, difficulty,
                                                cap, budget_ms, 0, &gnonce,
                                                ghex, &gms);
+        }
+        if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+            hashx_free(state);
+            return ANUBIS_ERR_UNSOLVED;
         }
         if (grc == 0 &&
             gpu_hit_ok_hashx(challenge_hex, gnonce, difficulty, ghex)) {
@@ -3293,8 +3391,14 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
             expected *= 2;
         }
         cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
-        if (anubis_cuda_hashx_solve(state, state_size, difficulty, cap,
-                                    budget_ms, &gnonce, ghex, &gms) == 0 &&
+        double gstart = now_seconds();
+        int grc = anubis_cuda_hashx_solve(state, state_size, difficulty, cap,
+                                          budget_ms, &gnonce, ghex, &gms);
+        if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+            hashx_free(state);
+            return ANUBIS_ERR_UNSOLVED;
+        }
+        if (grc == 0 &&
             gpu_hit_ok_hashx(challenge_hex, gnonce, difficulty, ghex)) {
             hashx_free(state);
             *out_nonce = gnonce;
@@ -3321,8 +3425,14 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
         }
         cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
         note_kernel("i915");
-        if (anubis_i915_hashx_solve(state, state_size, difficulty, cap,
-                                    budget_ms, &gnonce, ghex, &gms) == 0 &&
+        double gstart = now_seconds();
+        int grc = anubis_i915_hashx_solve(state, state_size, difficulty, cap,
+                                          budget_ms, &gnonce, ghex, &gms);
+        if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+            hashx_free(state);
+            return ANUBIS_ERR_UNSOLVED;
+        }
+        if (grc == 0 &&
             gpu_hit_ok_hashx(challenge_hex, gnonce, difficulty, ghex)) {
             hashx_free(state);
             *out_nonce = gnonce;
@@ -3348,8 +3458,14 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
             expected *= 2;
         }
         cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
-        if (anubis_l0_hashx_solve(state, state_size, difficulty, cap, budget_ms,
-                                  &gnonce, ghex, &gms) == 0 &&
+        double gstart = now_seconds();
+        int grc = anubis_l0_hashx_solve(state, state_size, difficulty, cap,
+                                        budget_ms, &gnonce, ghex, &gms);
+        if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+            hashx_free(state);
+            return ANUBIS_ERR_UNSOLVED;
+        }
+        if (grc == 0 &&
             gpu_hit_ok_hashx(challenge_hex, gnonce, difficulty, ghex)) {
             hashx_free(state);
             *out_nonce = gnonce;
@@ -3375,8 +3491,14 @@ int anubis_solve_hashx(const char *challenge_hex, int difficulty, int threads,
             expected *= 2;
         }
         cap = expected < (0xFFFFFFFFull / 8) ? expected * 8 : 0xFFFFFFFFull;
-        if (anubis_vulkan_hashx_solve(state, state_size, difficulty, cap,
-                                      budget_ms, &gnonce, ghex, &gms) == 0 &&
+        double gstart = now_seconds();
+        int grc = anubis_vulkan_hashx_solve(state, state_size, difficulty, cap,
+                                            budget_ms, &gnonce, ghex, &gms);
+        if (gpu_search_exhausted(grc, cap, budget_ms, gstart)) {
+            hashx_free(state);
+            return ANUBIS_ERR_UNSOLVED;
+        }
+        if (grc == 0 &&
             gpu_hit_ok_hashx(challenge_hex, gnonce, difficulty, ghex)) {
             hashx_free(state);
             *out_nonce = gnonce;
@@ -5198,12 +5320,12 @@ int anubis_sha256_hex(const char *data, size_t len, char *out_hex) {
 
 ANUBIS_EXPORT
 const char *anubis_solver_version(void) {
-    return "2.110";
+    return "2.111";
 }
 
 ANUBIS_EXPORT
 const char *anubis_solver_codename(void) {
-    return "TrekStor_iBeatBlaxxIsAnGreatMp3PlayerFrom2007";
+    return "JeffreyEpsteinHasSomeNiceFNAF_rule34";
 }
 
 /* The sentence the chip answers with when BAR0 0x0FC is probed, kept here

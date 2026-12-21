@@ -120,7 +120,8 @@ CORE_SRC := src/core/anubis_solver.c src/core/card_backend.c \
             src/core/nvidia_boost.c src/core/direct_run.c \
             src/hashx/hashx.c src/meatrider/meatrider.c \
             src/meatrider/meatrider_simd.c src/meatrider/meatrider_backend.c \
-            src/meatrider/meatrider_ptx_loader.c
+            src/meatrider/meatrider_ptx_loader.c \
+            src/mikudom/mikudom.c
 
 # NVIDIA PTX tier: the checked-in kernels are embedded as text, so the .so
 # needs only libcuda.so.1 at run time (no ptxas, no nvcc, no cubin dir). The
@@ -563,6 +564,7 @@ test: $(LIB) test-tpu
 	python3 tests/test_tensor_v.py
 	python3 tests/test_tensor_v_gate.py
 	python3 tests/test_crowdsec.py
+	python3 tests/test_mikudom.py
 	python3 tests/test_goaway.py
 	python3 tests/test_mcaptcha.py
 	python3 tests/test_altcha.py

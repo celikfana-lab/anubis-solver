@@ -13,6 +13,12 @@
 #include <string.h>
 
 /* The captured, silicon-validated ALU record (compiled `(iota + n) << 13`). */
+/* Set from the command line with --template-hex; the default is the captured,
+ * silicon-validated ALU record below. A probe hands in the record it is about to
+ * replace, so that only the fields it asks for change. */
+static uint8_t g_template[64];
+static int g_have_template;
+
 static const char ALU_TEMPLATE_HEX[] =
     "003c000f00f000000f00003c0000780000f00000003c000000f0000000c003000000"
     "3f0047483800000000000000000000000000004003000000000f00007855";
@@ -36,6 +42,10 @@ static int hexval(int c)
 
 static int load_template(uint8_t out[PFASM_RECORD])
 {
+    if (g_have_template) {
+        memcpy(out, g_template, PFASM_RECORD);
+        return 0;
+    }
     size_t n = strlen(ALU_TEMPLATE_HEX);
     if (n != 2 * PFASM_RECORD) return -1;
     for (size_t i = 0; i < PFASM_RECORD; i++) {
@@ -116,13 +126,24 @@ int pfasm_encode_word(const pfasm_insn *in, uint8_t out[PFASM_RECORD])
     if (code < 0) return -1;
     /* byte 37 = ((op - 2) << 3) | sub; the low three bits are a separate field
      * (observed 0..7 on real records, e.g. xor 0x41, shr 0x51, sub 0x22). */
-    if (in->has_sub) code = (code & 0xf8) | (int)(in->sub & 0x7u);
+    /* f3 is part of byte 37: default to the template's low three bits. */
+    {
+        unsigned sub = in->has_sub ? (in->sub & 0x7u)
+                                   : (unsigned)(out[PFASM_OPCODE_OFF] & 0x07);
+        code = (code & 0xf8) | (int)sub;
+    }
     out[PFASM_OPCODE_OFF] = (uint8_t)code;
 
-    unsigned imm = in->has_imm ? (in->imm & 0xffffu) : 0u;
-    unsigned field = (imm << 6) & 0xffffu;
-    out[PFASM_IMM_OFF] = (uint8_t)(field & 0xff);
-    out[PFASM_IMM_OFF + 1] = (uint8_t)((field >> 8) & 0xff);
+    if (in->has_immraw) {
+        out[PFASM_IMM_OFF] = (uint8_t)(in->immraw & 0xff);
+        out[PFASM_IMM_OFF + 1] = (uint8_t)((in->immraw >> 8) & 0xff);
+    }
+    /* Unset fields are copied from the template, including the immediate. */
+    else if (in->has_imm) {
+        unsigned field = ((in->imm & 0xffffu) << 6) & 0xffffu;
+        out[PFASM_IMM_OFF] = (uint8_t)(field & 0xff);
+        out[PFASM_IMM_OFF + 1] = (uint8_t)((field >> 8) & 0xff);
+    }
     out[PFASM_RECORD - 1] = PFASM_MAGIC;
     return 0;
 }
@@ -193,6 +214,31 @@ static int parse_u32(const char *s, unsigned *out)
     return 0;
 }
 
+/* `.raw <128 hex>`: a record the assembler cannot express yet, emitted as-is.
+   A listing of a real kernel needs this for the slots (load/store/scalar) whose
+   encoding is still unknown; it keeps the file complete and verifiable. */
+static int parse_raw(const char *line, uint8_t out[PFASM_RECORD], struct asm_ctx *c)
+{
+    const char *hex = line;
+    while (*hex == ' ' || *hex == '\t') hex++;
+    size_t n = strlen(hex);
+    while (n > 0 && (hex[n - 1] == ' ' || hex[n - 1] == '\t' || hex[n - 1] == '\r')) n--;
+    if (n != 2 * PFASM_RECORD) {
+        c->msg = ".raw wants exactly 128 hex characters";
+        return -1;
+    }
+    for (size_t i = 0; i < PFASM_RECORD; i++) {
+        int hi = hexval((unsigned char)hex[2 * i]);
+        int lo = hexval((unsigned char)hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            c->msg = ".raw: bad hex";
+            return -1;
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+
 static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
 {
     pfasm_insn_init(in);
@@ -201,24 +247,40 @@ static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
     char *tok = strtok_r(line, " \t,", &save);
     if (tok == NULL) return 0; /* blank */
 
-    in->op = pfasm_opcode_from_name(tok);
-    if (in->op < 0) {
-        c->msg = "unknown mnemonic";
-        return -1;
+    in->op = -1;
+    int positional_seen = 0;
+    /* A mnemonic is optional: `op=13 imm=5` addresses an opcode numerically,
+     * which is what a probe needs when it wants an arbitrary enum. */
+    if (strchr(tok, '=') == NULL) {
+        in->op = pfasm_opcode_from_name(tok);
+        if (in->op < 0) {
+            c->msg = "unknown mnemonic";
+            return -1;
+        }
+        tok = strtok_r(NULL, " \t,", &save);
     }
 
-    int positional_seen = 0;
-    while ((tok = strtok_r(NULL, " \t,", &save)) != NULL) {
+    while (tok != NULL) {
         char *eq = strchr(tok, '=');
         if (eq != NULL) {
             *eq = '\0';
             const char *key = tok;
             const char *val = eq + 1;
             unsigned v;
-            if (strcmp(key, "imm") == 0) {
+            if (strcmp(key, "op") == 0) {
+                if (parse_u32(val, &v) != 0) { c->msg = "bad op"; return -1; }
+                in->op = (int)v;
+            } else if (strcmp(key, "imm") == 0) {
                 if (parse_u32(val, &v) != 0) { c->msg = "bad imm"; return -1; }
                 in->imm = v & 0xffffu;
                 in->has_imm = 1;
+            } else if (strcmp(key, "immraw") == 0) {
+                if (parse_u32(val, &v) != 0 || v > 0xffffu) {
+                    c->msg = "bad immraw";
+                    return -1;
+                }
+                in->immraw = v;
+                in->has_immraw = 1;
             } else if (strcmp(key, "x") == 0) {
                 if (parse_u32(val, &v) != 0 || v > 15) { c->msg = "bad x"; return -1; }
                 in->x = (int)v;
@@ -241,7 +303,7 @@ static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
                 in->operand_bits = v;
                 in->has_operand_bits = 1;
             } else {
-                c->msg = "unknown key (want imm=, x=, f3=, dest=, y=, yenc=, bits=)";
+                c->msg = "unknown key (want op=, imm=, x=, f3=, dest=, y=, yenc=, bits=)";
                 return -1;
             }
         } else if (!positional_seen) {
@@ -254,6 +316,12 @@ static int parse_insn(char *line, pfasm_insn *in, struct asm_ctx *c)
             c->msg = "trailing tokens";
             return -1;
         }
+        tok = strtok_r(NULL, " \t,", &save);
+    }
+
+    if (in->op < 0) {
+        c->msg = "no opcode (give a mnemonic or op=)";
+        return -1;
     }
     return 1;
 }
@@ -280,6 +348,40 @@ int pfasm_assemble(const char *text, uint8_t **out, size_t *n,
 
         char *hash = strchr(cursor, '#');
         if (hash != NULL) *hash = '\0';
+
+        while (*cursor == ' ' || *cursor == '\t') cursor++;
+        if (strncmp(cursor, ".template", 9) == 0) {
+            char tmp[256];
+            const char *hex = cursor + 9;
+            size_t len;
+            while (*hex == ' ' || *hex == '\t') hex++;
+            len = strlen(hex);
+            while (len > 0 && (hex[len - 1] == ' ' || hex[len - 1] == '\t' ||
+                               hex[len - 1] == '\r')) len--;
+            if (len + 1 > sizeof(tmp)) len = sizeof(tmp) - 1;
+            memcpy(tmp, hex, len);
+            tmp[len] = '\0';
+            if (pfasm_set_template_hex(tmp) != 0) {
+                if (err_line != NULL) *err_line = c.line;
+                if (err_msg != NULL) *err_msg = ".template wants 128 hex characters";
+                rc = -1;
+                break;
+            }
+            cursor = nl != NULL ? nl + 1 : NULL;
+            continue;
+        }
+        if (strncmp(cursor, ".raw", 4) == 0) {
+            uint8_t raw[PFASM_RECORD];
+            if (parse_raw(cursor + 4, raw, &c) != 0) {
+                if (err_line != NULL) *err_line = c.line;
+                if (err_msg != NULL) *err_msg = c.msg != NULL ? c.msg : ".raw";
+                rc = -1;
+                break;
+            }
+            if (push_word(&c, raw) != 0) { rc = -1; break; }
+            cursor = nl != NULL ? nl + 1 : NULL;
+            continue;
+        }
 
         pfasm_insn in;
         int r = parse_insn(cursor, &in, &c);
@@ -613,6 +715,20 @@ static int selftest_donor(const char *path)
            check(matched == shaped, "every template-shaped record re-encodes byte-exactly");
 }
 
+int pfasm_set_template_hex(const char *hex)
+{
+    size_t n = hex != NULL ? strlen(hex) : 0;
+    if (n != 2 * PFASM_RECORD) return -1;
+    for (size_t i = 0; i < PFASM_RECORD; i++) {
+        int hi = hexval((unsigned char)hex[2 * i]);
+        int lo = hexval((unsigned char)hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        g_template[i] = (uint8_t)((hi << 4) | lo);
+    }
+    g_have_template = 1;
+    return 0;
+}
+
 int pfasm_selftest(const char *donor_body)
 {
     int fails = 0;
@@ -807,7 +923,7 @@ static int cmd_disasm(const char *path)
 int main(int argc, char **argv)
 {
     const char *asm_path = NULL, *prog_path = NULL, *out_path = NULL;
-    const char *disasm_path = NULL, *donor = NULL;
+    const char *disasm_path = NULL, *donor = NULL, *tmpl_hex = NULL;
     size_t at = 0;
     int hex = 0, selftest = 0, opcodes = 0;
 
@@ -818,6 +934,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--at") == 0 && i + 1 < argc) at = strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--disasm") == 0 && i + 1 < argc) disasm_path = argv[++i];
         else if (strcmp(argv[i], "--donor") == 0 && i + 1 < argc) donor = argv[++i];
+        else if (strcmp(argv[i], "--template-hex") == 0 && i + 1 < argc) tmpl_hex = argv[++i];
         else if (strcmp(argv[i], "--hex") == 0) hex = 1;
         else if (strcmp(argv[i], "--selftest") == 0) selftest = 1;
         else if (strcmp(argv[i], "--opcodes") == 0) opcodes = 1;
@@ -831,6 +948,10 @@ int main(int argc, char **argv)
         }
     }
 
+    if (tmpl_hex != NULL && pfasm_set_template_hex(tmpl_hex) != 0) {
+        fprintf(stderr, "--template-hex: expected %d hex characters\n", 2 * PFASM_RECORD);
+        return 2;
+    }
     if (selftest) return pfasm_selftest(donor);
     if (opcodes) return cmd_opcodes();
     if (disasm_path != NULL) return cmd_disasm(disasm_path);

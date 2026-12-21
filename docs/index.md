@@ -9,6 +9,7 @@ Start with [BEGINNER.md](../BEGINNER.md) if this is your first run.
 | [goaway.md](goaway.md) | go-away `js-pow-sha256`: challenge/token, header-bound key, client |
 | [anubis-browser-extensions.md](anubis-browser-extensions.md) | the draft Anubis PR 2156 browser extensions, and why they are a speed bump rather than a browser check |
 | [crowdsec.md](crowdsec.md) | CrowdSec AppSec challenge: PoW, K_epoch via QuickJS, submit signing |
+| [mikudom.md](mikudom.md) | MikuDOM: the fpscanner environment model (profiles, fsid, C/Python API) |
 | [mcaptcha.md](mcaptcha.md) | mCaptcha: bincode String prefix, 128-bit score target, token flow |
 | [altcha.md](altcha.md) | Altcha: iterated SHA-256/384/512 and PBKDF2 key prefix, v3 and v1 wire formats, PTX tier, payload |
 | [bench-card.md](bench-card.md) | CrowdSec PoW: RTL cycles, 1 GHz/200 MHz rates, CPU and QEMU comparisons |

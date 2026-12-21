@@ -988,5 +988,95 @@
     "nonce": 2,
     "solve_ms": 130.4,
     "wall_ms": 564.1
+  },
+  {
+    "tag": "v1.29.0-pre1",
+    "algorithm": "fast",
+    "status": "PASS",
+    "solved_algorithm": "fast",
+    "nonce": 65730,
+    "solve_ms": 10.0,
+    "wall_ms": 1047.1
+  },
+  {
+    "tag": "v1.29.0-pre1",
+    "algorithm": "slow",
+    "status": "PASS",
+    "solved_algorithm": "slow",
+    "nonce": 97279,
+    "solve_ms": 6.7,
+    "wall_ms": 251.2
+  },
+  {
+    "tag": "v1.29.0-pre1",
+    "algorithm": "sha256",
+    "status": "PASS",
+    "solved_algorithm": "sha256",
+    "nonce": 2445,
+    "solve_ms": 1.1,
+    "wall_ms": 244.3
+  },
+  {
+    "tag": "v1.29.0-pre1",
+    "algorithm": "hashx",
+    "status": "PASS",
+    "solved_algorithm": "hashx",
+    "nonce": 2832,
+    "solve_ms": 2.5,
+    "wall_ms": 253.3
+  },
+  {
+    "tag": "v1.29.0-pre1",
+    "algorithm": "argon2id",
+    "status": "PASS",
+    "solved_algorithm": "argon2id",
+    "nonce": 1,
+    "solve_ms": 122.3,
+    "wall_ms": 569.4
+  },
+  {
+    "tag": "v1.29.0",
+    "algorithm": "fast",
+    "status": "PASS",
+    "solved_algorithm": "fast",
+    "nonce": 55830,
+    "solve_ms": 5.6,
+    "wall_ms": 1041.8
+  },
+  {
+    "tag": "v1.29.0",
+    "algorithm": "slow",
+    "status": "PASS",
+    "solved_algorithm": "slow",
+    "nonce": 149765,
+    "solve_ms": 7.0,
+    "wall_ms": 247.2
+  },
+  {
+    "tag": "v1.29.0",
+    "algorithm": "sha256",
+    "status": "PASS",
+    "solved_algorithm": "sha256",
+    "nonce": 9276,
+    "solve_ms": 1.1,
+    "wall_ms": 243.8
+  },
+  {
+    "tag": "v1.29.0",
+    "algorithm": "hashx",
+    "status": "PASS",
+    "solved_algorithm": "hashx",
+    "nonce": 395,
+    "solve_ms": 1.2,
+    "wall_ms": 258.9
+  },
+  {
+    "tag": "v1.29.0",
+    "algorithm": "argon2id",
+    "status": "PASS",
+    "solved_algorithm": "argon2id",
+    "nonce": 2,
+    "solve_ms": 120.8,
+    "wall_ms": 744.7
   }
 ]

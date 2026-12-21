@@ -173,6 +173,19 @@ print(sol.epoch, sol.nonce, sol.payload["sig"])
 `crowdsec_submit`; `solver.crowdsec_js` is False in a `QUICKJS=0` build. The key
 rotates per epoch (5 minutes by default) — extract it once and reuse it.
 
+Without an explicit `fingerprint`, the client uses **MikuDOM**
+(`solver.mikudom_fingerprint(profile, url)`), which emits the document fpscanner
+would produce for a modelled browser, including the real `fsid`:
+
+```python
+client = CrowdSecClient(url, profile="firefox-linux")
+solver.mikudom_profiles()          # ['chrome-win', 'chrome-linux', ...]
+fp = solver.mikudom_fingerprint("safari-mac", page_url)
+```
+
+See [mikudom.md](mikudom.md). A `.so` from before MikuDOM falls back to the
+minimal template.
+
 ## mCaptcha
 
 ```python

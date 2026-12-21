@@ -88,6 +88,20 @@ compiled into `libanubis_solver.so`, with hidden symbol visibility.
 
 A build with `make QUICKJS=0` contains none of it.
 
+## fpscanner document model (`src/mikudom/`)
+
+MikuDOM is an independent C implementation of the **document shape** that
+[fpscanner](https://github.com/antoinevastel/fpscanner) reports and of CrowdSec's
+`generateFingerprintScannerId()` hash cascade, as used by CrowdSec's AppSec
+challenge (`pkg/appsec/challenge`). No fpscanner or CrowdSec JavaScript is
+vendored or executed; the algorithm is reimplemented from the MIT-licensed
+sources so the result is byte-compatible. The port is checked against the real
+`fpscanner.js` by `tests/test_mikudom.py`.
+
+- fpscanner: MIT, https://github.com/antoinevastel/fpscanner
+- CrowdSec: MIT, https://github.com/crowdsecurity/crowdsec
+- Vendored: **no**.
+
 ## Malbolge20 interpreter (`3rd_party/malbolge20-interpreter/`)
 
 The reference interpreter for Malbolge20, used as the baseline that

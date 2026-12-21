@@ -47,9 +47,19 @@ KEY = struct.pack("<QQQQ", 0x2F696C6567656952, 0x0A7364726F636572,
 def _hh():
     try:
         from highwayhash import highwayhash_64
+        return lambda b: highwayhash_64(KEY, bytes(b))
+    except ImportError:
+        pass
+    try:
+        # The pip package has no wheel for Python 3.13; this is a pure-Python
+        # port of the same algorithm, validated against libtpu's own chunks.
+        from pf_highway import riegeli_hash
+        # The reader compares against the stored 8 bytes and the writer assigns
+        # into the header, so the interface is little-endian bytes, matching
+        # what the pip package returns.
+        return lambda b: riegeli_hash(b).to_bytes(8, "little")
     except ImportError:
         return None
-    return lambda b: highwayhash_64(KEY, bytes(b))
 
 
 def varint(buf, p):

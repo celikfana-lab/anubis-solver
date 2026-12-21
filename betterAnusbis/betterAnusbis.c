@@ -76,8 +76,8 @@
 
 /* ----------------------------------------------------------------- config */
 
-#define VERSION "2.110"
-#define CODENAME "TrekStor_iBeatBlaxxIsAnGreatMp3PlayerFrom2007"
+#define VERSION "2.111"
+#define CODENAME "JeffreyEpsteinHasSomeNiceFNAF_rule34"
 #define API_PREFIX "/.within.website/x/cmd/anubis/api/"
 #define DEFAULT_COOKIE_PREFIX "techaro.lol-anubis"
 #define MAX_HEADER 32768

@@ -75,7 +75,7 @@ REQUEST_ERRORS: tuple[type[BaseException], ...] = (
     else (requests.RequestException,)
 )
 
-__version__ = "2.110"
+__version__ = "2.111"
 __all__ = [
     "AnubisClient",
     "make_session",
@@ -92,6 +92,9 @@ __all__ = [
     "CrowdSecClient",
     "parse_crowdsec_challenge",
     "crowdsec_fingerprint",
+    "mikudom_fingerprint",
+    "MIKUDOM_PROFILES",
+    "MIKUDOM_DEFAULT_PROFILE",
     "GoAwayChallenge",
     "GoAwaySolution",
     "GoAwayClient",
@@ -544,7 +547,6 @@ class _Native:
                     ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int,
                     ctypes.c_int, ctypes.c_uint64, ctypes.c_char_p,
                 ]
-
             if self._has_altcha_kdf:
                 lib.anubis_altcha_solve_kdf.restype = ctypes.c_int
                 lib.anubis_altcha_solve_kdf.argtypes = [
@@ -569,6 +571,18 @@ class _Native:
                     ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
                     ctypes.c_char_p,
                 ]
+
+        # MikuDOM: the fpscanner environment model. Optional.
+        self._has_mikudom = hasattr(lib, "anubis_mikudom_fingerprint")
+        if self._has_mikudom:
+            lib.anubis_mikudom_fingerprint.restype = ctypes.c_int
+            lib.anubis_mikudom_fingerprint.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
+                ctypes.c_size_t,
+            ]
+            lib.anubis_mikudom_profiles.restype = ctypes.c_char_p
+            lib.anubis_mikudom_profiles.argtypes = []
 
     # -- provider detection ----------------------------------------------
     def detect_provider_mask(self, body: str | bytes) -> int:
@@ -755,6 +769,29 @@ class _Native:
         if rc not in (ANUBIS_OK, ANUBIS_ERR_UNSOLVED):
             raise SolverError(f"Altcha verify failed: {_RC_TEXT.get(rc, rc)}")
         return rc == ANUBIS_OK
+
+    # -- MikuDOM: the fpscanner environment model -------------------------
+    def mikudom_profiles(self) -> list[str]:
+        if not self._has_mikudom:
+            return []
+        raw = self.lib.anubis_mikudom_profiles()
+        return raw.decode().split(",") if raw else []
+
+    def mikudom_fingerprint(self, profile: str = "chrome-win", url: str = "/",
+                            nonce: str | None = None) -> str:
+        """The fingerprint document fpscanner would emit for this profile."""
+        if not self._has_mikudom:
+            raise SolverError("this libanubis_solver.so has no MikuDOM support")
+        buf = ctypes.create_string_buffer(32768)
+        err = ctypes.create_string_buffer(512)
+        rc = self.lib.anubis_mikudom_fingerprint(
+            profile.encode(), url.encode(), (nonce or "").encode(),
+            buf, len(buf), err, len(err),
+        )
+        if rc != ANUBIS_OK:
+            detail = err.value.decode() or _RC_TEXT.get(rc, str(rc))
+            raise SolverError(f"MikuDOM fingerprint failed: {detail}")
+        return buf.value.decode()
 
     # -- CrowdSec AppSec challenge ---------------------------------------
     def crowdsec_js_available(self) -> bool:
@@ -1361,6 +1398,10 @@ def parse_challenge(html: str) -> AnubisChallenge | None:
 # ---------------------------------------------------------------------------
 
 CROWDSEC_SUBMIT_PATH = "/crowdsec-internal/challenge/submit"
+
+# MikuDOM modelled browsers. The names match anubis_mikudom_profiles().
+MIKUDOM_DEFAULT_PROFILE = "chrome-win"
+MIKUDOM_PROFILES = ("chrome-win", "chrome-linux", "firefox-linux", "safari-mac")
 CROWDSEC_DIFFICULTY = {
     "disabled": 0,
     "low": 18,
@@ -1421,11 +1462,23 @@ class CrowdSecChallenge:
         *,
         fingerprint: str | None = None,
         threads: int | None = None,
+        profile: str | None = None,
+        url: str = "/",
     ) -> CrowdSecSolution:
-        """Recover K_epoch, do the PoW, and build the submit form fields."""
+        """Recover K_epoch, do the PoW, and build the submit form fields.
+
+        With no explicit ``fingerprint``, MikuDOM builds one for ``profile``
+        (an fpscanner-equivalent document, including the real fsid). Older
+        .so builds fall back to the minimal template.
+        """
         started = time.perf_counter()
         if fingerprint is None:
-            fingerprint = crowdsec_fingerprint()
+            if getattr(solver, "mikudom", False):
+                fingerprint = solver.mikudom_fingerprint(
+                    profile or MIKUDOM_DEFAULT_PROFILE, url
+                )
+            else:
+                fingerprint = crowdsec_fingerprint(url)
         key_hex, epoch = solver.crowdsec_key(self.module_js)
         nonce, digest, _ = solver.crowdsec_pow(
             self.salt, self.difficulty, threads if threads is not None else 0
@@ -1442,7 +1495,7 @@ class CrowdSecChallenge:
             "p": self.salt,
             "m": self.salt_mac,
             "d": str(self.difficulty),
-            "u": "/",
+            "u": urlsplit(url).path or "/",
         }
         return CrowdSecSolution(
             challenge=self,
@@ -1504,6 +1557,18 @@ def crowdsec_fingerprint(url: str = "/") -> str:
         },
         separators=(",", ":"),
     )
+
+
+def mikudom_fingerprint(profile: str = MIKUDOM_DEFAULT_PROFILE,
+                        url: str = "/", nonce: str | None = None,
+                        lib_path: str | os.PathLike | None = None) -> str:
+    """The fingerprint fpscanner would emit for one modelled browser.
+
+    This does not execute the scanner: MikuDOM evaluates its output function
+    over a fixed environment in C, so the document (including fsid) is what a
+    real browser with that profile would produce. No .so probe is needed.
+    """
+    return _Native(lib_path).mikudom_fingerprint(profile, url, nonce)
 
 
 # ---------------------------------------------------------------------------
@@ -1723,6 +1788,20 @@ class AnubisSolver:
             int(counter), key_hex, bool(string_counter), int(algorithm),
             int(kdf),
         )
+
+    # -- MikuDOM ---------------------------------------------------------
+    @property
+    def mikudom(self) -> bool:
+        """True when this .so carries the fpscanner environment model."""
+        return self._native._has_mikudom
+
+    def mikudom_profiles(self) -> list[str]:
+        return self._native.mikudom_profiles()
+
+    def mikudom_fingerprint(self, profile: str = MIKUDOM_DEFAULT_PROFILE,
+                            url: str = "/", nonce: str | None = None) -> str:
+        """The JSON fpscanner would emit for the modelled device."""
+        return self._native.mikudom_fingerprint(profile, url, nonce)
 
     # -- CrowdSec AppSec challenge ---------------------------------------
     @property
@@ -2330,6 +2409,7 @@ class CrowdSecClient:
         lib_path: str | os.PathLike | None = None,
         threads: int | None = None,
         fingerprint: str | None = None,
+        profile: str | None = None,
         verify_gpu: bool = True,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -2339,6 +2419,7 @@ class CrowdSecClient:
         self.max_attempts = max_attempts
         self.threads = threads
         self.fingerprint = fingerprint
+        self.profile = profile
         self.solver = solver or AnubisSolver(
             lib_path=lib_path, threads=threads, verify_gpu=verify_gpu
         )
@@ -2373,13 +2454,16 @@ class CrowdSecClient:
         challenge = parse_crowdsec_challenge(resp.text)
         if challenge is None:
             raise ChallengeError("no crowdsec challenge at " + page_url)
-        return self._solve_and_submit(challenge)
+        return self._solve_and_submit(challenge, self._abs(page_url))
 
-    def _solve_and_submit(self, challenge: CrowdSecChallenge) -> CrowdSecSolution:
+    def _solve_and_submit(self, challenge: CrowdSecChallenge,
+                          url: str = "/") -> CrowdSecSolution:
         solution = challenge.solve(
             self.solver,
             fingerprint=self.fingerprint,
             threads=self.threads,
+            profile=self.profile,
+            url=url,
         )
         self.solutions.append(solution)
         posted = self.session.post(
@@ -2413,7 +2497,7 @@ class CrowdSecClient:
                     "page looks like a crowdsec challenge but no parameters "
                     "were found"
                 )
-            self._solve_and_submit(challenge)
+            self._solve_and_submit(challenge, url)
             resp = self.session.get(url, **kwargs)
 
         return resp

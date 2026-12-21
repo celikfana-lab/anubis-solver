@@ -305,7 +305,8 @@ its CPU search and re-verifies the hit.
 ## CrowdSec AppSec challenge
 
 Five entry points cover `pkg/appsec/challenge`; see
-[crowdsec.md](crowdsec.md) for the protocol.
+[crowdsec.md](crowdsec.md) for the protocol. The sixth, `anubis_mikudom_*`,
+builds the fingerprint document (see [mikudom.md](mikudom.md)).
 
 ```c
 int anubis_crowdsec_js_available(void);
@@ -328,6 +329,18 @@ emits `"0"`. `anubis_crowdsec_key` needs a build with QuickJS and returns
 expires. `out_f` should be at least `base64(4/3 * strlen(fp_json)) + 4`;
 `out_sig` is 65 bytes. All of these are thread-safe; the key extractor creates
 its own runtime per call.
+
+```c
+const char *anubis_mikudom_profiles(void);
+int anubis_mikudom_fingerprint(const char *profile, const char *url,
+                               const char *nonce, char *out_json,
+                               size_t out_cap, char *errbuf, size_t errbuf_cap);
+```
+
+`anubis_mikudom_fingerprint` returns `ANUBIS_OK` with the fpscanner-equivalent
+document (about 5 KB), or `ANUBIS_ERR_ARG` for an unknown profile or a short
+buffer. `nonce` may be NULL. It needs no JS runtime and is safe to call
+concurrently.
 
 ## GPU behaviour
 

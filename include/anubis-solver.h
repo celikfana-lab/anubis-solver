@@ -42,10 +42,10 @@ extern "C" {
  * Introspection
  * ------------------------------------------------------------------ */
 
-/* Library version, e.g. "2.110". */
+/* Library version, e.g. "2.111". */
 ANUBIS_API const char *anubis_solver_version(void);
 
-/* Release codename, e.g. "TrekStor_iBeatBlaxxIsAnGreatMp3PlayerFrom2007". */
+/* Release codename, e.g. "JeffreyEpsteinHasSomeNiceFNAF_rule34". */
 ANUBIS_API const char *anubis_solver_codename(void);
 
 /* ------------------------------------------------------------------ *
@@ -669,6 +669,28 @@ ANUBIS_API int anubis_crowdsec_submit(const char *key_hex, const char *r,
                                       const char *fp_json, char *out_f,
                                       size_t f_cap, char *out_sig,
                                       size_t sig_cap);
+
+/* ------------------------------------------------------------------ *
+ * MikuDOM: the fpscanner environment model.
+ *
+ * fpscanner reports what a browser exposes and hashes the result into
+ * `fsid` (generateFingerprintScannerId). Running that JavaScript needs a
+ * browser; producing the same document does not. Anubis MikuDOM models a
+ * chosen device as a fixed profile and evaluates the scanner's output
+ * function over it in C — same JSON shape, same fsid algorithm, no JS.
+ *
+ * profile is one of anubis_mikudom_profiles() (NULL/"" picks "chrome-win");
+ * url is the page URL reported as `url`; nonce is optional (NULL generates
+ * the scanner's 13-char base36 value). out_json receives the fingerprint
+ * document to pass to anubis_crowdsec_submit(). Returns ANUBIS_OK or
+ * ANUBIS_ERR_ARG (unknown profile / short buffer). errbuf is optional.
+ * ------------------------------------------------------------------ */
+ANUBIS_API const char *anubis_mikudom_profiles(void);
+
+ANUBIS_API int anubis_mikudom_fingerprint(const char *profile, const char *url,
+                                          const char *nonce, char *out_json,
+                                          size_t out_cap, char *errbuf,
+                                          size_t errbuf_cap);
 
 
 #ifdef __cplusplus

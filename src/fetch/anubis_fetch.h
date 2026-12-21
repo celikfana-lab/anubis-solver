@@ -84,6 +84,17 @@ void anubis_page_dump_free(anubis_page_dump *dump);
  * such as "chrome", "chrome116", "edge101", "safari15_5". Thread-safe. */
 int anubis_fetch_get_with(const char *url, const char *target, anubis_page *out);
 
+/* Fetch several URLs concurrently through the same solving path. Each worker
+ * thread has its own connection/TLS state, while solved auth cookies are shared
+ * through the process-wide per-origin cookie cache, so a second URL on a gate
+ * that was just solved can skip the challenge. `target` is the transport
+ * profile as in anubis_fetch_get_with() (NULL for the default). `out` must
+ * point at `count` caller-owned anubis_page structs; free each with
+ * anubis_page_free(). Returns 0 when the batch was dispatched (individual
+ * failures are reported in out[i].error), -1 on bad arguments/OOM. */
+int anubis_fetch_get_many(const char *const *urls, size_t count,
+                          const char *target, anubis_page *out);
+
 /* Default profile for anubis_fetch_get(): NULL/"auto" (impersonate when
  * available), "off" (never), or a profile name. The default is also settable
  * through $ANUBIS_IMPERSONATE, which takes precedence over this setting.

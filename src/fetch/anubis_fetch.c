@@ -12,11 +12,12 @@
  * query, opening no socket.
  *
  * Two transports. The built-in one is deliberately small: HTTP/1.1,
- * Content-Length or chunked, one request per connection (Connection: close), a
- * cookie list, and redirects. The other is libcurl-impersonate, when it is
- * installed (see fetch_impersonate.c): HTTP/2 with a real browser TLS
- * fingerprint, its own cookie engine, and connection reuse. The built-in client
- * is the fallback and needs nothing but OpenSSL.
+ * Content-Length or chunked, a per-thread keep-alive connection with a DNS
+ * cache and resumable TLS session, a cookie list, and redirects. The other is
+ * libcurl-impersonate, when it is installed (see fetch_impersonate.c): HTTP/2
+ * with a real browser TLS fingerprint, its own cookie engine, and a persistent
+ * per-thread handle so its connection cache survives between fetches. The
+ * built-in client is the fallback and needs nothing but OpenSSL.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE  /* strcasestr, strdup, readlink */
@@ -30,6 +31,7 @@
 #include <netinet/in.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +39,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "fetch_impersonate.h"
@@ -44,7 +47,7 @@
 
 #define MAX_HEADER 65536
 #define MAX_BODY (32u << 20)
-#define UA "anubis-c/2.115"
+#define UA "anubis-c/2.120"
 
 /* ------------------------------------------------------------------ util */
 
@@ -73,6 +76,12 @@ static int buf_add(buf *b, const void *p, size_t n) {
     b->len += n;
     b->data[b->len] = '\0';
     return 0;
+}
+
+static void buf_free(buf *b) {
+    free(b->data);
+    b->data = NULL;
+    b->len = b->cap = 0;
 }
 
 static void seterr(anubis_page *out, const char *msg) {
@@ -214,10 +223,117 @@ static int parse_url(const char *url, url_t *u) {
 
 /* --------------------------------------------------------- one HTTP GET */
 
-static int tcp_connect(const char *host, int port) {
+/* Per-thread transport state: one keep-alive connection, one SSL_CTX (trust
+ * store loaded once), one resumable TLS session and a tiny DNS cache. */
+typedef struct {
+    char host[256];
+    int port;
+    int tls;
+    int insecure;
+    int fd;
+    SSL *ssl;
+} conn_state;
+
+typedef struct {
+    char host[256];
+    int port;
+    struct sockaddr_storage addr;
+    socklen_t addrlen;
+    double expires;
+} dns_entry;
+
+typedef struct {
+    conn_state conn;
+    SSL_CTX *ctx;
+    SSL_SESSION *sess;
+    char sess_host[256];
+    int sess_port;
+    dns_entry dns[8];
+} tls_state;
+
+static pthread_key_t g_tls_key;
+static pthread_once_t g_tls_once = PTHREAD_ONCE_INIT;
+
+static void tls_state_free(void *p) {
+    tls_state *ts = (tls_state *)p;
+    if (!ts) return;
+    if (ts->conn.ssl) SSL_free(ts->conn.ssl);
+    if (ts->conn.fd >= 0) close(ts->conn.fd);
+    if (ts->sess) SSL_SESSION_free(ts->sess);
+    if (ts->ctx) SSL_CTX_free(ts->ctx);
+    free(ts);
+}
+
+static void tls_key_init(void) {
+    (void)pthread_key_create(&g_tls_key, tls_state_free);
+}
+
+static tls_state *tls_get(void) {
+    tls_state *ts;
+    pthread_once(&g_tls_once, tls_key_init);
+    ts = (tls_state *)pthread_getspecific(g_tls_key);
+    if (!ts) {
+        ts = calloc(1, sizeof *ts);
+        if (!ts) return NULL;
+        ts->conn.fd = -1;
+        if (pthread_setspecific(g_tls_key, ts) != 0) {
+            free(ts);
+            return NULL;
+        }
+    }
+    return ts;
+}
+
+static double mono_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static void conn_close(tls_state *ts) {
+    if (ts->conn.ssl) {
+        SSL_free(ts->conn.ssl);
+        ts->conn.ssl = NULL;
+    }
+    if (ts->conn.fd >= 0) {
+        close(ts->conn.fd);
+        ts->conn.fd = -1;
+    }
+    ts->conn.host[0] = '\0';
+    ts->conn.port = 0;
+}
+
+static int tcp_connect(tls_state *ts, const char *host, int port) {
     struct addrinfo hints, *res = NULL, *ai;
     char portstr[16];
+    struct sockaddr_storage cached;
+    socklen_t cached_len = 0;
     int fd = -1;
+    double now = mono_now();
+
+    for (size_t i = 0; i < sizeof ts->dns / sizeof ts->dns[0]; i++) {
+        dns_entry *e = &ts->dns[i];
+        if (e->expires > now && e->port == port &&
+            strcmp(e->host, host) == 0) {
+            cached = e->addr;
+            cached_len = e->addrlen;
+            break;
+        }
+    }
+    if (cached_len > 0) {
+        fd = socket(cached.ss_family, SOCK_STREAM, 0);
+        if (fd >= 0) {
+            struct timeval tv = {20, 0};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+            if (connect(fd, (struct sockaddr *)&cached, cached_len) == 0) {
+                return fd;
+            }
+            close(fd);
+            fd = -1;
+        }
+    }
+
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -231,7 +347,27 @@ static int tcp_connect(const char *host, int port) {
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
         }
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
+            /* Cache the address that worked; a DNS lookup is otherwise paid on
+             * every new connection (including every re-fetch to the gate). */
+            if (ai->ai_addrlen <= sizeof cached) {
+                unsigned slot = 0;
+                for (unsigned i = 0; i < sizeof ts->dns / sizeof ts->dns[0]; i++) {
+                    if (strcmp(ts->dns[i].host, host) == 0 &&
+                        ts->dns[i].port == port) {
+                        slot = i;
+                        break;
+                    }
+                    if (ts->dns[i].expires < ts->dns[slot].expires) slot = i;
+                }
+                memcpy(&ts->dns[slot].addr, ai->ai_addr, ai->ai_addrlen);
+                ts->dns[slot].addrlen = ai->ai_addrlen;
+                ts->dns[slot].port = port;
+                snprintf(ts->dns[slot].host, sizeof ts->dns[slot].host, "%s", host);
+                ts->dns[slot].expires = now + 60.0;
+            }
+            break;
+        }
         close(fd);
         fd = -1;
     }
@@ -239,111 +375,261 @@ static int tcp_connect(const char *host, int port) {
     return fd;
 }
 
-static int ssl_read_all(SSL *ssl, buf *out) {
-    char tmp[16384];
-    for (;;) {
-        int n = SSL_read(ssl, tmp, sizeof tmp);
-        if (n <= 0) {
-            int e = SSL_get_error(ssl, n);
-            if (e == SSL_ERROR_ZERO_RETURN) return 0;
-            if (e == SSL_ERROR_SYSCALL && ERR_peek_error() == 0) return 0;
+static SSL_CTX *tls_ctx(tls_state *ts) {
+    if (ts->ctx) return ts->ctx;
+    ts->ctx = SSL_CTX_new(TLS_client_method());
+    if (!ts->ctx) return NULL;
+    SSL_CTX_set_default_verify_paths(ts->ctx);
+    return ts->ctx;
+}
+
+/* Map scheme/port/host onto the cached connection or open a fresh one.
+ * *reused reports whether the existing socket was kept. */
+static int conn_open(tls_state *ts, const url_t *u, int insecure, int *reused) {
+    SSL_CTX *ctx;
+    SSL *ssl;
+    int fd;
+
+    *reused = 0;
+    if (ts->conn.fd >= 0 && strcmp(ts->conn.host, u->host) == 0 &&
+        ts->conn.port == u->port &&
+        ts->conn.tls == (strcmp(u->scheme, "https") == 0) &&
+        ts->conn.insecure == insecure) {
+        *reused = 1;
+        return 0;
+    }
+    conn_close(ts);
+    fd = tcp_connect(ts, u->host, u->port);
+    if (fd < 0) return -1;
+    if (strcmp(u->scheme, "https") == 0) {
+        ctx = tls_ctx(ts);
+        if (!ctx) {
+            close(fd);
             return -1;
         }
-        if (buf_add(out, tmp, (size_t)n) != 0) return -1;
+        ssl = SSL_new(ctx);
+        if (!ssl || SSL_set_fd(ssl, fd) != 1) {
+            if (ssl) SSL_free(ssl);
+            close(fd);
+            return -1;
+        }
+        SSL_set_tlsext_host_name(ssl, u->host);
+        SSL_set1_host(ssl, u->host);
+        SSL_set_verify(ssl, insecure ? SSL_VERIFY_NONE : SSL_VERIFY_PEER, NULL);
+        if (ts->sess && ts->sess_port == u->port &&
+            strcmp(ts->sess_host, u->host) == 0) {
+            SSL_set_session(ssl, ts->sess);
+        }
+        if (SSL_connect(ssl) != 1) {
+            /* A resumed session can be rejected; retry once on a fresh
+             * connection without it. */
+            SSL_free(ssl);
+            close(fd);
+            fd = tcp_connect(ts, u->host, u->port);
+            if (fd < 0) return -1;
+            ssl = SSL_new(ctx);
+            if (!ssl || SSL_set_fd(ssl, fd) != 1) {
+                if (ssl) SSL_free(ssl);
+                close(fd);
+                return -1;
+            }
+            SSL_set_tlsext_host_name(ssl, u->host);
+            SSL_set1_host(ssl, u->host);
+            SSL_set_verify(ssl, insecure ? SSL_VERIFY_NONE : SSL_VERIFY_PEER, NULL);
+            if (SSL_connect(ssl) != 1) {
+                SSL_free(ssl);
+                close(fd);
+                return -1;
+            }
+        }
+        ts->conn.ssl = ssl;
+    }
+    ts->conn.fd = fd;
+    ts->conn.tls = (strcmp(u->scheme, "https") == 0);
+    ts->conn.insecure = insecure;
+    ts->conn.port = u->port;
+    snprintf(ts->conn.host, sizeof ts->conn.host, "%s", u->host);
+    return 0;
+}
+
+static int conn_read(tls_state *ts, char *buf, size_t cap) {
+    if (ts->conn.ssl) {
+        for (;;) {
+            int n = SSL_read(ts->conn.ssl, buf, (int)cap);
+            if (n > 0) return n;
+            {
+                int e = SSL_get_error(ts->conn.ssl, n);
+                if (e == SSL_ERROR_ZERO_RETURN) return 0;
+                if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) continue;
+                if (e == SSL_ERROR_SYSCALL && errno == EINTR) continue;
+                if (e == SSL_ERROR_SYSCALL && ERR_peek_error() == 0) return 0;
+                return -1;
+            }
+        }
+    }
+    for (;;) {
+        ssize_t n = read(ts->conn.fd, buf, cap);
+        if (n >= 0) return (int)n;
+        if (errno == EINTR) continue;
+        return -1;
     }
 }
 
-static int read_all(int fd, buf *out) {
-    char tmp[16384];
-    for (;;) {
-        ssize_t n = read(fd, tmp, sizeof tmp);
-        if (n == 0) return 0;
-        if (n < 0) return (errno == EINTR) ? 0 : -1;
-        if (buf_add(out, tmp, (size_t)n) != 0) return -1;
+static int conn_write(tls_state *ts, const char *p, size_t n) {
+    if (ts->conn.ssl) {
+        while (n > 0) {
+            int k = SSL_write(ts->conn.ssl, p, (int)(n > 16384 ? 16384 : n));
+            if (k <= 0) return -1;
+            p += k;
+            n -= (size_t)k;
+        }
+        return 0;
     }
-}
-
-static int decode_chunked(const char *in, size_t inlen, buf *out) {
-    size_t i = 0;
-    for (;;) {
-        char sz[32];
-        size_t k = 0, n;
-        while (i < inlen && k < sizeof sz - 1 && in[i] != '\r' && in[i] != '\n') sz[k++] = in[i++];
-        sz[k] = '\0';
-        if (k == 0) break;
-        n = (size_t)strtoul(sz, NULL, 16);
-        while (i < inlen && in[i] != '\n') i++;
-        if (i < inlen) i++;
-        if (n == 0) break;
-        if (i + n > inlen) n = inlen - i;
-        if (buf_add(out, in + i, n) != 0) return -1;
-        i += n;
-        while (i < inlen && (in[i] == '\r' || in[i] == '\n')) i++;
+    while (n > 0) {
+        ssize_t k = write(ts->conn.fd, p, n);
+        if (k < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        p += k;
+        n -= (size_t)k;
     }
     return 0;
+}
+
+static void tls_save_session(tls_state *ts, const char *host, int port) {
+    SSL_SESSION *s;
+    if (!ts->conn.ssl) return;
+    s = SSL_get1_session(ts->conn.ssl);
+    if (!s) return;
+    if (ts->sess) SSL_SESSION_free(ts->sess);
+    ts->sess = s;
+    snprintf(ts->sess_host, sizeof ts->sess_host, "%s", host);
+    ts->sess_port = port;
+}
+
+typedef struct {
+    size_t pos;
+    size_t rem;
+    int state; /* 0 size line, 1 data, 2 trailers, 3 done */
+} chunk_state;
+
+/* Consume as much of in[0..len) as is complete. Returns 1 when the final
+ * chunk and trailers are done, 0 when more bytes are needed, -1 on bad input. */
+static int chunked_parse(const char *in, size_t len, chunk_state *st, buf *out) {
+    for (;;) {
+        if (st->state == 3) return 1;
+        if (st->state == 0) {
+            const char *base = in + st->pos;
+            size_t avail = len - st->pos;
+            const char *cr = avail ? memchr(base, '\r', avail) : NULL;
+            char sz[64];
+            size_t n;
+            char *end = NULL;
+            unsigned long long v;
+            if (!cr) return 0;
+            if ((size_t)(cr - in) + 1 >= len) return 0;
+            if (cr[1] != '\n') return -1;
+            n = (size_t)(cr - base);
+            if (n == 0 || n >= sizeof sz) return -1;
+            memcpy(sz, base, n);
+            sz[n] = '\0';
+            v = strtoull(sz, &end, 16);
+            if (end == sz || *end == '\0' || *end == ';' || *end == ' ' || *end == '\t') {
+                /* extensions are ignored, but the number must parse */
+            } else if (end != sz) {
+                return -1;
+            }
+            st->pos = (size_t)(cr - in) + 2;
+            if (v == 0) {
+                st->state = 2;
+                continue;
+            }
+            if (v > MAX_BODY || out->len + (size_t)v > MAX_BODY) return -1;
+            st->rem = (size_t)v;
+            st->state = 1;
+        } else if (st->state == 1) {
+            size_t avail = len - st->pos;
+            if (avail < st->rem + 2) return 0;
+            if (buf_add(out, in + st->pos, st->rem) != 0) return -1;
+            st->pos += st->rem;
+            if (in[st->pos] != '\r' || in[st->pos + 1] != '\n') return -1;
+            st->pos += 2;
+            st->state = 0;
+        } else {
+            const char *p = in + st->pos;
+            size_t avail = len - st->pos;
+            const char *cr;
+            if (avail >= 2 && p[0] == '\r' && p[1] == '\n') {
+                st->pos += 2;
+                st->state = 3;
+                return 1;
+            }
+            cr = avail ? memchr(p, '\r', avail) : NULL;
+            if (!cr) return 0;
+            if ((size_t)(cr - in) + 1 >= len) return 0;
+            if (cr[1] != '\n') return -1;
+            st->pos = (size_t)(cr - in) + 2;
+        }
+    }
 }
 
 static int http_get(const char *url, jar *j, const char *extra_headers,
                     anubis_page *out, char **headers, size_t *headers_len) {
     url_t u;
-    int fd = -1, rc = -1;
-    SSL_CTX *ctx = NULL;
-    SSL *ssl = NULL;
-    buf raw = {0};
-    char *cookie = NULL;
-    char *req = NULL;
+    tls_state *ts;
+    int rc = -1;
+    int insecure;
+    const char *insecure_env;
+    int attempt;
 
     if (parse_url(url, &u) != 0) {
         seterr(out, "bad url");
         return -1;
     }
-    fd = tcp_connect(u.host, u.port);
-    if (fd < 0) {
-        seterr(out, "connect failed");
+    ts = tls_get();
+    if (!ts) {
+        seterr(out, "oom");
         return -1;
     }
-    if (strcmp(u.scheme, "https") == 0) {
-        const char *insecure = getenv("ANUBIS_INSECURE");
-        ctx = SSL_CTX_new(TLS_client_method());
-        if (!ctx) {
-            seterr(out, "tls init failed");
-            goto done;
-        }
-        SSL_CTX_set_default_verify_paths(ctx);
-        SSL_CTX_set_verify(ctx, (insecure && *insecure == '1') ? SSL_VERIFY_NONE
-                                                               : SSL_VERIFY_PEER,
-                           NULL);
-        ssl = SSL_new(ctx);
-        if (!ssl || SSL_set_fd(ssl, fd) != 1) {
-            seterr(out, "tls setup failed");
-            goto done;
-        }
-        SSL_set_tlsext_host_name(ssl, u.host);
-        SSL_set1_host(ssl, u.host);
-        if (SSL_connect(ssl) != 1) {
-            seterr(out, "tls handshake failed");
-            goto done;
-        }
-    }
+    insecure_env = getenv("ANUBIS_INSECURE");
+    insecure = insecure_env && *insecure_env == '1';
 
-    cookie = jar_header(j);
-    {
-        size_t cap = 2048 + strlen(u.path) + strlen(u.host) + (cookie ? strlen(cookie) : 0);
-        req = malloc(cap);
-        /* Each header owns its line: the cookie is formatted as a complete
-         * "Cookie: ...\r\n" line, and extra_headers (currently unused) must be
-         * supplied the same way. Concatenating a value straight into the next
-         * header is what silently dropped the auth cookie once. */
+    for (attempt = 0; attempt < 2; attempt++) {
+        int reused = 0;
+        buf raw = {0};
+        char *cookie = NULL;
+        char *req = NULL;
+        size_t he = 0;
+        size_t body_start;
+        char *hdr_end_ptr;
+        char saved;
+        int chunked = 0;
+        long content_length = -1;
+        int close_flag = 0, keep_alive = 0, http10 = 0;
+        char *location = NULL;
+        buf decoded = {0};
+        int body_ready = 0;
+        int until_eof = 0;
+        size_t body_len = 0;
+        char *body_data = NULL;
+
+        if (conn_open(ts, &u, insecure, &reused) != 0) {
+            seterr(out, "connect failed");
+            return -1;
+        }
+        cookie = jar_header(j);
         {
-            char *cookie_line = NULL;
-            size_t clen = 0;
             size_t cap = 2048 + strlen(u.path) + strlen(u.host) +
                          (cookie ? strlen(cookie) : 0) +
-                         (extra_headers ? strlen(extra_headers) : 0);
+                         (extra_headers ? strlen(extra_headers) : 0) + 64;
+            char *cookie_line = NULL;
+            size_t clen = 0;
             if (cookie != NULL && *cookie != '\0') {
                 clen = strlen(cookie) + 16;
                 cookie_line = malloc(clen);
                 if (!cookie_line) {
+                    free(cookie);
                     seterr(out, "oom");
                     goto done;
                 }
@@ -353,6 +639,7 @@ static int http_get(const char *url, jar *j, const char *extra_headers,
             req = malloc(cap);
             if (!req) {
                 free(cookie_line);
+                free(cookie);
                 seterr(out, "oom");
                 goto done;
             }
@@ -360,139 +647,281 @@ static int http_get(const char *url, jar *j, const char *extra_headers,
                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\n"
                      "Accept: text/html,application/json;q=0.9,*/*;q=0.8\r\n"
                      "Accept-Encoding: identity\r\n%s%s"
-                     "Connection: close\r\n\r\n",
+                     "Connection: keep-alive\r\n\r\n",
                      u.path, u.host, UA,
                      extra_headers ? extra_headers : "",
                      cookie_line ? cookie_line : "");
             free(cookie_line);
         }
-    }
-    if (ssl) {
-        if (SSL_write(ssl, req, (int)strlen(req)) <= 0) {
-            seterr(out, "tls write failed");
-            goto done;
-        }
-        if (ssl_read_all(ssl, &raw) != 0) {
-            seterr(out, "tls read failed");
-            goto done;
-        }
-    } else {
-        if (write(fd, req, strlen(req)) < 0) {
-            seterr(out, "write failed");
-            goto done;
-        }
-        if (read_all(fd, &raw) != 0) {
-            seterr(out, "read failed");
-            goto done;
-        }
-    }
+        free(cookie);
 
-    {
-        char *hdr_end = strstr(raw.data, "\r\n\r\n");
-        char *body = hdr_end ? hdr_end + 4 : raw.data;
-        size_t body_len = hdr_end ? raw.len - (size_t)(body - raw.data) : raw.len;
-        char *line = raw.data;
-        int chunked = 0;
-        long content_length = -1;
-
-        /* The header block as it arrived, status line included. */
-        if (headers != NULL) {
-            *headers = NULL;
-            if (headers_len != NULL) {
-                *headers_len = 0;
+        if (conn_write(ts, req, strlen(req)) != 0) {
+            free(req);
+            buf_free(&raw);
+            if (reused && attempt == 0) {
+                conn_close(ts);
+                continue;
             }
-            if (hdr_end != NULL) {
-                size_t hl = (size_t)(hdr_end - raw.data);
-                char *copy = malloc(hl + 1);
-                if (copy != NULL) {
-                    memcpy(copy, raw.data, hl);
-                    copy[hl] = '\0';
-                    *headers = copy;
-                    if (headers_len != NULL) {
-                        *headers_len = hl;
-                    }
+            seterr(out, "write failed");
+            return -1;
+        }
+        free(req);
+
+        /* Read headers. */
+        for (;;) {
+            char tmp[16384];
+            int n;
+            if (raw.len >= MAX_HEADER) {
+                seterr(out, "response headers too large");
+                buf_free(&raw);
+                return -1;
+            }
+            n = conn_read(ts, tmp, sizeof tmp);
+            if (n < 0) {
+                buf_free(&raw);
+                if (reused && attempt == 0) {
+                    conn_close(ts);
+                    goto retry;
+                }
+                seterr(out, "read failed");
+                return -1;
+            }
+            if (n == 0) {
+                buf_free(&raw);
+                if (reused && attempt == 0) {
+                    conn_close(ts);
+                    goto retry;
+                }
+                seterr(out, "connection closed before response headers");
+                return -1;
+            }
+            if (buf_add(&raw, tmp, (size_t)n) != 0) {
+                buf_free(&raw);
+                seterr(out, "oom");
+                return -1;
+            }
+            {
+                char *p = memmem(raw.data, raw.len, "\r\n\r\n", 4);
+                if (p) {
+                    he = (size_t)(p - raw.data);
+                    break;
                 }
             }
         }
 
-        out->status = 0;
-        if (strncmp(line, "HTTP/", 5) == 0) {
-            char *sp = strchr(line, ' ');
-            if (sp) out->status = atoi(sp + 1);
-        }
-        /* headers */
+        body_start = he + 4;
+        hdr_end_ptr = raw.data + he;
+        saved = raw.data[he];
+        raw.data[he] = '\0';
         {
-            char *p = strstr(raw.data, "\r\n");
-            while (p && p < body) {
-                char *next = strstr(p + 2, "\r\n");
-                size_t len = next ? (size_t)(next - (p + 2)) : 0;
-                if (strncasecmp(p + 2, "Set-Cookie:", 11) == 0) {
+            char *line = raw.data;
+            while (line < hdr_end_ptr) {
+                char *next = strstr(line, "\r\n");
+                if (!next || next > hdr_end_ptr) next = hdr_end_ptr;
+                if (line == raw.data) {
+                    if (strncmp(line, "HTTP/1.0", 8) == 0) http10 = 1;
+                    {
+                        char *sp = strchr(line, ' ');
+                        out->status = sp ? atoi(sp + 1) : 0;
+                    }
+                } else if (strncasecmp(line, "Set-Cookie:", 11) == 0) {
                     char v[1024];
                     size_t k = 0;
-                    const char *s = p + 2 + 11;
+                    const char *s = line + 11;
                     while (*s == ' ') s++;
-                    while (k < sizeof v - 1 && s + k < (next ? next : body) && s[k] != ';') {
-                        v[k] = s[k];
-                        k++;
+                    while (k < sizeof v - 1 && *s && *s != ';' && *s != '\r' && *s != '\n') {
+                        v[k++] = *s++;
                     }
                     v[k] = '\0';
                     if (k) jar_set(j, v);
-                } else if (strncasecmp(p + 2, "Content-Length:", 15) == 0) {
-                    content_length = atol(p + 2 + 15);
-                } else if (strncasecmp(p + 2, "Transfer-Encoding:", 18) == 0 &&
-                           strcasestr(p + 2, "chunked")) {
+                } else if (strncasecmp(line, "Content-Length:", 15) == 0) {
+                    content_length = atol(line + 15);
+                } else if (strncasecmp(line, "Transfer-Encoding:", 18) == 0 &&
+                           strcasestr(line + 18, "chunked")) {
                     chunked = 1;
-                } else if (strncasecmp(p + 2, "Location:", 9) == 0) {
+                } else if (strncasecmp(line, "Connection:", 11) == 0) {
+                    if (strcasestr(line + 11, "close")) close_flag = 1;
+                    if (strcasestr(line + 11, "keep-alive")) keep_alive = 1;
+                } else if (strncasecmp(line, "Location:", 9) == 0) {
+                    const char *s = line + 9;
                     char v[2048];
                     size_t k = 0;
-                    const char *s = p + 2 + 9;
                     while (*s == ' ') s++;
-                    while (k < sizeof v - 1 && s + k < (next ? next : body) && s[k] != '\r') {
-                        v[k] = s[k];
-                        k++;
+                    while (k < sizeof v - 1 && *s && *s != '\r' && *s != '\n') {
+                        v[k++] = *s++;
                     }
                     v[k] = '\0';
-                    free(out->final_url);
-                    out->final_url = xstrdup(v);
+                    location = xstrdup(v);
                 }
-                if (!next) break;
-                p = next;
-                if (len > MAX_HEADER) break;
+                if (!next || next >= hdr_end_ptr) break;
+                line = next + 2;
             }
         }
-        if (chunked) {
-            buf dec = {0};
-            if (decode_chunked(body, body_len, &dec) == 0) {
-                out->body = dec.data;
-                out->body_len = dec.len;
-            } else {
-                seterr(out, "chunked decode failed");
-                goto done;
-            }
-        } else {
-            size_t take = body_len;
-            if (content_length >= 0 && (size_t)content_length < take) take = (size_t)content_length;
-            if (take > MAX_BODY) take = MAX_BODY;
-            out->body = malloc(take + 1);
-            if (!out->body) {
-                seterr(out, "oom");
-                goto done;
-            }
-            memcpy(out->body, body, take);
-            out->body[take] = '\0';
-            out->body_len = take;
-        }
-    }
-    rc = 0;
+        raw.data[he] = saved;
 
-done:
-    if (ssl) SSL_free(ssl);
-    if (ctx) SSL_CTX_free(ctx);
-    if (fd >= 0) close(fd);
-    free(raw.data);
-    free(cookie);
-    free(req);
-    return rc;
+        if (location) {
+            free(out->final_url);
+            out->final_url = location;
+            location = NULL;
+        }
+
+        /* Read the body according to its framing, so the connection can be
+         * kept alive for the next request. */
+        if (chunked) {
+            chunk_state cs = {0};
+            int r;
+            for (;;) {
+                r = chunked_parse(raw.data + body_start, raw.len - body_start,
+                                  &cs, &decoded);
+                if (r == 1) {
+                    body_ready = 1;
+                    break;
+                }
+                if (r < 0) {
+                    seterr(out, "chunked decode failed");
+                    buf_free(&decoded);
+                    buf_free(&raw);
+                    return -1;
+                }
+                {
+                    char tmp[16384];
+                    int n;
+                    if (raw.len > MAX_BODY + 65536) {
+                        seterr(out, "response larger than 32 MiB");
+                        buf_free(&decoded);
+                        buf_free(&raw);
+                        return -1;
+                    }
+                    n = conn_read(ts, tmp, sizeof tmp);
+                    if (n <= 0) {
+                        seterr(out, "chunked body truncated");
+                        buf_free(&decoded);
+                        buf_free(&raw);
+                        return -1;
+                    }
+                    if (buf_add(&raw, tmp, (size_t)n) != 0) {
+                        seterr(out, "oom");
+                        buf_free(&decoded);
+                        buf_free(&raw);
+                        return -1;
+                    }
+                }
+            }
+            body_data = decoded.data;
+            body_len = decoded.len;
+            decoded.data = NULL;
+            if (!body_data) {
+                body_data = calloc(1, 1);
+                if (!body_data) {
+                    seterr(out, "oom");
+                    buf_free(&raw);
+                    return -1;
+                }
+            }
+        } else if (content_length >= 0) {
+            size_t want = (size_t)content_length;
+            while (raw.len - body_start < want) {
+                char tmp[16384];
+                int n = conn_read(ts, tmp, sizeof tmp);
+                if (n <= 0) {
+                    seterr(out, "response body truncated");
+                    buf_free(&raw);
+                    return -1;
+                }
+                if (buf_add(&raw, tmp, (size_t)n) != 0) {
+                    seterr(out, "oom");
+                    buf_free(&raw);
+                    return -1;
+                }
+            }
+            {
+                size_t take = want;
+                if (take > MAX_BODY) take = MAX_BODY;
+                body_data = malloc(take + 1);
+                if (!body_data) {
+                    seterr(out, "oom");
+                    buf_free(&raw);
+                    return -1;
+                }
+                memcpy(body_data, raw.data + body_start, take);
+                body_data[take] = '\0';
+                body_len = take;
+            }
+            body_ready = 1;
+        } else {
+            until_eof = 1;
+            for (;;) {
+                char tmp[16384];
+                int n = conn_read(ts, tmp, sizeof tmp);
+                if (n < 0) {
+                    seterr(out, "read failed");
+                    buf_free(&raw);
+                    return -1;
+                }
+                if (n == 0) break;
+                if (buf_add(&raw, tmp, (size_t)n) != 0) {
+                    seterr(out, "oom");
+                    buf_free(&raw);
+                    return -1;
+                }
+                if (raw.len - body_start > MAX_BODY) break;
+            }
+            {
+                size_t take = raw.len - body_start;
+                if (take > MAX_BODY) take = MAX_BODY;
+                body_data = malloc(take + 1);
+                if (!body_data) {
+                    seterr(out, "oom");
+                    buf_free(&raw);
+                    return -1;
+                }
+                memcpy(body_data, raw.data + body_start, take);
+                body_data[take] = '\0';
+                body_len = take;
+            }
+            body_ready = 1;
+        }
+
+        if (headers != NULL) {
+            /* The header block as it arrived, status line included. */
+            *headers = NULL;
+            if (headers_len != NULL) *headers_len = 0;
+            {
+                char *copy = malloc(he + 1);
+                if (copy != NULL) {
+                    memcpy(copy, raw.data, he);
+                    copy[he] = '\0';
+                    *headers = copy;
+                    if (headers_len != NULL) *headers_len = he;
+                }
+            }
+        }
+
+        if (body_ready) {
+            out->body = body_data;
+            out->body_len = body_len;
+            body_data = NULL;
+        } else {
+            free(body_data);
+        }
+        buf_free(&decoded);
+        buf_free(&raw);
+
+        if (ts->conn.ssl) tls_save_session(ts, u.host, u.port);
+        if (until_eof || close_flag || (http10 && !keep_alive)) {
+            conn_close(ts);
+        }
+        rc = 0;
+        return rc;
+    retry:
+        continue;
+    done:
+        free(location);
+        buf_free(&decoded);
+        buf_free(&raw);
+        return rc;
+    }
+    return -1;
 }
 
 /* --------------------------------------------------- transport dispatch */
@@ -551,7 +980,7 @@ static char *xport_cookies(xport *x, const char *seed) {
 
 static void xport_close(xport *x) {
     if (x->imp) {
-        anubis_imp_close(x->imp);
+        anubis_imp_release(x->imp);
         x->imp = NULL;
     }
     jar_free(&x->j);
@@ -637,6 +1066,11 @@ static void raw_entity_decode(const char *in, size_t len, char *out) {
         {"&amp;", '&'},
     };
     size_t i = 0, o = 0;
+    if (memchr(in, '&', len) == NULL) {
+        memcpy(out, in, len);
+        out[len] = '\0';
+        return;
+    }
     while (i < len) {
         size_t k;
         int matched = 0;
@@ -1119,7 +1553,7 @@ static int open_transport(xport *x, const char *target, anubis_page *out) {
         /* Best effort: no library, no impersonation, no error. */
         if (anubis_imp_load(NULL, 0) != 0) return 0;
     }
-    x->imp = anubis_imp_open(is_auto_word(want) ? "chrome" : want, err, sizeof err);
+    x->imp = anubis_imp_acquire(is_auto_word(want) ? "chrome" : want, err, sizeof err);
     if (!x->imp) {
         if (strict) {
             snprintf(out->error, sizeof out->error,
@@ -1134,7 +1568,7 @@ static int open_transport(xport *x, const char *target, anubis_page *out) {
 }
 
 const char *anubis_fetch_version(void) {
-    return "2.115 \"loliconStandsForLolipopAsInAndroid5andConAsInConsole\"";
+    return "2.120 \"methionylthreonylthreonylglutaminylalanylprolylthreonylphenylalanylthreonylglutaminylprolylleucylglutaminylserylvalylvalylvalylleucylglutamylglycylserylthreonylalanylthreonylphenylalanylglutamylalanylhistidylisoleucylserylglycylphenylalanylprolylvalylprolylglutamylvalylseryltryptophylphenylalanylarginylaspartylglycylglutaminylvalylisoleucylserylthreonylserylthreonylleucylprolylglycylvalylglutaminylisoleucylserylphenylalanylserylaspartylglycylarginylalanyllysylleucylthreonylisoleucylprolylalanylvalylthreonyllysylalanylasparaginylserylglycylarginyltyrosylserylleucyllysylalanylthreonylasparaginylglycylserylglycylglutaminylalanylthreonylserylthreonylalanylglutamylleucylleucylvalyllysylalanylglutamylthreonylalanylprolylprolylasparaginylphenylalanylvalylglutaminylarginylleucylglutaminylserylmethionylthreonylvalylarginylglutaminylglycylserylglutaminylvalylarginylleucylglutaminylvalylarginylvalylthreonylglycylisoleucylprolylasparaginylprolylvalylvalyllysylphenylalanyltyrosylarginylaspartylglycylalanylglutamylisoleucylglutaminylserylserylleucylaspartylphenylalanylglutaminylisoleucylserylglutaminylglutamylglycylaspartylleucyltyrosylserylleucylleucylisoleucylalanylglutamylalanyltyrosylprolylglutamylaspartylserylglycylthreonyltyrosylserylvalylasparaginylalanylthreonylasparaginylserylvalylglycylarginylalanylthreonylserylthreonylalanylglutamylleucylleucylvalylglutaminylglycylglutamylglutamylglutamylvalylprolylalanyllysyllysylthreonyllysylthreonylisoleucylvalylserylthreonylalanylglutaminylisoleucylserylglutamylserylarginylglutaminylthreonylarginylisoleucylglutamyllysyllysylisoleucylglutamylalanylhistidylphenylalanylaspartylalanylarginylserylisoleucylalanylthreonylvalylglutamylmethionylvalylisoleucylaspartylglycylalanylalanylglycylglutaminylglutaminylleucylprolylhistidyllysylthreonylprolylprolylarginylisoleucylprolylprolyllysylprolyllysylserylarginylserylprolylthreonylprolylprolylserylisoleucylalanylalanyllysylalanylglutaminylleucylalanylarginylglutaminylglutaminylserylprolylserylprolylisoleucylarginylhistidylserylprolylserylprolylvalylarginylhistidylvalylarginylalanylprolylthreonylprolylserylprolylvalylarginylserylvalylserylprolylalanylalanylarginylisoleucylserylthreonylserylprolylisoleucylarginylserylvalylarginylserylprolylleucylleucylmethionylarginyllysylthreonylglutaminylalanylserylthreonylvalylalanylthreonylglycylprolylglutamylvalylprolylprolylprolyltryptophyllysylglutaminylglutamylglycyltyrosylvalylalanylserylserylserylglutamylalanylglutamylmethionylarginylglutamylthreonylthreonylleucylthreonylthreonylserylthreonylglutaminylisoleucylarginylthreonylglutamylglutamylarginyltryptophylglutamylglycylarginyltyrosylglycylvalylglutaminylglutamylglutaminylvalylthreonylisoleucylserylglycylalanylalanylglycylalanylalanylalanylserylvalylserylalanylserylalanylseryltyrosylalanylalanylglutamylalanylvalylalanylthreonylglycylalanyllysylglutamylvalyllysylglutaminylaspartylalanylaspartyllysylserylalanylalanylvalylalanylthreonylvalylvalylalanylalanylvalylaspartylmethionylalanylarginylvalylarginylglutamylprolylvalylisoleucylserylalanylvalylglutamylglutaminylthreonylalanylglutaminylarginylthreonylthreonylthreonylthreonylalanylvalylhistidylisoleucylglutaminylprolylalanylglutaminylglutamylglutaminylvalylarginyllysylglutamylalanylglutamyllysylthreonylalanylvalylthreonyllysylvalylvalylvalylalanylalanylaspartyllysylalanyllysylglutamylglutaminylglutamylleucyllysylserylarginylthreonyllysylglutamylisoleucylisoleucylthreonylthreonyllysylglutaminylglutamylglutaminylmethionylhistidylvalylthreonylhistidylglutamylglutaminylisoleucylarginyllysylglutamylthreonylglutamyllysylthreonylphenylalanylvalylprolyllysylvalylvalylisoleucylserylalanylalanyllysylalanyllysylglutamylglutaminylglutamylthreonylarginylisoleucylserylglutamylglutamylisoleucylthreonyllysyllysylglutaminyllysylglutaminylvalylthreonylglutaminylglutamylalanylisoleucylmethionyllysylglutamylthreonylarginyllysylthreonylvalylvalylprolyllysylvalylisoleucylvalylalanylthreonylprolyllysylvalyllysylglutamylglutaminylaspartylleucylvalylserylarginylglycylarginylglutamylglycylisoleucylthreonylthreonyllysylarginylglutamylglutaminylvalylglutaminylisoleucylthreonylglutaminylglutamyllysylmethionylarginyllysylglutamylalanylglutamyllysylthreonylalanylleucylserylthreonylisoleucylalanylvalylalanylthreonylalanyllysylalanyllysylglutamylglutaminylglutamylthreonylisoleucylleucylarginylthreonylarginylglutamylthreonylmethionylalanylthreonylarginylglutaminylglutamylglutaminylisoleucylglutaminylvalylthreonylhistidylglycyllysylvalylaspartylvalylglycyllysyllysylalanylglutamylalanylvalylalanylthreonylvalylvalylalanylalanylvalylaspartylglutaminylalanylarginylvalylarginylglutamylprolylarginylglutamylprolylglycylhistidylleucylglutamylglutamylseryltyrosylalanylglutaminylglutaminylthreonylthreonylleucylglutamyltyrosylglycyltyrosyllysylglutamylarginylisoleucylserylalanylalanyllysylvalylalanylglutamylprolylprolylglutaminylarginylprolylalanylserylglutamylprolylhistidylvalylvalylprolyllysylalanylvalyllysylprolylarginylvalylisoleucylglutaminylalanylprolylserylglutamylthreonylhistidylisoleucyllysylthreonylthreonylaspartylglutaminyllysylglycylmethionylhistidylisoleucylserylserylglutaminylisoleucyllysyllysylthreonylthreonylaspartylleucylthreonylthreonylglutamylarginylleucylvalylhistidylvalylaspartyllysylarginylprolylarginylthreonylalanylserylprolylhistidylphenylalanylthreonylvalylseryllysylisoleucylserylvalylprolyllysylthreonylglutamylhistidylglycyltyrosylglutamylalanylserylisoleucylalanylglycylserylalanylisoleucylalanylthreonylleucylglutaminyllysylglutamylleucylserylalanylthreonylserylserylalanylglutaminyllysylisoleucylthreonyllysylserylvalyllysylalanylprolylthreonylvalyllysylprolylserylglutamylthreonylarginylvalylarginylalanylglutamylprolylthreonylprolylleucylprolylglutaminylphenylalanylprolylphenylalanylalanylaspartylthreonylprolylaspartylthreonyltyrosyllysylserylglutamylalanylglycylvalylglutamylvalyllysyllysylglutamylvalylglycylvalylserylisoleucylthreonylglycylthreonylthreonylvalylarginylglutamylglutamylarginylphenylalanylglutamylvalylleucylhistidylglycylarginylglutamylalanyllysylvalylthreonylglutamylthreonylalanylarginylvalylprolylalanylprolylvalylglutamylisoleucylprolylvalylthreonylprolylprolylthreonylleucylvalylserylglycylleucyllysylasparaginylvalylthreonylvalylisoleucylglutamylglycylglutamylserylvalylthreonylleucylglutamylcysteinylhistidylisoleucylserylglycyltyrosylprolylserylprolylthreonylvalylthreonyltryptophyltyrosylarginylglutamylaspartyltyrosylglutaminylisoleucylglutamylserylserylisoleucylaspartylphenylalanylglutaminylisoleucylthreonylphenylalanylglutaminylserylglycylisoleucylalanylarginylleucylmethionylisoleucylarginylglutamylalanylphenylalanylalanylglutamylaspartylserylglycylarginylphenylalanylthreonylcysteinylserylalanylvalylasparaginylglutamylalanylglycylthreonylvalylserylthreonylserylcysteinyltyrosylleucylalanylvalylglutaminylvalylserylglutamylglutamylphenylalanylglutamyllysylglutamylthreonylthreonylalanylvalylthreonylglutamyllysylphenylalanylthreonylthreonylglutamylglutamyllysylarginylphenylalanylvalylglutamylserylarginylaspartylvalylvalylmethionylthreonylaspartylthreonylserylleucylthreonylglutamylglutamylglutaminylalanylglycylprolylglycylglutamylprolylalanylalanylprolyltyrosylphenylalanylisoleucylthreonyllysylprolylvalylvalylglutaminyllysylleucylvalylglutamylglycylglycylserylvalylvalylphenylalanylglycylcysteinylglutaminylvalylglycylglycylasparaginylprolyllysylprolylhistidylvalyltyrosyltryptophyllysyllysylserylglycylvalylprolylleucylthreonylthreonylglycyltyrosylarginyltyrosyllysylvalylseryltyrosylasparaginyllysylglutaminylthreonylglycylglutamylcysteinyllysylleucylvalylisoleucylserylmethionylthreonylphenylalanylalanylaspartylaspartylalanylglycylglutamyltyrosylthreonylisoleucylvalylvalylarginylasparaginyllysylhistidylglycylglutamylthreonylserylalanylserylalanylserylleucylleucylglutamylglutamylalanylaspartyltyrosylglutamylleucylleucylmethionyllysylserylglutaminylglutaminylglutamylmethionylleucyltyrosylglutaminylthreonylglutaminylvalylthreonylalanylphenylalanylvalylglutaminylglutamylprolylglutamylvalylglycylglutamylthreonylalanylprolylglycylphenylalanylvalyltyrosylserylglutamyltyrosylglutamyllysylglutamyltyrosylglutamyllysylglutamylglutaminylalanylleucylisoleucylarginyllysyllysylmethionylalanyllysylaspartylthreonylvalylvalylvalylarginylthreonyltyrosylvalylglutamylaspartylglutaminylglutamylphenylalanylhistidylisoleucylserylserylphenylalanylglutamylglutamylarginylleucylisoleucyllysylglutamylisoleucylglutamyltyrosylarginylisoleucylisoleucyllysylthreonylthreonylleucylglutamylglutamylleucylleucylglutamylglutamylaspartylglycylglutamylglutamyllysylmethionylalanylvalylaspartylisoleucylserylglutamylserylglutamylalanylvalylglutamylserylglycylphenylalanylaspartylleucylarginylisoleucyllysylasparaginyltyrosylarginylisoleucylleucylglutamylglycylmethionylglycylvalylthreonylphenylalanylhistidylcysteinyllysylmethionylserylglycyltyrosylprolylleucylprolyllysylisoleucylalanyltryptophyltyrosyllysylaspartylglycyllysylarginylisoleucyllysylhistidylglycylglutamylarginyltyrosylglutaminylmethionylaspartylphenylalanylleucylglutaminylaspartylglycylarginylalanylserylleucylarginylisoleucylprolylvalylvalylleucylprolylglutamylaspartylglutamylglycylisoleucyltyrosylthreonylalanylphenylalanylalanylserylasparaginylisoleucyllysylglycylasparaginylalanylisoleucylcysteinylserylglycyllysylleucyltyrosylvalylglutamylprolylalanylalanylprolylleucylglycylalanylprolylthreonyltyrosylisoleucylprolylthreonylleucylglutamylprolylvalylserylarginylisoleucylarginylserylleucylserylprolylarginylserylvalylserylarginylserylprolylisoleucylarginylmethionylserylprolylalanylarginylmethionylserylprolylalanylarginylmethionylserylprolylalanylarginylmethionylserylprolylalanylarginylmethionylserylprolylglycylarginylarginylleucylglutamylglutamylthreonylaspartylglutamylserylglutaminylleucylglutamylarginylleucyltyrosyllysylprolylvalylphenylalanylvalylleucyllysylprolylvalylserylphenylalanyllysylcysteinylleucylglutamylglycylalanylasparaginylcysteinylarginylphenylalanylaspartylleucyllysylvalylvalylglycylarginylprolylmethionylprolylglutamylthreonylphenylalanyltryptophylphenylalanylhistidylaspartylglycylglutaminylglutaminylisoleucylvalylasparaginylaspartyltyrosylthreonylhistidyllysylvalylvalylisoleucyllysylglutamylaspartylglycylthreonylglutaminylserylleucylisoleucylisoleucylvalylprolylalanylthreonylprolylserylaspartylserylglycylglutamyltryptophylthreonylvalylvalylalanylglutaminylasparaginylarginylalanylglycylarginylserylserylisoleucylserylvalylisoleucylleucylthreonylvalylglutamylalanylvalylglutamylhistidylglutaminylvalyllysylprolylmethionylphenylalanylvalylglutamyllysylleucyllysylasparaginylvalylasparaginylisoleucyllysylglutamylglycylserylarginylleucylglutamylmethionyllysylvalylarginylalanylthreonylglycylasparaginylprolylasparaginylprolylaspartylisoleucylvalyltryptophylleucyllysylasparaginylserylaspartylisoleucylisoleucylvalylprolylhistidyllysyltyrosylprolyllysylisoleucylarginylisoleucylglutamylglycylthreonyllysylglycylglutamylalanylalanylleucyllysylisoleucylaspartylserylthreonylvalylserylglutaminylaspartylserylalanyltryptophyltyrosylthreonylalanylthreonylalanylisoleucylasparaginyllysylalanylglycylarginylaspartylthreonylthreonylarginylcysteinyllysylvalylasparaginylvalylglutamylvalylglutamylphenylalanylalanylglutamylprolylglutamylprolylglutamylarginyllysylleucylisoleucylisoleucylprolylarginylglycylthreonyltyrosylarginylalanyllysylglutamylisoleucylalanylalanylprolylglutamylleucylglutamylprolylleucylhistidylleucylarginyltyrosylglycylglutaminylglutamylglutaminyltryptophylglutamylglutamylglycylaspartylleucyltyrosylaspartyllysylglutamyllysylglutaminylglutaminyllysylprolylphenylalanylphenylalanyllysyllysyllysylleucylthreonylserylleucylarginylleucyllysylarginylphenylalanylglycylprolylalanylhistidylphenylalanylglutamylcysteinylarginylleucylthreonylprolylisoleucylserylaspartylprolylthreonylmethionylvalylvalylglutamyltryptophylleucylhistidylaspartylglycyllysylprolylleucylglutamylalanylalanylasparaginylarginylleucylarginylmethionylisoleucylasparaginylglutamylphenylalanylglycyltyrosylcysteinylserylleucylaspartyltyrosylglycylvalylalanyltyrosylserylarginylaspartylserylglycylisoleucylisoleucylthreonylcysteinylarginylalanylthreonylasparaginyllysyltyrosylglycylthreonylaspartylhistidylthreonylserylalanylthreonylleucylisoleucylvalyllysylaspartylglutamyllysylserylleucylvalylglutamylglutamylserylglutaminylleucylprolylglutamylglycylarginyllysylglycylleucylglutaminylarginylisoleucylglutamylglutamylleucylglutamylarginylmethionylalanylhistidylglutamylglycylalanylleucylthreonylglycylvalylthreonylthreonylaspartylglutaminyllysylglutamyllysylglutaminyllysylprolylaspartylisoleucylvalylleucyltyrosylprolylglutamylprolylvalylarginylvalylleucylglutamylglycylglutamylthreonylalanylarginylphenylalanylarginylcysteinylarginylvalylthreonylglycyltyrosylprolylglutaminylprolyllysylvalylasparaginyltryptophyltyrosylleucylasparaginylglycylglutaminylleucylisoleucylarginyllysylseryllysylarginylphenylalanylarginylvalylarginyltyrosylaspartylglycylisoleucylhistidyltyrosylleucylaspartylisoleucylvalylaspartylcysteinyllysylseryltyrosylaspartylthreonylglycylglutamylvalyllysylvalylthreonylalanylglutamylasparaginylprolylglutamylglycylvalylisoleucylglutamylhistidyllysylvalyllysylleucylglutamylisoleucylglutaminylglutaminylarginylglutamylaspartylphenylalanylarginylserylvalylleucylarginylarginylalanylprolylglutamylprolylarginylprolylglutamylphenylalanylhistidylvalylhistidylglutamylprolylglycyllysylleucylglutaminylphenylalanylglutamylvalylglutaminyllysylvalylaspartylarginylprolylvalylaspartylthreonylthreonylglutamylthreonyllysylglutamylvalylvalyllysylleucyllysylarginylalanylglutamylarginylisoleucylthreonylhistidylglutamyllysylvalylprolylglutamylglutamylserylglutamylglutamylleucylarginylseryllysylphenylalanyllysylarginylarginylthreonylglutamylglutamylglycyltyrosyltyrosylglutamylalanylisoleucylthreonylalanylvalylglutamylleucyllysylserylarginyllysyllysylaspartylglutamylseryltyrosylglutamylglutamylleucylleucylarginyllysylthreonyllysylaspartylglutamylleucylleucylhistidyltryptophylthreonyllysylglutamylleucylthreonylglutamylglutamylglutamyllysyllysylalanylleucylalanylglutamylglutamylglycyllysylisoleucylthreonylisoleucylprolylthreonylphenylalanyllysylprolylaspartyllysylisoleucylglutamylleucylserylprolylserylmethionylglutamylalanylprolyllysylisoleucylphenylalanylglutamylarginylisoleucylglutaminylserylglutaminylthreonylvalylglycylglutaminylglycylserylaspartylalanylhistidylphenylalanylarginylvalylarginylvalylvalylglycyllysylprolylaspartylprolylglutamylcysteinylglutamyltryptophyltyrosyllysylasparaginylglycylvalyllysylisoleucylglutamylarginylserylaspartylarginylisoleucyltyrosyltryptophyltyrosyltryptophylprolylglutamylaspartylasparaginylvalylcysteinylglutamylleucylvalylisoleucylarginylaspartylvalylthreonylalanylglutamylaspartylserylalanylserylisoleucylmethionylvalyllysylalanylisoleucylasparaginylisoleucylalanylglycylglutamylthreonylserylserylhistidylalanylphenylalanylleucylleucylvalylglutaminylalanyllysylglutaminylleucylisoleucylthreonylphenylalanylthreonylglutaminylglutamylleucylglutaminylaspartylvalylvalylalanyllysylglutamyllysylaspartylthreonylmethionylalanylthreonylphenylalanylglutamylcysteinylglutamylthreonylserylglutamylprolylphenylalanylvalyllysylvalyllysyltryptophyltyrosyllysylaspartylglycylmethionylglutamylvalylhistidylglutamylglycylaspartyllysyltyrosylarginylmethionylhistidylserylaspartylarginyllysylvalylhistidylphenylalanylleucylserylisoleucylleucylthreonylisoleucylaspartylthreonylserylaspartylalanylglutamylaspartyltyrosylserylcysteinylvalylleucylvalylglutamylaspartylglutamylasparaginylvalyllysylthreonylthreonylalanyllysylleucylisoleucylvalylglutamylglycylalanylvalylvalylglutamylphenylalanylvalyllysylglutamylleucylglutaminylaspartylisoleucylglutamylvalylprolylglutamylseryltyrosylserylglycylglutamylleucylglutamylcysteinylisoleucylvalylserylprolylglutamylasparaginylisoleucylglutamylglycyllysyltryptophyltyrosylhistidylasparaginylaspartylvalylglutamylleucyllysylserylasparaginylglycyllysyltyrosylthreonylisoleucylthreonylserylarginylarginylglycylarginylglutaminylasparaginylleucylthreonylvalyllysylaspartylvalylthreonyllysylglutamylaspartylglutaminylglycylglutamyltyrosylserylphenylalanylvalylisoleucylaspartylglycyllysyllysylthreonylthreonylcysteinyllysylleucyllysylmethionyllysylprolylarginylprolylisoleucylalanylisoleucylleucylglutaminylglycylleucylserylaspartylglutaminyllysylvalylcysteinylglutamylglycylaspartylisoleucylvalylglutaminylleucylglutamylvalyllysylvalylserylleucylglutamylserylvalylglutamylglycylvalyltryptophylmethionyllysylaspartylglycylglutaminylglutamylvalylglutaminylprolylserylaspartylarginylvalylhistidylisoleucylvalylisoleucylaspartyllysylglutaminylserylhistidylmethionylleucylleucylisoleucylglutamylaspartylmethionylthreonyllysylglutamylaspartylalanylglycylasparaginyltyrosylserylphenylalanylthreonylisoleucylprolylalanylleucylglycylleucylserylthreonylserylglycylarginylvalylserylvalyltyrosylserylvalylaspartylvalylisoleucylthreonylprolylleucyllysylaspartylvalylasparaginylvalylisoleucylglutamylglycylthreonyllysylalanylvalylleucylglutamylcysteinyllysylvalylserylvalylprolylaspartylvalylthreonylserylvalyllysyltryptophyltyrosylleucylasparaginylaspartylglutamylglutaminylisoleucyllysylprolylaspartylaspartylarginylvalylglutaminylalanylisoleucylvalyllysylglycylthreonyllysylglutaminylarginylleucylvalylisoleucylasparaginylarginylthreonylhistidylalanylserylaspartylglutamylglycylprolyltyrosyllysylleucylisoleucylvalylglycylarginylvalylglutamylthreonylasparaginylcysteinylasparaginylleucylserylvalylglutamyllysylisoleucyllysylisoleucylisoleucylarginylglycylleucylarginylaspartylleucylthreonylcysteinylthreonylglutamylthreonylglutaminylasparaginylvalylvalylphenylalanylglutamylvalylglutamylleucylserylhistidylserylglycylisoleucylaspartylvalylleucyltryptophylasparaginylphenylalanyllysylaspartyllysylglutamylisoleucyllysylprolylserylseryllysyltyrosyllysylisoleucylglutamylalanylhistidylglycyllysylisoleucyltyrosyllysylleucylthreonylvalylleucylasparaginylmethionylmethionyllysylaspartylaspartylglutamylglycyllysyltyrosylthreonylphenylalanyltyrosylalanylglycylglutamylasparaginylmethionylthreonylserylglycyllysylleucylthreonylvalylalanylglycylglycylalanylisoleucylseryllysylprolylleucylthreonylaspartylglutaminylthreonylvalylalanylglutamylserylglutaminylglutamylalanylvalylphenylalanylglutamylcysteinylglutamylvalylalanylasparaginylprolylaspartylseryllysylglycylglutamyltryptophylleucylarginylaspartylglycyllysylhistidylleucylprolylleucylthreonylasparaginylasparaginylisoleucylarginylserylglutamylserylaspartylglycylhistidyllysylarginylarginylleucylisoleucylisoleucylalanylalanylthreonyllysylleucylaspartylaspartylisoleucylglycylglutamyltyrosylthreonyltyrosyllysylvalylalanylthreonylseryllysylthreonylserylalanyllysylleucyllysylvalylglutamylalanylvalyllysylisoleucyllysyllysylthreonylleucyllysylasparaginylleucylthreonylvalylthreonylglutamylthreonylglutaminylaspartylalanylvalylphenylalanylthreonylvalylglutamylleucylthreonylhistidylprolylasparaginylvalyllysylglycylvalylglutaminyltryptophylisoleucyllysylasparaginylglycylvalylvalylleucylglutamylserylasparaginylglutamyllysyltyrosylalanylisoleucylserylvalyllysylglycylthreonylisoleucyltyrosylserylleucylarginylisoleucyllysylasparaginylcysteinylalanylisoleucylvalylaspartylglutamylserylvalyltyrosylglycylphenylalanylarginylleucylglycylarginylleucylglycylalanylserylalanylarginylleucylhistidylvalylglutamylthreonylvalyllysylisoleucylisoleucyllysyllysylprolyllysylaspartylvalylthreonylalanylleucylglutamylasparaginylalanylthreonylvalylalanylphenylalanylglutamylvalylserylvalylserylhistidylaspartylthreonylvalylprolylvalyllysyltryptophylphenylalanylhistidyllysylserylvalylglutamylisoleucyllysylprolylserylaspartyllysylhistidylarginylleucylvalylserylglutamylarginyllysylvalylhistidyllysylleucylmethionylleucylglutaminylasparaginylisoleucylserylprolylserylaspartylalanylglycylglutamyltyrosylthreonylalanylvalylvalylglycylglutaminylleucylglutamylcysteinyllysylalanyllysylleucylphenylalanylvalylglutamylthreonylleucylhistidylisoleucylthreonyllysylthreonylmethionyllysylasparaginylisoleucylglutamylvalylprolylglutamylthreonyllysylthreonylalanylserylphenylalanylglutamylcysteinylglutamylvalylserylhistidylphenylalanylasparaginylvalylprolylserylmethionyltryptophylleucyllysylasparaginylglycylvalylglutamylisoleucylglutamylmethionylserylglutamyllysylphenylalanyllysylisoleucylvalylvalylglutaminylglycyllysylleucylhistidylglutaminylleucylisoleucylisoleucylmethionylasparaginylthreonylserylthreonylglutamylaspartylserylalanylglutamyltyrosylthreonylphenylalanylvalylcysteinylglycylasparaginylaspartylglutaminylvalylserylalanylthreonylleucylthreonylvalylthreonylprolylisoleucylmethionylisoleucylthreonylserylmethionylleucyllysylaspartylisoleucylasparaginylalanylglutamylglutamyllysylaspartylthreonylisoleucylthreonylphenylalanylglutamylvalylthreonylvalylasparaginyltyrosylglutamylglycylisoleucylseryltyrosyllysyltryptophylleucyllysylasparaginylglycylvalylglutamylisoleucyllysylserylthreonylaspartyllysylcysteinylglutaminylmethionylarginylthreonyllysyllysylleucylthreonylhistidylserylleucylasparaginylisoleucylarginylasparaginylvalylhistidylphenylalanylglycylaspartylalanylalanylaspartyltyrosylthreonylphenylalanylvalylalanylglycyllysylalanylthreonylserylthreonylalanylthreonylleucyltyrosylvalylglutamylalanylarginylhistidylisoleucylglutamylphenylalanylarginyllysylhistidylisoleucyllysylaspartylisoleucyllysylvalylleucylglutamyllysyllysylarginylalanylmethionylphenylalanylglutamylcysteinylglutamylvalylserylglutamylprolylaspartylisoleucylthreonylvalylglutaminyltryptophylmethionyllysylaspartylaspartylglutaminylglutamylleucylglutaminylisoleucylthreonylaspartylarginylisoleucyllysylisoleucylglutaminyllysylglutamyllysyltyrosylvalylhistidylarginylleucylleucylisoleucylprolylserylthreonylarginylmethionylserylaspartylalanylglycyllysyltyrosylthreonylvalylvalylalanylglycylglycylasparaginylvalylserylthreonylalanyllysylleucylphenylalanylvalylglutamylglycylarginylaspartylvalylarginylisoleucylarginylserylisoleucyllysyllysylglutamylvalylglutaminylvalylisoleucylglutamyllysylglutaminylarginylalanylvalylvalylglutamylphenylalanylglutamylvalylasparaginylglutamylaspartylaspartylvalylaspartylalanylhistidyltryptophyltyrosyllysylaspartylglycylisoleucylglutamylisoleucylasparaginylphenylalanylglutaminylvalylglutaminylglutamylarginylhistidyllysyltyrosylvalylvalylglutamylarginylarginylisoleucylhistidylarginylmethionylphenylalanylisoleucylserylglutamylthreonylarginylglutaminylserylaspartylalanylglycylglutamyltyrosylthreonylphenylalanylvalylalanylglycylarginylasparaginylarginylserylserylvalylthreonylleucyltyrosylvalylasparaginylalanylprolylglutamylprolylprolylglutaminylvalylleucylglutaminylglutamylleucylglutaminylprolylvalylthreonylvalylglutaminylserylglycyllysylprolylalanylarginylphenylalanylcysteinylalanylmethionylisoleucylserylglycylarginylprolylglutaminylprolyllysylisoleucylseryltryptophyltyrosyllysylglutamylglutamylglutaminylleucylleucylserylthreonylglycylphenylalanyllysylcysteinyllysylphenylalanylleucylhistidylaspartylglycylglutaminylglutamyltyrosylthreonylleucylleucylleucylisoleucylglutamylalanylphenylalanylprolylglutamylaspartylalanylalanylvalyltyrosylthreonylcysteinylglutamylalanyllysylasparaginylaspartyltyrosylglycylvalylalanylthreonylthreonylserylalanylserylleucylserylvalylglutamylvalylprolylglutamylvalylvalylserylprolylaspartylglutaminylglutamylmethionylprolylvalyltyrosylprolylprolylalanylisoleucylisoleucylthreonylprolylleucylglutaminylaspartylthreonylvalylthreonylserylglutamylglycylglutaminylprolylalanylarginylphenylalanylglutaminylcysteinylarginylvalylserylglycylthreonylaspartylleucyllysylvalylseryltryptophyltyrosylseryllysylaspartyllysyllysylisoleucyllysylprolylserylarginylphenylalanylphenylalanylarginylmethionylthreonylglutaminylphenylalanylglutamylaspartylthreonyltyrosylglutaminylleucylglutamylisoleucylalanylglutamylalanyltyrosylprolylglutamylaspartylglutamylglycylthreonyltyrosylthreonylphenylalanylvalylalanylasparaginylasparaginylalanylvalylglycylglutaminylvalylserylserylthreonylalanylasparaginylleucylserylleucylglutamylalanylprolylglutamylserylisoleucylleucylhistidylglutamylarginylisoleucylglutamylglutaminylglutamylisoleucylglutamylmethionylglutamylmethionyllysylglutamylphenylalanylserylserylserylphenylalanylleucylserylalanylglutamylglutamylglutamylglycylleucylhistidylserylalanylglutamylleucylglutaminylleucylseryllysylisoleucylasparaginylglutamylthreonylleucylglutamylleucylleucylserylglutamylserylprolylvalyltyrosylprolylthreonyllysylphenylalanylaspartylserylglutamyllysylglutamylglycylthreonylglycylprolylisoleucylphenylalanylisoleucyllysylglutamylvalylserylasparaginylalanylaspartylisoleucylserylmethionylglycylaspartylvalylalanylthreonylleucylserylvalylthreonylvalylisoleucylglycylisoleucylprolyllysylprolyllysylisoleucylglutaminyltryptophylphenylalanylphenylalanylasparaginylglycylvalylleucylleucylthreonylprolylserylalanylaspartyltyrosyllysylphenylalanylvalylphenylalanylaspartylglycylaspartylaspartylhistidylserylleucylisoleucylisoleucylleucylphenylalanylthreonyllysylleucylglutamylaspartylglutamylglycylglutamyltyrosylthreonylcysteinylmethionylalanylserylasparaginylaspartyltyrosylglycyllysylthreonylisoleucylcysteinylserylalanyltyrosylleucyllysylisoleucylasparaginylseryllysylglycylglutamylglycylhistidyllysylaspartylthreonylglutamylthreonylglutamylserylalanylvalylalanyllysylserylleucylglutamyllysylleucylglycylglycylprolylcysteinylprolylprolylhistidylphenylalanylleucyllysylglutamylleucyllysylprolylisoleucylarginylcysteinylalanylglutaminylglycylleucylprolylalanylisoleucylphenylalanylglutamyltyrosylthreonylvalylvalylglycylglutamylprolylalanylprolylthreonylvalylthreonyltryptophylphenylalanyllysylglutamylasparaginyllysylglutaminylleucylcysteinylthreonylserylvalyltyrosyltyrosylthreonylisoleucylisoleucylhistidylasparaginylprolylasparaginylglycylserylglycylthreonylphenylalanylisoleucylvalylasparaginylaspartylprolylglutaminylarginylglutamylaspartylserylglycylleucyltyrosylisoleucylcysteinyllysylalanylglutamylasparaginylmethionylleucylglycylglutamylserylthreonylcysteinylalanylalanylglutamylleucylleucylvalylleucylleucylglutamylaspartylthreonylaspartylmethionylthreonylaspartylthreonylprolylcysteinyllysylalanyllysylserylthreonylprolylglutamylalanylprolylglutamylaspartylphenylalanylprolylglutaminylthreonylprolylleucyllysylglycylprolylalanylvalylglutamylalanylleucylaspartylserylglutamylglutaminylglutamylisoleucylalanylthreonylphenylalanylvalyllysylaspartylthreonylisoleucylleucyllysylalanylalanylleucylisoleucylthreonylglutamylglutamylasparaginylglutaminylglutaminylleucylseryltyrosylglutamylhistidylisoleucylalanyllysylalanylasparaginylglutamylleucylserylserylglutaminylleucylprolylleucylglycylalanylglutaminylglutamylleucylglutaminylserylisoleucylleucylglutamylglutaminylaspartyllysylleucylthreonylprolylglutamylserylthreonylarginylglutamylphenylalanylleucylcysteinylisoleucylasparaginylglycylserylisoleucylhistidylphenylalanylglutaminylprolylleucyllysylglutamylprolylserylprolylasparaginylleucylglutaminylleucylglutaminylisoleucylvalylglutaminylserylglutaminyllysylthreonylphenylalanylseryllysylglutamylglycylisoleucylleucylmethionylprolylglutamylglutamylprolylglutamylthreonylglutaminylalanylvalylleucylserylaspartylthreonylglutamyllysylisoleucylphenylalanylprolylserylalanylmethionylserylisoleucylglutamylglutaminylisoleucylasparaginylserylleucylthreonylvalylglutamylprolylleucyllysylthreonylleucylleucylalanylglutamylprolylglutamylglycylasparaginyltyrosylprolylglutaminylserylserylisoleucylglutamylprolylprolylmethionylhistidylseryltyrosylleucylthreonylserylvalylalanylglutamylglutamylvalylleucylserylleucyllysylglutamyllysylthreonylvalylserylaspartylthreonylasparaginylarginylglutamylglutaminylarginylvalylthreonylleucylglutaminyllysylglutaminylglutamylalanylglutaminylserylalanylleucylisoleucylleucylserylglutaminylserylleucylalanylglutamylglycylhistidylvalylglutamylserylleucylglutaminylserylprolylaspartylvalylmethionylisoleucylserylglutaminylvalylasparaginyltyrosylglutamylprolylleucylvalylprolylserylglutamylhistidylserylcysteinylthreonylglutamylglycylglycyllysylisoleucylleucylisoleucylglutamylserylalanylasparaginylprolylleucylglutamylasparaginylalanylglycylglutaminylaspartylserylalanylvalylarginylisoleucylglutamylglutamylglycyllysylserylleucylarginylphenylalanylprolylleucylalanylleucylglutamylglutamyllysylglutaminylvalylleucylleucyllysylglutamylglutamylhistidylserylaspartylasparaginylvalylvalylmethionylprolylprolylaspartylglutaminylisoleucylisoleucylglutamylseryllysylarginylglutamylprolylvalylalanylisoleucyllysyllysylvalylglutaminylglutamylvalylglutaminylglycylarginylaspartylleucylleucylseryllysylglutamylserylleucylleucylserylglycylisoleucylprolylglutamylglutamylglutaminylarginylleucylasparaginylleucyllysylisoleucylglutaminylisoleucylcysteinylarginylalanylleucylglutaminylalanylalanylvalylalanylserylglutamylglutaminylprolylglycylleucylphenylalanylserylglutamyltryptophylleucylarginylasparaginylisoleucylglutamyllysylvalylglutamylvalylglutamylalanylvalylasparaginylisoleucylthreonylglutaminylglutamylprolylarginylhistidylisoleucylmethionylcysteinylmethionyltyrosylleucylvalylthreonylserylalanyllysylserylvalylthreonylglutamylglutamylvalylthreonylisoleucylisoleucylisoleucylglutamylaspartylvalylaspartylprolylglutaminylmethionylalanylasparaginylleucyllysylmethionylglutamylleucylarginylaspartylalanylleucylcysteinylalanylisoleucylisoleucyltyrosylglutamylglutamylisoleucylaspartylisoleucylleucylthreonylalanylglutamylglycylprolylarginylisoleucylglutaminylglutaminylglycylalanyllysylthreonylserylleucylglutaminylglutamylglutamylmethionylaspartylserylphenylalanylserylglycylserylglutaminyllysylvalylglutamylprolylisoleucylthreonylglutamylprolylglutamylvalylglutamylseryllysyltyrosylleucylisoleucylserylthreonylglutamylglutamylvalylseryltyrosylphenylalanylasparaginylvalylglutaminylserylarginylvalyllysyltyrosylleucylaspartylalanylthreonylprolylvalylthreonyllysylglycylvalylalanylserylalanylvalylvalylserylaspartylglutamyllysylglutaminylaspartylglutamylserylleucyllysylprolylserylglutamylglutamyllysylglutamylglutamylserylserylserylglutamylserylglycylthreonylglutamylglutamylvalylalanylthreonylvalyllysylisoleucylglutaminylglutamylalanylglutamylglycylglycylleucylisoleucyllysylglutamylaspartylglycylprolylmethionylisoleucylhistidylthreonylprolylleucylvalylaspartylthreonylvalylserylglutamylglutamylglycylaspartylisoleucylvalylhistidylleucylthreonylthreonylserylisoleucylthreonylasparaginylalanyllysylglutamylvalylasparaginyltryptophyltyrosylphenylalanylglutamylasparaginyllysylleucylvalylprolylserylaspartylglutamyllysylphenylalanyllysylcysteinylleucylglutaminylaspartylglutaminylasparaginylthreonyltyrosylthreonylleucylvalylisoleucylaspartyllysylvalylasparaginylthreonylglutamylaspartylhistidylglutaminylglycylglutamyltyrosylvalylcysteinylglutamylalanylleucylasparaginylaspartylserylglycyllysylthreonylalanylthreonylserylalanyllysylleucylthreonylvalylvalyllysylarginylalanylalanylprolylvalylisoleucyllysylarginyllysylisoleucylglutamylprolylleucylglutamylvalylalanylleucylglycylhistidylleucylalanyllysylphenylalanylthreonylcysteinylglutamylisoleucylglutaminylserylalanylprolylasparaginylvalylarginylphenylalanylglutaminyltryptophylphenylalanyllysylalanylglycylarginylglutamylisoleucyltyrosylglutamylserylaspartyllysylcysteinylserylisoleucylarginylserylseryllysyltyrosylisoleucylserylserylleucylglutamylisoleucylleucylarginylthreonylglutaminylvalylvalylaspartylcysteinylglycylglutamyltyrosylthreonylcysteinyllysylalanylserylasparaginylglutamyltyrosylglycylserylvalylserylcysteinylthreonylalanylthreonylleucylthreonylvalylthreonylvalylprolylglycylglycylglutamyllysyllysylvalylarginyllysylleucylleucylprolylglutamylarginyllysylprolylglutamylprolyllysylglutamylglutamylvalylvalylleucyllysylserylvalylleucylarginyllysylarginylprolylglutamylglutamylglutamylglutamylprolyllysylvalylglutamylprolyllysyllysylleucylglutamyllysylvalyllysyllysylprolylalanylvalylprolylglutamylprolylprolylprolylprolyllysylprolylvalylglutamylglutamylvalylglutamylvalylprolylthreonylvalylthreonyllysylarginylglutamylarginyllysylisoleucylprolylglutamylprolylthreonyllysylvalylprolylglutamylisoleucyllysylprolylalanylisoleucylprolylleucylprolylalanylprolylglutamylprolyllysylprolyllysylprolylglutamylalanylglutamylvalyllysylthreonylisoleucyllysylprolylprolylprolylvalylglutamylprolylglutamylprolylthreonylprolylisoleucylalanylalanylprolylvalylthreonylvalylprolylvalylvalylglycyllysyllysylalanylglutamylalanyllysylalanylprolyllysylglutamylglutamylalanylalanyllysylprolyllysylglycylprolylisoleucyllysylglycylvalylprolyllysyllysylthreonylprolylserylprolylisoleucylglutamylalanylglutamylarginylarginyllysylleucylarginylprolylglycylserylglycylglycylglutamyllysylprolylprolylaspartylglutamylalanylprolylphenylalanylthreonyltyrosylglutaminylleucyllysylalanylvalylprolylleucyllysylphenylalanylvalyllysylglutamylisoleucyllysylaspartylisoleucylisoleucylleucylthreonylglutamylserylglutamylphenylalanylvalylglycylserylserylalanylisoleucylphenylalanylglutamylcysteinylleucylvalylserylprolylserylthreonylalanylisoleucylthreonylthreonyltryptophylmethionyllysylaspartylglycylserylasparaginylisoleucylarginylglutamylserylprolyllysylhistidylarginylphenylalanylisoleucylalanylaspartylglycyllysylaspartylarginyllysylleucylhistidylisoleucylisoleucylaspartylvalylglutaminylleucylserylaspartylalanylglycylglutamyltyrosylthreonylcysteinylvalylleucylarginylleucylglycylasparaginyllysylglutamyllysylthreonylserylthreonylalanyllysylleucylvalylvalylglutamylglutamylleucylprolylvalylarginylphenylalanylvalyllysylthreonylleucylglutamylglutamylglutamylvalylthreonylvalylvalyllysylglycylglutaminylprolylleucyltyrosylleucylserylcysteinylglutamylleucylasparaginyllysylglutamylarginylaspartylvalylvalyltryptophylarginyllysylaspartylglycyllysylisoleucylvalylvalylglutamyllysylprolylglycylarginylisoleucylvalylprolylglycylvalylisoleucylglycylleucylmethionylarginylalanylleucylthreonylisoleucylasparaginylaspartylalanylaspartylaspartylthreonylaspartylalanylglycylthreonyltyrosylthreonylvalylthreonylvalylglutamylasparaginylalanylasparaginylasparaginylleucylglutamylcysteinylserylserylcysteinylvalyllysylvalylvalylglutamylvalylisoleucylarginylaspartyltryptophylleucylvalyllysylprolylisoleucylarginylaspartylglutaminylhistidylvalyllysylprolyllysylglycylthreonylalanylisoleucylphenylalanylalanylcysteinylaspartylisoleucylalanyllysylaspartylthreonylprolylasparaginylisoleucyllysyltryptophylphenylalanyllysylglycyltyrosylaspartylglutamylisoleucylprolylalanylglutamylprolylasparaginylaspartyllysylthreonylglutamylisoleucylleucylarginylaspartylglycylasparaginylhistidylleucyltyrosylleucyllysylisoleucyllysylasparaginylalanylmethionylprolylglutamylaspartylisoleucylalanylglutamyltyrosylalanylvalylglutamylisoleucylglutamylglycyllysylarginyltyrosylprolylalanyllysylleucylthreonylleucylglycylglutamylarginylglutamylvalylglutamylleucylleucyllysylprolylisoleucylglutamylaspartylvalylthreonylisoleucyltyrosylglutamyllysylglutamylserylalanylserylphenylalanylaspartylalanylglutamylisoleucylserylglutamylalanylaspartylisoleucylprolylglycylglutaminyltryptophyllysylleucyllysylglycylglutamylleucylleucylarginylprolylserylprolylthreonylcysteinylglutamylisoleucyllysylalanylglutamylglycylglycyllysylarginylphenylalanylleucylthreonylleucylhistidyllysylvalyllysylleucylaspartylglutaminylalanylglycylglutamylvalylleucyltyrosylglutaminylalanylleucylasparaginylalanylisoleucylthreonylthreonylalanylisoleucylleucylthreonylvalyllysylglutamylisoleucylglutamylleucylaspartylphenylalanylalanylvalylprolylleucyllysylaspartylvalylthreonylvalylprolylglutamylarginylarginylglutaminylalanylarginylphenylalanylglutamylcysteinylvalylleucylthreonylarginylglutamylalanylasparaginylvalylisoleucyltryptophylseryllysylglycylprolylaspartylisoleucylisoleucyllysylserylserylaspartyllysylphenylalanylaspartylisoleucylisoleucylalanylaspartylglycyllysyllysylhistidylisoleucylleucylvalylisoleucylasparaginylaspartylserylglutaminylphenylalanylaspartylaspartylglutamylglycylvalyltyrosylthreonylalanylglutamylvalylglutamylglycyllysyllysylthreonylserylalanylarginylleucylphenylalanylvalylthreonylglycylisoleucylarginylleucyllysylphenylalanylmethionylserylprolylleucylglutamylaspartylglutaminylthreonylvalyllysylglutamylglycylglutamylthreonylalanylthreonylphenylalanylvalylcysteinylglutamylleucylserylhistidylglutamyllysylmethionylhistidylvalylvalyltryptophylphenylalanyllysylasparaginylaspartylalanyllysylleucylhistidylthreonylserylarginylthreonylvalylleucylisoleucylserylserylglutamylglycyllysylthreonylhistidyllysylleucylglutamylmethionyllysylglutamylvalylthreonylleucylaspartylaspartylisoleucylserylglutaminylisoleucyllysylalanylglutaminylvalyllysylglutamylleucylserylserylthreonylalanylglutaminylleucyllysylvalylleucylglutamylalanylaspartylprolyltyrosylphenylalanylthreonylvalyllysylleucylhistidylaspartyllysylthreonylalanylvalylglutamyllysylaspartylglutamylisoleucylthreonylleucyllysylcysteinylglutamylvalylseryllysylaspartylvalylprolylvalyllysyltryptophylphenylalanyllysylaspartylglycylglutamylglutamylisoleucylvalylprolylserylprolyllysyltyrosylserylisoleucyllysylalanylaspartylglycylleucylarginylarginylisoleucylleucyllysylisoleucyllysyllysylalanylaspartylleucyllysylaspartyllysylglycylglutamyltyrosylvalylcysteinylaspartylcysteinylglycylthreonylaspartyllysylthreonyllysylalanylasparaginylvalylthreonylvalylglutamylalanylarginylleucylisoleucylglutamylvalylglutamyllysylprolylleucyltyrosylglycylvalylglutamylvalylphenylalanylvalylglycylglutamylthreonylalanylhistidylphenylalanylglutamylisoleucylglutamylleucylserylglutamylprolylaspartylvalylhistidylglycylglutaminyltryptophyllysylleucyllysylglycylglutaminylprolylleucylthreonylalanylserylprolylaspartylcysteinylglutamylisoleucylisoleucylglutamylaspartylglycyllysyllysylhistidylisoleucylleucylisoleucylleucylhistidylasparaginylcysteinylglutaminylleucylglycylmethionylthreonylglycylglutamylvalylserylphenylalanylglutaminylalanylalanylasparaginylalanyllysylserylalanylalanylasparaginylleucyllysylvalyllysylglutamylleucylprolylleucylisoleucylphenylalanylisoleucylthreonylprolylleucylserylaspartylvalyllysylvalylphenylalanylglutamyllysylaspartylglutamylalanyllysylphenylalanylglutamylcysteinylglutamylvalylserylarginylglutamylprolyllysylthreonylphenylalanylarginyltryptophylleucyllysylglycylthreonylglutaminylglutamylisoleucylthreonylglycylaspartylaspartylarginylphenylalanylglutamylleucylisoleucyllysylaspartylglycylthreonyllysylhistidylserylmethionylvalylisoleucyllysylserylalanylalanylphenylalanylglutamylaspartylglutamylalanyllysyltyrosylmethionylphenylalanylglutamylalanylglutamylaspartyllysylhistidylthreonylserylglycyllysylleucylisoleucylisoleucylglutamylglycylisoleucylarginylleucyllysylphenylalanylleucylthreonylprolylleucyllysylaspartylvalylthreonylalanyllysylglutamyllysylglutamylserylalanylvalylphenylalanylthreonylvalylglutamylleucylserylhistidylaspartylasparaginylisoleucylarginylvalyllysyltryptophylphenylalanyllysylasparaginylaspartylglutaminylarginylleucylhistidylthreonylthreonylarginylserylvalylserylmethionylglutaminylaspartylglutamylglycyllysylthreonylhistidylserylisoleucylthreonylphenylalanyllysylaspartylleucylserylisoleucylaspartylaspartylthreonylserylglutaminylisoleucylarginylvalylglutamylalanylmethionylglycylmethionylserylserylglutamylalanyllysylleucylthreonylvalylleucylglutamylglycylaspartylprolyltyrosylphenylalanylthreonylglycyllysylleucylglutaminylaspartyltyrosylthreonylglycylvalylglutamyllysylaspartylglutamylvalylisoleucylleucylglutaminylcysteinylglutamylisoleucylseryllysylalanylaspartylalanylprolylvalyllysyltryptophylphenylalanyllysylaspartylglycyllysylglutamylisoleucyllysylprolylseryllysylasparaginylalanylvalylisoleucyllysylthreonylaspartylglycyllysyllysylarginylmethionylleucylisoleucylleucyllysyllysylalanylleucyllysylserylaspartylisoleucylglycylglutaminyltyrosylthreonylcysteinylaspartylcysteinylglycylthreonylaspartyllysylthreonylserylglycyllysylleucylaspartylisoleucylglutamylaspartylarginylglutamylisoleucyllysylleucylvalylarginylprolylleucylhistidylserylvalylglutamylvalylmethionylglutamylthreonylglutamylthreonylalanylarginylphenylalanylglutamylthreonylglutamylisoleucylserylglutamylaspartylaspartylisoleucylhistidylalanylasparaginyltryptophyllysylleucyllysylglycylglutamylalanylleucylleucylglutaminylthreonylprolylaspartylcysteinylglutamylisoleucyllysylglutamylglutamylglycyllysylisoleucylhistidylserylleucylvalylleucylhistidylasparaginylcysteinylarginylleucylaspartylglutaminylthreonylglycylglycylvalylaspartylphenylalanylglutaminylalanylalanylasparaginylvalyllysylserylserylalanylhistidylleucylarginylvalyllysylprolylarginylvalylisoleucylglycylleucylleucylarginylprolylleucyllysylaspartylvalylthreonylvalylthreonylalanylglycylglutamylthreonylalanylthreonylphenylalanylaspartylcysteinylglutamylleucylseryltyrosylglutamylaspartylisoleucylprolylvalylglutamyltryptophyltyrosylleucyllysylglycyllysyllysylleucylglutamylprolylserylaspartyllysylvalylvalylprolylarginylserylglutamylglycyllysylvalylhistidylthreonylleucylthreonylleucylarginylaspartylvalyllysylleucylglutamylaspartylalanylglycylglutamylvalylglutaminylleucylthreonylalanyllysylaspartylphenylalanyllysylthreonylhistidylalanylasparaginylleucylphenylalanylvalyllysylglutamylprolylprolylvalylglutamylphenylalanylthreonyllysylprolylleucylglutamylaspartylglutaminylthreonylvalylglutamylglutamylglycylalanylthreonylalanylvalylleucylglutamylcysteinylglutamylvalylserylarginylglutamylasparaginylalanyllysylvalyllysyltryptophylphenylalanyllysylasparaginylglycylthreonylglutamylisoleucylleucyllysylseryllysyllysyltyrosylglutamylisoleucylvalylalanylaspartylglycylarginylvalylarginyllysylleucylvalylisoleucylhistidylaspartylcysteinylthreonylprolylglutamylaspartylisoleucyllysylthreonyltyrosylthreonylcysteinylaspartylalanyllysylaspartylphenylalanyllysylthreonylserylcysteinylasparaginylleucylasparaginylvalylvalylprolylprolylhistidylvalylglutamylphenylalanylleucylarginylprolylleucylthreonylaspartylleucylglutaminylvalylarginylglutamyllysylglutamylmethionylalanylarginylphenylalanylglutamylcysteinylglutamylleucylserylarginylglutamylasparaginylalanyllysylvalyllysyltryptophylphenylalanyllysylaspartylglycylalanylglutamylisoleucyllysyllysylglycyllysyllysyltyrosylaspartylisoleucylisoleucylseryllysylglycylalanylvalylarginylisoleucylleucylvalylisoleucylasparaginyllysylcysteinylleucylleucylaspartylaspartylglutamylalanylglutamyltyrosylserylcysteinylglutamylvalylarginylthreonylalanylarginylthreonylserylglycylmethionylleucylthreonylvalylleucylglutamylglutamylglutamylalanylvalylphenylalanylthreonyllysylasparaginylleucylalanylasparaginylisoleucylglutamylvalylserylglutamylthreonylaspartylthreonylisoleucyllysylleucylvalylcysteinylglutamylvalylseryllysylprolylglycylalanylglutamylvalylisoleucyltryptophyltyrosyllysylglycylaspartylglutamylglutamylisoleucylisoleucylglutamylthreonylglycylarginyltyrosylglutamylisoleucylleucylthreonylglutamylglycylarginyllysylarginylisoleucylleucylvalylisoleucylglutaminylasparaginylalanylhistidylleucylglutamylaspartylalanylglycylasparaginyltyrosylasparaginylcysteinylarginylleucylprolylserylserylarginylthreonylaspartylglycyllysylvalyllysylvalylhistidylglutamylleucylalanylalanylglutamylphenylalanylisoleucylseryllysylprolylglutaminylasparaginylleucylglutamylisoleucylleucylglutamylglycylglutamyllysylalanylglutamylphenylalanylvalylcysteinylserylisoleucylseryllysylglutamylserylphenylalanylprolylvalylglutaminyltryptophyllysylarginylaspartylaspartyllysylthreonylleucylglutamylserylglycylaspartyllysyltyrosylaspartylvalylisoleucylalanylaspartylglycyllysyllysylarginylvalylleucylvalylvalyllysylaspartylalanylthreonylleucylglutaminylaspartylmethionylglycylthreonyltyrosylvalylvalylmethionylvalylglycylalanylalanylarginylalanylalanylalanylhistidylleucylthreonylvalylisoleucylglutamyllysylleucylarginylisoleucylvalylvalylprolylleucyllysylaspartylthreonylarginylvalyllysylglutamylglutaminylglutaminylglutamylvalylvalylphenylalanylasparaginylcysteinylglutamylvalylasparaginylthreonylglutamylglycylalanyllysylalanyllysyltryptophylphenylalanylarginylasparaginylglutamylglutamylalanylisoleucylphenylalanylaspartylserylseryllysyltyrosylisoleucylisoleucylleucylglutaminyllysylaspartylleucylvalyltyrosylthreonylleucylarginylisoleucylarginylaspartylalanylhistidylleucylaspartylaspartylglutaminylalanylasparaginyltyrosylasparaginylvalylserylleucylthreonylasparaginylhistidylarginylglycylglutamylasparaginylvalyllysylserylalanylalanylasparaginylleucylisoleucylvalylglutamylglutamylglutamylaspartylleucylarginylisoleucylvalylglutamylprolylleucyllysylaspartylisoleucylglutamylthreonylmethionylglutamyllysyllysylserylvalylthreonylphenylalanyltryptophylcysteinyllysylvalylasparaginylarginylleucylasparaginylvalylthreonylleucyllysyltryptophylthreonyllysylasparaginylglycylglutamylglutamylvalylprolylphenylalanylaspartylasparaginylarginylvalylseryltyrosylarginylvalylaspartyllysyltyrosyllysylhistidylmethionylleucylthreonylisoleucyllysylaspartylcysteinylglycylphenylalanylprolylaspartylglutamylglycylglutamyltyrosylisoleucylvalylthreonylalanylglycylglutaminylaspartyllysylserylvalylalanylglutamylleucylleucylisoleucylisoleucylglutamylalanylprolylthreonylglutamylphenylalanylvalylglutamylhistidylleucylglutamylaspartylglutaminylthreonylvalylthreonylglutamylphenylalanylaspartylaspartylalanylvalylphenylalanylserylcysteinylglutaminylleucylserylarginylglutamyllysylalanylasparaginylvalyllysyltryptophyltyrosylarginylasparaginylglycylarginylglutamylisoleucyllysylglutamylglycyllysyllysyltyrosyllysylphenylalanylglutamyllysylaspartylglycylserylisoleucylhistidylarginylleucylisoleucylisoleucyllysylaspartylcysteinylarginylleucylaspartylaspartylglutamylcysteinylglutamyltyrosylalanylcysteinylglycylvalylglutamylaspartylarginyllysylserylarginylalanylarginylleucylphenylalanylvalylglutamylglutamylisoleucylprolylvalylglutamylisoleucylisoleucylarginylprolylprolylglutaminylaspartylisoleucylleucylglutamylalanylprolylglycylalanylaspartylvalylvalylphenylalanylleucylalanylglutamylleucylasparaginyllysylaspartyllysylvalylglutamylvalylglutaminyltryptophylleucylarginylasparaginylasparaginylmethionylvalylvalylvalylglutaminylglycylaspartyllysylhistidylglutaminylmethionylmethionylserylglutamylglycyllysylisoleucylhistidylarginylleucylglutaminylisoleucylcysteinylaspartylisoleucyllysylprolylarginylaspartylglutaminylglycylglutamyltyrosylarginylphenylalanylisoleucylalanyllysylaspartyllysylglutamylalanylarginylalanyllysylleucylglutamylleucylalanylalanylalanylprolyllysylisoleucyllysylthreonylalanylaspartylglutaminylaspartylleucylvalylvalylaspartylvalylglycyllysylprolylleucylthreonylmethionylvalylvalylprolyltyrosylaspartylalanyltyrosylprolyllysylalanylglutamylalanylglutamyltryptophylphenylalanyllysylglutamylasparaginylglutamylprolylleucylserylthreonyllysylthreonylisoleucylaspartylthreonylthreonylalanylglutamylglutaminylthreonylserylphenylalanylarginylisoleucylleucylglutamylalanyllysyllysylglycylaspartyllysylglycylarginyltyrosyllysylisoleucylvalylleucylglutaminylasparaginyllysylhistidylglycyllysylalanylglutamylglycylphenylalanylisoleucylasparaginylleucyllysylvalylisoleucylaspartylvalylprolylglycylprolylvalylarginylasparaginylleucylglutamylvalylthreonylglutamylthreonylphenylalanylaspartylglycylglutamylvalylserylleucylalanyltryptophylglutamylglutamylprolylleucylthreonylaspartylglycylglycylseryllysylisoleucylisoleucylglycyltyrosylvalylvalylglutamylarginylarginylaspartylisoleucyllysylarginyllysylthreonyltryptophylvalylleucylalanylthreonylaspartylarginylalanylglutamylserylcysteinylglutamylphenylalanylthreonylvalylthreonylglycylleucylglutaminyllysylglycylglycylvalylglutamyltyrosylleucylphenylalanylarginylvalylserylalanylarginylasparaginylarginylvalylglycylthreonylglycylglutamylprolylvalylglutamylthreonylaspartylasparaginylprolylvalylglutamylalanylarginylseryllysyltyrosylaspartylvalylprolylglycylprolylprolylleucylasparaginylvalylthreonylisoleucylthreonylaspartylvalylasparaginylarginylphenylalanylglycylvalylserylleucylthreonyltryptophylglutamylprolylprolylglutamyltyrosylaspartylglycylglycylalanylglutamylisoleucylthreonylasparaginyltyrosylvalylisoleucylglutamylleucylarginylaspartyllysylthreonylserylisoleucylarginyltryptophylaspartylthreonylalanylmethionylthreonylvalylarginylalanylglutamylaspartylleucylserylalanylthreonylvalylthreonylaspartylvalylvalylglutamylglycylglutaminylglutamyltyrosylserylphenylalanylarginylvalylarginylalanylglutaminylasparaginylarginylisoleucylglycylvalylglycyllysylprolylserylalanylalanylthreonylprolylphenylalanylvalyllysylvalylalanylaspartylprolylisoleucylglutamylarginylprolylserylprolylprolylvalylasparaginylleucylthreonylserylserylaspartylglutaminylthreonylglutaminylserylserylvalylglutaminylleucyllysyltryptophylglutamylprolylprolylleucyllysylaspartylglycylglycylserylprolylisoleucylleucylglycyltyrosylisoleucylisoleucylglutamylarginylcysteinylglutamylglutamylglycyllysylaspartylasparaginyltryptophylisoleucylarginylcysteinylasparaginylmethionyllysylleucylvalylprolylglutamylleucylthreonyltyrosyllysylvalylthreonylglycylleucylglutamyllysylglycylasparaginyllysyltyrosylleucyltyrosylarginylvalylserylalanylglutamylasparaginyllysylalanylglycylvalylserylaspartylprolylserylglutamylisoleucylleucylglycylprolylleucylthreonylalanylaspartylaspartylalanylphenylalanylvalylglutamylprolylthreonylmethionylaspartylleucylserylalanylphenylalanyllysylaspartylglycylleucylglutamylvalylisoleucylvalylprolylasparaginylprolylisoleucylthreonylisoleucylleucylvalylprolylserylthreonylglycyltyrosylprolylarginylprolylthreonylalanylthreonyltryptophylcysteinylphenylalanylglycylaspartyllysylvalylleucylglutamylthreonylglycylaspartylarginylvalyllysylmethionyllysylthreonylleucylserylalanyltyrosylalanylglutamylleucylvalylisoleucylserylprolylserylglutamylarginylserylaspartyllysylglycylisoleucyltyrosylthreonylleucyllysylleucylglutamylasparaginylarginylvalyllysylthreonylisoleucylserylglycylglutamylisoleucylaspartylvalylasparaginylvalylisoleucylalanylarginylprolylserylalanylprolyllysylglutamylleucyllysylphenylalanylglycylaspartylisoleucylthreonyllysylaspartylserylvalylhistidylleucylthreonyltryptophylglutamylprolylprolylaspartylaspartylaspartylglycylglycylserylprolylleucylthreonylglycyltyrosylvalylvalylglutamyllysylarginylglutamylvalylserylarginyllysylthreonyltryptophylthreonyllysylvalylmethionylaspartylphenylalanylvalylthreonylaspartylleucylglutamylphenylalanylthreonylvalylprolylaspartylleucylvalylglutaminylglycyllysylglutamyltyrosylleucylphenylalanyllysylvalylcysteinylalanylarginylasparaginyllysylcysteinylglycylprolylglycylglutamylprolylalanyltyrosylvalylaspartylglutamylprolylvalylasparaginylmethionylserylthreonylprolylalanylthreonylvalylprolylaspartylprolylprolylglutamylasparaginylvalyllysyltryptophylarginylaspartylarginylthreonylalanylasparaginylserylisoleucylphenylalanylleucylthreonyltryptophylaspartylprolylprolyllysylasparaginylaspartylglycylglycylserylarginylisoleucyllysylglycyltyrosylisoleucylvalylglutamylarginylcysteinylprolylarginylglycylserylaspartyllysyltryptophylvalylalanylcysteinylglycylglutamylprolylvalylalanylglutamylthreonyllysylmethionylglutamylvalylthreonylglycylleucylglutamylglutamylglycyllysyltryptophyltyrosylalanyltyrosylarginylvalyllysylthreonylleucylasparaginylarginylglutaminylglycylalanylseryllysylprolylserylarginylprolylthreonylglutamylglutamylisoleucylglutaminylalanylvalylaspartylthreonylglutaminylglutamylalanylprolylglutamylisoleucylphenylalanylleucylaspartylvalyllysylleucylleucylalanylglycylleucylthreonylvalyllysylalanylglycylthreonyllysylisoleucylglutamylleucylprolylalanylthreonylvalylthreonylglycyllysylprolylglutamylprolyllysylisoleucylthreonyltryptophylthreonyllysylalanylaspartylmethionylisoleucylleucyllysylglutaminylaspartyllysylarginylisoleucylthreonylisoleucylglutamylasparaginylvalylprolyllysyllysylserylthreonylvalylthreonylisoleucylvalylaspartylseryllysylarginylserylaspartylthreonylglycylthreonyltyrosylisoleucylisoleucylglutamylalanylvalylasparaginylvalylcysteinylglycylarginylalanylthreonylalanylvalylvalylglutamylvalylasparaginylvalylleucylaspartyllysylprolylglycylprolylprolylalanylalanylphenylalanylaspartylisoleucylthreonylaspartylvalylthreonylasparaginylglutamylserylcysteinylleucylleucylthreonyltryptophylasparaginylprolylprolylarginylaspartylaspartylglycylglycylseryllysylisoleucylthreonylasparaginyltyrosylvalylvalylglutamylarginylarginylalanylthreonylaspartylserylglutamylvalyltryptophylhistidyllysylleucylserylserylthreonylvalyllysylaspartylthreonylasparaginylphenylalanyllysylalanylthreonyllysylleucylisoleucylprolylasparaginyllysylglutamyltyrosylisoleucylphenylalanylarginylvalylalanylalanylglutamylasparaginylmethionyltyrosylglycylalanylglycylglutamylprolylvalylglutaminylalanylserylprolylisoleucylthreonylalanyllysyltyrosylglutaminylphenylalanylaspartylprolylprolylglycylprolylprolylthreonylarginylleucylglutamylprolylserylaspartylisoleucylthreonyllysylaspartylalanylvalylthreonylleucylthreonyltryptophylcysteinylglutamylprolylaspartylaspartylaspartylglycylglycylserylprolylisoleucylthreonylglycyltyrosyltryptophylvalylglutamylarginylleucylaspartylprolylaspartylthreonylaspartyllysyltryptophylvalylarginylcysteinylasparaginyllysylmethionylprolylvalyllysylaspartylthreonylthreonyltyrosylarginylvalyllysylglycylleucylthreonylasparaginyllysyllysyllysyltyrosylarginylphenylalanylarginylvalylleucylalanylglutamylasparaginylleucylalanylglycylprolylglycyllysylprolylseryllysylserylthreonylglutamylprolylisoleucylleucylisoleucyllysylaspartylprolylisoleucylaspartylprolylprolyltryptophylprolylprolylglycyllysylprolylthreonylvalyllysylaspartylvalylglycyllysylthreonylserylvalylarginylleucylasparaginyltryptophylthreonyllysylprolylglutamylhistidylaspartylglycylglycylalanyllysylisoleucylglutamylseryltyrosylvalylisoleucylglutamylmethionylleucyllysylthreonylglycylthreonylaspartylglutamyltryptophylvalylarginylvalylalanylglutamylglycylvalylprolylthreonylthreonylglutaminylhistidylleucylleucylprolylglycylleucylmethionylglutamylglycylglutaminylglutamyltyrosylserylphenylalanylarginylvalylarginylalanylvalylasparaginyllysylalanylglycylglutamylserylglutamylprolylserylglutamylprolylserylaspartylprolylvalylleucylcysteinylarginylglutamyllysylleucyltyrosylprolylprolylserylprolylprolylarginyltryptophylleucylglutamylvalylisoleucylasparaginylisoleucylthreonyllysylasparaginylthreonylalanylaspartylleucyllysyltryptophylthreonylvalylprolylglutamyllysylaspartylglycylglycylserylprolylisoleucylthreonylasparaginyltyrosylisoleucylvalylglutamyllysylarginylaspartylvalylarginylarginyllysylglycyltryptophylglutaminylthreonylvalylaspartylthreonylthreonylvalyllysylaspartylthreonyllysylcysteinylthreonylvalylthreonylprolylleucylthreonylglutamylglycylserylleucyltyrosylvalylphenylalanylarginylvalylalanylalanylglutamylasparaginylalanylisoleucylglycylglutaminylserylaspartyltyrosylthreonylglutamylisoleucylglutamylaspartylserylvalylleucylalanyllysylaspartylthreonylphenylalanylthreonylthreonylprolylglycylprolylprolyltyrosylalanylleucylalanylvalylvalylaspartylvalylthreonyllysylarginylhistidylvalylaspartylleucyllysyltryptophylglutamylprolylprolyllysylasparaginylaspartylglycylglycylarginylprolylisoleucylglutaminylarginyltyrosylvalylisoleucylglutamyllysyllysylglutamylarginylleucylglycylthreonylarginyltryptophylvalyllysylalanylglycyllysylthreonylalanylglycylprolylaspartylcysteinylasparaginylphenylalanylarginylvalylthreonylaspartylvalylisoleucylglutamylglycylthreonylglutamylvalylglutaminylphenylalanylglutaminylvalylarginylalanylglutamylasparaginylglutamylalanylglycylvalylglycylhistidylprolylserylglutamylprolylthreonylglutamylisoleucylleucylserylisoleucylglutamylaspartylprolylthreonylserylprolylprolylserylprolylprolylleucylaspartylleucylhistidylvalylthreonylaspartylalanylglycylarginyllysylhistidylisoleucylalanylisoleucylalanyltryptophyllysylprolylprolylglutamyllysylasparaginylglycylglycylserylprolylisoleucylisoleucylglycyltyrosylhistidylvalylglutamylmethionylcysteinylprolylvalylglycylthreonylglutamyllysyltryptophylmethionylarginylvalylasparaginylserylarginylprolylisoleucyllysylaspartylleucyllysylphenylalanyllysylvalylglutamylglutamylglycylvalylvalylprolylaspartyllysylglutamyltyrosylvalylleucylarginylvalylarginylalanylvalylasparaginylalanylisoleucylglycylvalylserylglutamylprolylserylglutamylisoleucylserylglutamylasparaginylvalylvalylalanyllysylaspartylprolylaspartylcysteinyllysylprolylthreonylisoleucylaspartylleucylglutamylthreonylhistidylaspartylisoleucylisoleucylvalylisoleucylglutamylglycylglutamyllysylleucylserylisoleucylprolylvalylprolylphenylalanylarginylalanylvalylprolylvalylprolylthreonylvalylseryltryptophylhistidyllysylaspartylglycyllysylglutamylvalyllysylalanylserylaspartylarginylleucylthreonylmethionyllysylasparaginylaspartylhistidylisoleucylserylalanylhistidylleucylglutamylvalylprolyllysylserylvalylarginylalanylaspartylalanylglycylisoleucyltyrosylthreonylisoleucylthreonylleucylglutamylasparaginyllysylleucylglycylserylalanylthreonylalanylserylisoleucylasparaginylvalyllysylvalylisoleucylglycylleucylprolylglycylprolylcysteinyllysylaspartylisoleucyllysylalanylserylaspartylisoleucylthreonyllysylserylserylcysteinyllysylleucylthreonyltryptophylglutamylprolylprolylglutamylphenylalanylaspartylglycylglycylthreonylprolylisoleucylleucylhistidyltyrosylvalylleucylglutamylarginylarginylglutamylalanylglycylarginylarginylthreonyltyrosylisoleucylprolylvalylmethionylserylglycylglutamylasparaginyllysylleucylseryltryptophylthreonylvalyllysylaspartylleucylisoleucylprolylasparaginylglycylglutamyltyrosylphenylalanylphenylalanylarginylvalyllysylalanylvalylasparaginyllysylvalylglycylglycylglycylglutamyltyrosylisoleucylglutamylleucyllysylasparaginylprolylvalylisoleucylalanylglutaminylaspartylprolyllysylglutaminylprolylprolylaspartylprolylprolylvalylaspartylvalylglutamylvalylhistidylasparaginylprolylthreonylalanylglutamylalanylmethionylthreonylisoleucylthreonyltryptophyllysylprolylprolylleucyltyrosylaspartylglycylglycylseryllysylisoleucylmethionylglycyltyrosylisoleucylisoleucylglutamyllysylisoleucylalanyllysylglycylglutamylglutamylarginyltryptophyllysylarginylcysteinylasparaginylglutamylhistidylleucylvalylprolylisoleucylleucylthreonyltyrosylthreonylalanyllysylglycylleucylglutamylglutamylglycyllysylglutamyltyrosylglutaminylphenylalanylarginylvalylarginylalanylglutamylasparaginylalanylalanylglycylisoleucylserylglutamylprolylserylarginylalanylthreonylprolylprolylthreonyllysylalanylvalylaspartylprolylisoleucylaspartylalanylprolyllysylvalylisoleucylleucylarginylthreonylserylleucylglutamylvalyllysylarginylglycylaspartylglutamylisoleucylalanylleucylaspartylalanylserylisoleucylserylglycylserylprolyltyrosylprolylthreonylisoleucylthreonyltryptophylisoleucyllysylaspartylglutamylasparaginylvalylisoleucylvalylprolylglutamylglutamylisoleucyllysyllysylarginylalanylalanylprolylleucylvalylarginylarginylarginyllysylglycylglutamylvalylglutaminylglutamylglutamylglutamylprolylphenylalanylvalylleucylprolylleucylthreonylglutaminylarginylleucylserylisoleucylaspartylasparaginylseryllysyllysylglycylglutamylserylglutaminylleucylarginylvalylarginylaspartylserylleucylarginylprolylaspartylhistidylglycylleucyltyrosylmethionylisoleucyllysylvalylglutamylasparaginylaspartylhistidylglycylisoleucylalanyllysylalanylprolylcysteinylthreonylvalylserylvalylleucylaspartylthreonylprolylglycylprolylprolylisoleucylasparaginylphenylalanylvalylphenylalanylglutamylaspartylisoleucylarginyllysylthreonylserylvalylleucylcysteinyllysyltryptophylglutamylprolylprolylleucylaspartylaspartylglycylglycylserylglutamylisoleucylisoleucylasparaginyltyrosylthreonylleucylglutamyllysyllysylaspartyllysylthreonyllysylprolylaspartylserylglutamyltryptophylisoleucylvalylvalylthreonylserylthreonylleucylarginylhistidylcysteinyllysyltyrosylserylvalylthreonyllysylleucylisoleucylglutamylglycyllysylglutamyltyrosylleucylphenylalanylarginylvalylarginylalanylglutamylasparaginylarginylphenylalanylglycylprolylglycylprolylprolylcysteinylvalylseryllysylprolylleucylvalylalanyllysylaspartylprolylphenylalanylglycylprolylprolylaspartylalanylprolylaspartyllysylprolylisoleucylvalylglutamylaspartylvalylthreonylserylasparaginylserylmethionylleucylvalyllysyltryptophylasparaginylglutamylprolyllysylaspartylasparaginylglycylserylprolylisoleucylleucylglycyltyrosyltryptophylleucylglutamyllysylarginylglutamylvalylasparaginylserylthreonylhistidyltryptophylserylarginylvalylasparaginyllysylserylleucylleucylasparaginylalanylleucyllysylalanylasparaginylvalylaspartylglycylleucylleucylglutamylglycylleucylthreonyltyrosylvalylphenylalanylarginylvalylcysteinylalanylglutamylasparaginylalanylalanylglycylprolylglycyllysylphenylalanylserylprolylprolylserylaspartylprolyllysylthreonylalanylhistidylaspartylprolylisoleucylserylprolylprolylglycylprolylprolylisoleucylprolylarginylvalylthreonylaspartylthreonylserylserylthreonylthreonylisoleucylglutamylleucylglutamyltryptophylglutamylprolylprolylalanylphenylalanylasparaginylglycylglycylglycylglutamylisoleucylvalylglycyltyrosylphenylalanylvalylaspartyllysylglutaminylleucylvalylglycylthreonylasparaginyllysyltryptophylserylarginylcysteinylthreonylglutamyllysylmethionylisoleucyllysylvalylarginylglutaminyltyrosylthreonylvalyllysylglutamylisoleucylarginylglutamylglycylalanylaspartyltyrosyllysylleucylarginylvalylserylalanylvalylasparaginylalanylalanylglycylglutamylglycylprolylprolylglycylglutamylthreonylglutaminylprolylvalylthreonylvalylalanylglutamylprolylglutaminylglutamylprolylprolylalanylvalylglutamylleucylaspartylvalylserylvalyllysylglycylglycylisoleucylglutaminylisoleucylmethionylalanylglycyllysylthreonylleucylarginylisoleucylprolylalanylvalylvalylthreonylglycylarginylprolylvalylprolylthreonyllysylvalyltryptophylthreonyllysylglutamylglutamylglycylglutamylleucylaspartyllysylaspartylarginylvalylvalylisoleucylaspartylasparaginylvalylglycylthreonyllysylserylglutamylleucylisoleucylisoleucyllysylaspartylalanylleucylarginyllysylaspartylhistidylglycylarginyltyrosylvalylisoleucylthreonylalanylthreonylasparaginylserylcysteinylglycylseryllysylphenylalanylalanylalanylalanylarginylvalylglutamylvalylphenylalanylaspartylvalylprolylglycylprolylvalylleucylaspartylleucyllysylprolylvalylvalylthreonylasparaginylarginyllysylmethionylcysteinylleucylleucylasparaginyltryptophylserylaspartylprolylglutamylaspartylaspartylglycylglycylserylglutamylisoleucylthreonylglycylphenylalanylisoleucylisoleucylglutamylarginyllysylaspartylalanyllysylmethionylhistidylthreonyltryptophylarginylglutaminylprolylisoleucylglutamylthreonylglutamylarginylseryllysylcysteinylaspartylisoleucylthreonylglycylleucylleucylglutamylglycylglutaminylglutamyltyrosyllysylphenylalanylarginylvalylisoleucylalanyllysylasparaginyllysylphenylalanylglycylcysteinylglycylprolylprolylvalylglutamylisoleucylglycylprolylisoleucylleucylalanylvalylaspartylprolylleucylglycylprolylprolylthreonylserylprolylglutamylarginylleucylthreonyltyrosylthreonylglutamylarginylglutaminylarginylserylthreonylisoleucylthreonylleucylaspartyltryptophyllysylglutamylprolylarginylserylasparaginylglycylglycylserylprolylisoleucylglutaminylglycyltyrosylisoleucylisoleucylglutamyllysylarginylarginylhistidylaspartyllysylprolylaspartylphenylalanylglutamylarginylvalylasparaginyllysylarginylleucylcysteinylprolylthreonylthreonylserylphenylalanylleucylvalylglutamylasparaginylleucylaspartylglutamylhistidylglutaminylmethionyltyrosylglutamylphenylalanylarginylvalyllysylalanylvalylasparaginylglutamylisoleucylglycylglutamylserylglutamylprolylserylleucylprolylleucylasparaginylvalylvalylisoleucylglutaminylaspartylaspartylglutamylvalylprolylprolylthreonylisoleucyllysylleucylarginylleucylserylvalylarginylglycylaspartylthreonylisoleucyllysylvalyllysylalanylglycylglutamylprolylvalylhistidylisoleucylprolylalanylaspartylvalylthreonylglycylleucylprolylmethionylprolyllysylisoleucylglutamyltryptophylseryllysylasparaginylglutamylthreonylvalylisoleucylglutamyllysylprolylthreonylaspartylalanylleucylglutaminylisoleucylthreonyllysylglutamylglutamylvalylserylarginylserylglutamylalanyllysylthreonylglutamylleucylserylisoleucylprolyllysylalanylvalylarginylglutamylaspartyllysylglycylthreonyltyrosylthreonylvalylthreonylalanylserylasparaginylarginylleucylglycylserylvalylphenylalanylarginylasparaginylvalylhistidylvalylglutamylvalyltyrosylaspartylarginylprolylserylprolylprolylarginylasparaginylleucylalanylvalylthreonylaspartylisoleucyllysylalanylglutamylserylcysteinyltyrosylleucylthreonyltryptophylaspartylalanylprolylleucylaspartylasparaginylglycylglycylserylglutamylisoleucylthreonylhistidyltyrosylvalylisoleucylaspartyllysylarginylaspartylalanylserylarginyllysyllysylalanylglutamyltryptophylglutamylglutamylvalylthreonylasparaginylthreonylalanylvalylglutamyllysylarginyltyrosylglycylisoleucyltryptophyllysylleucylisoleucylprolylasparaginylglycylglutaminyltyrosylglutamylphenylalanylarginylvalylarginylalanylvalylasparaginyllysyltyrosylglycylisoleucylserylaspartylglutamylcysteinyllysylserylaspartyllysylvalylvalylisoleucylglutaminylaspartylprolyltyrosylarginylleucylprolylglycylprolylprolylglycyllysylprolyllysylvalylleucylalanylarginylthreonyllysylglycylserylmethionylleucylvalylseryltryptophylthreonylprolylprolylleucylaspartylasparaginylglycylglycylserylprolylisoleucylthreonylglycyltyrosyltryptophylleucylglutamyllysylarginylglutamylglutamylglycylserylprolyltyrosyltryptophylserylarginylvalylserylarginylalanylprolylisoleucylthreonyllysylvalylglycylleucyllysylglycylvalylglutamylphenylalanylasparaginylvalylprolylarginylleucylleucylglutamylglycylvalyllysyltyrosylglutaminylphenylalanylarginylalanylmethionylalanylisoleucylasparaginylalanylalanylglycylisoleucylglycylprolylprolylserylglutamylprolylserylaspartylprolylglutamylvalylalanylglycylaspartylprolylisoleucylphenylalanylprolylprolylglycylprolylprolylserylcysteinylprolylglutamylvalyllysylaspartyllysylthreonyllysylserylserylisoleucylserylleucylglycyltryptophyllysylprolylprolylalanyllysylaspartylglycylglycylserylprolylisoleucyllysylglycyltyrosylisoleucylvalylglutamylmethionylglutaminylglutamylglutamylglycylthreonylthreonylaspartyltryptophyllysylarginylvalylasparaginylglutamylprolylaspartyllysylleucylisoleucylthreonylthreonylcysteinylglutamylcysteinylvalylvalylprolylasparaginylleucyllysylglutamylleucylarginyllysyltyrosylarginylphenylalanylarginylvalyllysylalanylvalylasparaginylglutamylalanylglycylglutamylserylglutamylprolylserylaspartylthreonylthreonylglycylglutamylisoleucylprolylalanylthreonylaspartylisoleucylglutaminylglutamylglutamylprolylglutamylvalylphenylalanylisoleucylaspartylisoleucylglycylalanylglutaminylaspartylcysteinylleucylvalylcysteinyllysylalanylglycylserylglutaminylisoleucylarginylisoleucylprolylalanylvalylisoleucyllysylglycylarginylprolylthreonylprolyllysylserylseryltryptophylglutamylphenylalanylaspartylglycyllysylalanyllysyllysylalanylmethionyllysylaspartylglycylvalylhistidylaspartylisoleucylprolylglutamylaspartylalanylglutaminylleucylglutamylthreonylalanylglutamylasparaginylserylserylvalylisoleucylisoleucylisoleucylprolylglutamylcysteinyllysylarginylserylhistidylthreonylglycyllysyltyrosylserylisoleucylthreonylalanyllysylasparaginyllysylalanylglycylglutaminyllysylthreonylalanylasparaginylcysteinylarginylvalyllysylvalylmethionylaspartylvalylprolylglycylprolylprolyllysylaspartylleucyllysylvalylserylaspartylisoleucylthreonylarginylglycylserylcysteinylarginylleucylseryltryptophyllysylmethionylprolylaspartylaspartylaspartylglycylglycylaspartylarginylisoleucyllysylglycyltyrosylvalylisoleucylglutamyllysylarginylthreonylisoleucylaspartylglycyllysylalanyltryptophylthreonyllysylvalylasparaginylprolylaspartylcysteinylglycylserylthreonylthreonylphenylalanylvalylvalylprolylaspartylleucylleucylserylglutamylglutaminylglutaminyltyrosylphenylalanylphenylalanylarginylvalylarginylalanylglutamylasparaginylarginylphenylalanylglycylisoleucylglycylprolylprolylvalylglutamylthreonylisoleucylglutaminylarginylthreonylthreonylalanylarginylaspartylprolylisoleucyltyrosylprolylprolylaspartylprolylprolylisoleucyllysylleucyllysylisoleucylglycylleucylisoleucylthreonyllysylasparaginylthreonylvalylhistidylleucylseryltryptophyllysylprolylprolyllysylasparaginylaspartylglycylglycylserylprolylvalylthreonylhistidyltyrosylisoleucylvalylglutamylcysteinylleucylalanyltryptophylaspartylprolylthreonylglycylthreonyllysyllysylglutamylalanyltryptophylarginylglutaminylcysteinylasparaginyllysylarginylaspartylvalylglutamylglutamylleucylglutaminylphenylalanylthreonylvalylglutamylaspartylleucylvalylglutamylglycylglycylglutamyltyrosylglutamylphenylalanylarginylvalyllysylalanylvalylasparaginylalanylalanylglycylvalylseryllysylprolylserylalanylthreonylvalylglycylprolylcysteinylaspartylcysteinylglutaminylarginylprolylaspartylmethionylprolylprolylserylisoleucylaspartylleucyllysylglutamylphenylalanylmethionylglutamylvalylglutamylglutamylglycylthreonylasparaginylvalylasparaginylisoleucylvalylalanyllysylisoleucyllysylglycylvalylprolylphenylalanylprolylthreonylleucylthreonyltryptophylphenylalanyllysylalanylprolylprolyllysyllysylprolylaspartylasparaginyllysylglutamylprolylvalylleucyltyrosylaspartylthreonylhistidylvalylasparaginyllysylleucylvalylvalylaspartylaspartylthreonylcysteinylthreonylleucylvalylisoleucylprolylglutaminylserylarginylarginylserylaspartylthreonylglycylleucyltyrosylthreonylisoleucylthreonylalanylvalylasparaginylasparaginylleucylglycylthreonylalanylseryllysylglutamylmethionylarginylleucylasparaginylvalylleucylglycylarginylprolylglycylprolylprolylvalylglycylprolylisoleucyllysylphenylalanylglutamylserylvalylserylalanylaspartylglutaminylmethionylthreonylleucylseryltryptophylphenylalanylprolylprolyllysylaspartylaspartylglycylglycylseryllysylisoleucylthreonylasparaginyltyrosylvalylisoleucylglutamyllysylarginylglutamylalanylasparaginylarginyllysylthreonyltryptophylvalylhistidylvalylserylserylglutamylprolyllysylglutamylcysteinylthreonyltyrosylthreonylisoleucylprolyllysylleucylleucylglutamylglycylhistidylglutamyltyrosylvalylphenylalanylarginylisoleucylmethionylalanylglutaminylasparaginyllysyltyrosylglycylisoleucylglycylglutamylprolylleucylaspartylserylglutamylprolylglutamylthreonylalanylarginylasparaginylleucylphenylalanylserylvalylprolylglycylalanylprolylaspartyllysylprolylthreonylvalylserylserylvalylthreonylarginylasparaginylserylmethionylthreonylvalylasparaginyltryptophylglutamylglutamylprolylglutamyltyrosylaspartylglycylglycylserylprolylvalylthreonylglycyltyrosyltryptophylleucylglutamylmethionyllysylaspartylthreonylthreonylseryllysylarginyltryptophyllysylarginylvalylasparaginylarginylaspartylprolylisoleucyllysylalanylmethionylthreonylleucylglycylvalylseryltyrosyllysylvalylthreonylglycylleucylisoleucylglutamylglycylserylaspartyltyrosylglutaminylphenylalanylarginylvalyltyrosylalanylisoleucylasparaginylalanylalanylglycylvalylglycylprolylalanylserylleucylprolylserylaspartylprolylalanylthreonylalanylarginylaspartylprolylisoleucylalanylprolylprolylglycylprolylprolylphenylalanylprolyllysylvalylthreonylaspartyltryptophylthreonyllysylserylserylalanylaspartylleucylglutamyltryptophylserylprolylprolylleucyllysylaspartylglycylglycylseryllysylvalylthreonylglycyltyrosylisoleucylvalylglutamyltyrosyllysylglutamylglutamylglycyllysylglutamylglutamyltryptophylglutamyllysylglycyllysylaspartyllysylglutamylvalylarginylglycylthreonyllysylleucylvalylvalylthreonylglycylleucyllysylglutamylglycylalanylphenylalanyltyrosyllysylphenylalanylarginylvalylserylalanylvalylasparaginylisoleucylalanylglycylisoleucylglycylglutamylprolylglycylglutamylvalylthreonylaspartylvalylisoleucylglutamylmethionyllysylaspartylarginylleucylvalylserylprolylaspartylleucylglutaminylleucylaspartylalanylserylvalylarginylaspartylarginylisoleucylvalylvalylhistidylalanylglycylglycylvalylisoleucylarginylisoleucylisoleucylalanyltyrosylvalylserylglycyllysylprolylprolylprolylthreonylvalylthreonyltryptophylasparaginylmethionylasparaginylglutamylarginylthreonylleucylprolylglutaminylglutamylalanylthreonylisoleucylglutamylthreonylthreonylalanylisoleucylserylserylserylmethionylvalylisoleucyllysylasparaginylcysteinylglutaminylarginylserylhistidylglutaminylglycylvalyltyrosylserylleucylleucylalanyllysylasparaginylglutamylalanylglycylglutamylarginyllysyllysylthreonylisoleucylisoleucylvalylaspartylvalylleucylaspartylvalylprolylglycylprolylvalylglycylthreonylprolylphenylalanylleucylalanylhistidylasparaginylleucylthreonylasparaginylglutamylserylcysteinyllysylleucylthreonyltryptophylphenylalanylserylprolylglutamylaspartylaspartylglycylglycylserylprolylisoleucylthreonylasparaginyltyrosylvalylisoleucylglutamyllysylarginylglutamylserylaspartylarginylarginylalanyltryptophylthreonylprolylvalylthreonyltyrosylthreonylvalylthreonylarginylglutaminylasparaginylalanylthreonylvalylglutaminylglycylleucylisoleucylglutaminylglycyllysylalanyltyrosylphenylalanylphenylalanylarginylisoleucylalanylalanylglutamylasparaginylserylisoleucylglycylmethionylglycylprolylphenylalanylvalylglutamylthreonylserylglutamylalanylleucylvalylisoleucylarginylglutamylprolylisoleucylthreonylvalylprolylglutamylarginylprolylglutamylaspartylleucylglutamylvalyllysylglutamylvalylthreonyllysylasparaginylthreonylvalylthreonylleucylthreonyltryptophylasparaginylprolylprolyllysyltyrosylaspartylglycylglycylserylglutamylisoleucylisoleucylasparaginyltyrosylvalylleucylglutamylserylarginylleucylisoleucylglycylthreonylglutamyllysylphenylalanylhistidyllysylvalylthreonylasparaginylaspartylasparaginylleucylleucylserylarginyllysyltyrosylthreonylvalyllysylglycylleucyllysylglutamylglycylaspartylthreonyltyrosylglutamyltyrosylarginylvalylserylalanylvalylasparaginylisoleucylvalylglycylglutaminylglycyllysylprolylserylphenylalanylcysteinylthreonyllysylprolylisoleucylthreonylcysteinyllysylaspartylglutamylleucylalanylprolylprolylthreonylleucylhistidylleucylaspartylphenylalanylarginylaspartyllysylleucylthreonylisoleucylarginylvalylglycylglutamylalanylphenylalanylalanylleucylthreonylglycylarginyltyrosylserylglycyllysylprolyllysylprolyllysylvalylseryltryptophylphenylalanyllysylaspartylglutamylalanylaspartylvalylleucylglutamylaspartylaspartylarginylthreonylhistidylisoleucyllysylthreonylthreonylprolylalanylthreonylleucylalanylleucylglutamyllysylisoleucyllysylalanyllysylarginylserylaspartylserylglycyllysyltyrosylcysteinylvalylvalylvalylglutamylasparaginylserylthreonylglycylserylarginyllysylglycylphenylalanylcysteinylglutaminylvalylasparaginylvalylvalylaspartylhistidylprolylglycylprolylprolylvalylglycylprolylvalylserylphenylalanylaspartylglutamylvalylthreonyllysylaspartyltyrosylmethionylvalylisoleucylseryltryptophyllysylprolylprolylleucylaspartylaspartylglycylglycylseryllysylisoleucylthreonylasparaginyltyrosylisoleucylisoleucylglutamyllysyllysylglutamylvalylglycyllysylaspartylvalyltryptophylmethionylprolylvalylthreonylserylalanylserylalanyllysylthreonylthreonylcysteinyllysylvalylseryllysylleucylleucylglutamylglycyllysylaspartyltyrosylisoleucylphenylalanylarginylisoleucylhistidylalanylglutamylasparaginylleucyltyrosylglycylisoleucylserylaspartylprolylleucylvalylserylaspartylserylmethionyllysylalanyllysylaspartylarginylphenylalanylarginylvalylprolylaspartylalanylprolylaspartylglutaminylprolylisoleucylvalylthreonylglutamylvalylthreonyllysylaspartylserylalanylleucylvalylthreonyltryptophylasparaginyllysylprolylhistidylaspartylglycylglycyllysylprolylisoleucylthreonylasparaginyltyrosylisoleucylleucylglutamyllysylarginylglutamylthreonylmethionylseryllysylarginyltryptophylalanylarginylvalylthreonyllysylaspartylprolylisoleucylhistidylprolyltyrosylthreonyllysylphenylalanylarginylvalylprolylaspartylleucylleucylglutamylglycylcysteinylglutaminyltyrosylglutamylphenylalanylarginylvalylserylalanylglutamylasparaginylglutamylisoleucylglycylisoleucylglycylaspartylprolylserylprolylprolylseryllysylprolylvalylphenylalanylalanyllysylaspartylprolylisoleucylalanyllysylprolylserylprolylprolylvalylasparaginylprolylglutamylalanylisoleucylaspartylthreonylthreonylcysteinylasparaginylserylvalylaspartylleucylthreonyltryptophylglutaminylprolylprolylarginylhistidylaspartylglycylglycylseryllysylisoleucylleucylglycyltyrosylisoleucylvalylglutamyltyrosylglutaminyllysylvalylglycylaspartylglutamylglutamyltryptophylarginylarginylalanylasparaginylhistidylthreonylprolylglutamylserylcysteinylprolylglutamylthreonyllysyltyrosyllysylvalylthreonylglycylleucylarginylaspartylglycylglutaminylthreonyltyrosyllysylphenylalanylarginylvalylleucylalanylvalylasparaginylalanylalanylglycylglutamylserylaspartylprolylalanylhistidylvalylprolylglutamylprolylvalylleucylvalyllysylaspartylarginylleucylglutamylprolylprolylglutamylleucylisoleucylleucylaspartylalanylasparaginylmethionylalanylarginylglutamylglutaminylhistidylisoleucyllysylvalylglycylaspartylthreonylleucylarginylleucylserylalanylisoleucylisoleucyllysylglycylvalylprolylphenylalanylprolyllysylvalylthreonyltryptophyllysyllysylglutamylaspartylarginylaspartylalanylprolylthreonyllysylalanylarginylisoleucylaspartylvalylthreonylprolylvalylglycylseryllysylleucylglutamylisoleucylarginylasparaginylalanylalanylhistidylglutamylaspartylglycylglycylisoleucyltyrosylserylleucylthreonylvalylglutamylasparaginylprolylalanylglycylseryllysylthreonylvalylserylvalyllysylvalylleucylvalylleucylaspartyllysylprolylglycylprolylprolylarginylaspartylleucylglutamylvalylserylglutamylisoleucylarginyllysylaspartylserylcysteinyltyrosylleucylthreonyltryptophyllysylglutamylprolylleucylaspartylaspartylglycylglycylserylvalylisoleucylthreonylasparaginyltyrosylvalylvalylglutamylarginylarginylaspartylvalylalanylserylalanylglutaminyltryptophylserylprolylleucylserylalanylthreonylseryllysyllysyllysylserylhistidylphenylalanylalanyllysylhistidylleucylasparaginylglutamylglycylasparaginylglutaminyltyrosylleucylphenylalanylarginylvalylalanylalanylglutamylasparaginylglutaminyltyrosylglycylarginylglycylprolylphenylalanylvalylglutamylthreonylprolyllysylprolylisoleucyllysylalanylleucylaspartylprolylleucylhistidylprolylprolylglycylprolylprolyllysylaspartylleucylhistidylhistidylvalylaspartylvalylaspartyllysylthreonylglutamylvalylserylleucylvalyltryptophylasparaginyllysylprolylaspartylarginylaspartylglycylglycylserylprolylisoleucylthreonylglycyltyrosylleucylvalylglutamyltyrosylglutaminylglutamylglutamylglycylthreonylglutaminylaspartyltryptophylisoleucyllysylphenylalanyllysylthreonylvalylthreonylasparaginylleucylglutamylcysteinylvalylvalylthreonylglycylleucylglutaminylglutaminylglycyllysylthreonyltyrosylarginylphenylalanylarginylvalyllysylalanylglutamylasparaginylisoleucylvalylglycylleucylglycylleucylprolylaspartylthreonylthreonylisoleucylprolylisoleucylglutamylcysteinylglutaminylglutamyllysylleucylvalylprolylprolylserylvalylglutamylleucylaspartylvalyllysylleucylisoleucylglutamylglycylleucylvalylvalyllysylalanylglycylthreonylthreonylvalylarginylphenylalanylprolylalanylisoleucylisoleucylarginylglycylvalylprolylvalylprolylthreonylalanyllysyltryptophylthreonylthreonylaspartylglycylserylglutamylisoleucyllysylthreonylaspartylglutamylhistidyltyrosylthreonylvalylglutamylthreonylaspartylasparaginylphenylalanylserylserylvalylleucylthreonylisoleucyllysylasparaginylcysteinylleucylarginylarginylaspartylthreonylglycylglutamyltyrosylglutaminylisoleucylthreonylvalylserylasparaginylalanylalanylglycylseryllysylthreonylvalylalanylvalylhistidylleucylthreonylvalylleucylaspartylvalylprolylglycylprolylprolylthreonylglycylprolylisoleucylasparaginylisoleucylleucylaspartylvalylthreonylprolylglutamylhistidylmethionylthreonylisoleucylseryltryptophylglutaminylprolylprolyllysylaspartylaspartylglycylglycylserylprolylvalylisoleucylasparaginyltyrosylisoleucylvalylglutamyllysylglutaminylaspartylthreonylarginyllysylaspartylthreonyltryptophylglycylvalylvalylserylserylglycylserylseryllysylthreonyllysylleucyllysylisoleucylprolylhistidylleucylglutaminyllysylglycylcysteinylglutamyltyrosylvalylphenylalanylarginylvalylarginylalanylglutamylasparaginyllysylisoleucylglycylvalylglycylprolylprolylleucylaspartylserylthreonylprolylthreonylvalylalanyllysylhistidyllysylphenylalanylserylprolylprolylserylprolylprolylglycyllysylprolylvalylvalylthreonylaspartylisoleucylthreonylglutamylasparaginylalanylalanylthreonylvalylseryltryptophylthreonylleucylprolyllysylserylaspartylglycylglycylserylprolylisoleucylthreonylglycyltyrosyltyrosylmethionylglutamylarginylarginylglutamylvalylthreonylglycyllysyltryptophylvalylarginylvalylasparaginyllysylthreonylprolylisoleucylalanylaspartylleucyllysylphenylalanylarginylvalylthreonylglycylleucyltyrosylglutamylglycylasparaginylthreonyltyrosylglutamylphenylalanylarginylvalylphenylalanylalanylglutamylasparaginylleucylalanylglycylleucylseryllysylprolylserylprolylserylserylaspartylprolylisoleucyllysylalanylcysteinylarginylprolylisoleucyllysylprolylprolylglycylprolylprolylisoleucylasparaginylprolyllysylleucyllysylaspartyllysylserylarginylglutamylthreonylalanylaspartylleucylvalyltryptophylthreonyllysylprolylleucylserylaspartylglycylglycylserylprolylisoleucylleucylglycyltyrosylvalylvalylglutamylcysteinylglutaminyllysylprolylglycylthreonylalanylglutaminyltryptophylasparaginylarginylisoleucylasparaginyllysylaspartylglutamylleucylisoleucylarginylglutaminylcysteinylalanylphenylalanylarginylvalylprolylglycylleucylisoleucylglutamylglycylasparaginylglutamyltyrosylarginylphenylalanylarginylisoleucyllysylalanylalanylasparaginylisoleucylvalylglycylglutamylglycylglutamylprolylarginylglutamylleucylalanylglutamylserylvalylisoleucylalanyllysylaspartylisoleucylleucylhistidylprolylprolylglutamylvalylglutamylleucylaspartylvalylthreonylcysteinylarginylaspartylvalylisoleucylthreonylvalylarginylvalylglycylglutaminylthreonylisoleucylarginylisoleucylleucylalanylarginylvalyllysylglycylarginylprolylglutamylprolylaspartylisoleucylthreonyltryptophylthreonyllysylglutamylglycyllysylvalylleucylvalylarginylglutamyllysylarginylvalylaspartylleucylisoleucylglutaminylaspartylleucylprolylarginylvalylglutamylleucylglutaminylisoleucyllysylglutamylalanylvalylarginylalanylaspartylhistidylglycyllysyltyrosylisoleucylisoleucylserylalanyllysylasparaginylserylserylglycylhistidylalanylglutaminylglycylserylalanylisoleucylvalylasparaginylvalylleucylaspartylarginylprolylglycylprolylcysteinylglutaminylasparaginylleucyllysylvalylthreonylasparaginylvalylthreonyllysylglutamylasparaginylcysteinylthreonylisoleucylseryltryptophylglutamylasparaginylprolylleucylaspartylasparaginylglycylglycylserylglutamylisoleucylthreonylasparaginylphenylalanylisoleucylvalylglutamyltyrosylarginyllysylprolylasparaginylglutaminyllysylglycyltryptophylserylisoleucylvalylalanylserylaspartylvalylthreonyllysylarginylleucylisoleucyllysylalanylasparaginylleucylleucylalanylasparaginylasparaginylglutamyltyrosyltyrosylphenylalanylarginylvalylcysteinylalanylglutamylasparaginyllysylvalylglycylvalylglycylprolylthreonylisoleucylglutamylthreonyllysylthreonylprolylisoleucylleucylalanylisoleucylasparaginylprolylisoleucylaspartylarginylprolylglycylglutamylprolylglutamylasparaginylleucylhistidylisoleucylalanylaspartyllysylglycyllysylthreonylphenylalanylvalyltyrosylleucyllysyltryptophylarginylarginylprolylaspartyltyrosylaspartylglycylglycylserylprolylasparaginylleucylseryltyrosylhistidylvalylglutamylarginylarginylleucyllysylglycylserylaspartylaspartyltryptophylglutamylarginylvalylhistidyllysylglycylserylisoleucyllysylglutamylthreonylhistidyltyrosylmethionylvalylaspartylarginylcysteinylvalylglutamylasparaginylglutaminylisoleucyltyrosylglutamylphenylalanylarginylvalylglutaminylthreonyllysylasparaginylglutamylglycylglycylglutamylserylaspartyltryptophylvalyllysylthreonylglutamylglutamylvalylvalylvalyllysylglutamylaspartylleucylglutaminyllysylprolylvalylleucylaspartylleucyllysylleucylserylglycylvalylleucylthreonylvalyllysylalanylglycylaspartylthreonylisoleucylarginylleucylglutamylalanylglycylvalylarginylglycyllysylprolylphenylalanylprolylglutamylvalylalanyltryptophylthreonyllysylaspartyllysylaspartylalanylthreonylaspartylleucylthreonylarginylserylprolylarginylvalyllysylisoleucylaspartylthreonylarginylalanylaspartylserylseryllysylphenylalanylserylleucylthreonyllysylalanyllysylarginylserylaspartylglycylglycyllysyltyrosylvalylvalylthreonylalanylthreonylasparaginylthreonylalanylglycylserylphenylalanylvalylalanyltyrosylalanylthreonylvalylasparaginylvalylleucylaspartyllysylprolylglycylprolylvalylarginylasparaginylleucyllysylisoleucylvalylaspartylvalylserylserylaspartylarginylcysteinylthreonylvalylcysteinyltryptophylaspartylprolylprolylglutamylaspartylaspartylglycylglycylcysteinylglutamylisoleucylglutaminylasparaginyltyrosylisoleucylleucylglutamyllysylcysteinylglutamylthreonyllysylarginylmethionylvalyltryptophylserylthreonyltyrosylserylalanylthreonylvalylleucylthreonylprolylglycylthreonylthreonylvalylthreonylarginylleucylisoleucylglutamylglycylasparaginylglutamyltyrosylisoleucylphenylalanylarginylvalylarginylalanylglutamylasparaginyllysylisoleucylglycylthreonylglycylprolylprolylthreonylglutamylseryllysylprolylvalylisoleucylalanyllysylthreonyllysyltyrosylaspartyllysylprolylglycylarginylprolylaspartylprolylprolylglutamylvalylthreonyllysylvalylseryllysylglutamylglutamylmethionylthreonylvalylvalyltryptophylasparaginylprolylprolylglutamyltyrosylaspartylglycylglycyllysylserylisoleucylthreonylglycyltyrosylphenylalanylleucylglutamyllysyllysylglutamyllysylhistidylserylthreonylarginyltryptophylvalylprolylvalylasparaginyllysylserylalanylisoleucylprolylglutamylarginylarginylmethionyllysylvalylglutaminylasparaginylleucylleucylprolylaspartylhistidylglutamyltyrosylglutaminylphenylalanylarginylvalyllysylalanylglutamylasparaginylglutamylisoleucylglycylisoleucylglycylglutamylprolylserylleucylprolylserylarginylprolylvalylvalylalanyllysylaspartylprolylisoleucylglutamylprolylprolylglycylprolylprolylthreonylasparaginylphenylalanylarginylvalylvalylaspartylthreonylthreonyllysylhistidylserylisoleucylthreonylleucylglycyltryptophylglycyllysylprolylvalyltyrosylaspartylglycylglycylalanylprolylisoleucylisoleucylglycyltyrosylvalylvalylglutamylmethionylarginylprolyllysylisoleucylalanylaspartylalanylserylprolylaspartylglutamylglycyltryptophyllysylarginylcysteinylasparaginylalanylalanylalanylglutaminylleucylvalylarginyllysylglutamylphenylalanylthreonylvalylthreonylserylleucylaspartylglutamylasparaginylglutaminylglutamyltyrosylglutamylphenylalanylarginylvalylcysteinylalanylglutaminylasparaginylglutaminylvalylglycylisoleucylglycylarginylprolylalanylglutamylleucyllysylglutamylalanylisoleucyllysylprolyllysylglutamylisoleucylleucylglutamylprolylprolylglutamylisoleucylaspartylleucylaspartylalanylserylmethionylarginyllysylleucylvalylisoleucylvalylarginylalanylglycylcysteinylprolylisoleucylarginylleucylphenylalanylalanylisoleucylvalylarginylglycylarginylprolylalanylprolyllysylvalylthreonyltryptophylarginyllysylvalylglycylisoleucylaspartylasparaginylvalylvalylarginyllysylglycylglutaminylvalylaspartylleucylvalylaspartylthreonylmethionylalanylphenylalanylleucylvalylisoleucylprolylasparaginylserylthreonylarginylaspartylaspartylserylglycyllysyltyrosylserylleucylthreonylleucylvalylasparaginylprolylalanylglycylglutamyllysylalanylvalylphenylalanylvalylasparaginylvalylarginylvalylleucylaspartylthreonylprolylglycylprolylvalylserylaspartylleucyllysylvalylserylaspartylvalylthreonyllysylthreonylserylcysteinylhistidylvalylseryltryptophylalanylprolylprolylglutamylasparaginylaspartylglycylglycylserylglutaminylvalylthreonylhistidyltyrosylisoleucylvalylglutamyllysylarginylglutamylalanylaspartylarginyllysylthreonyltryptophylserylthreonylvalylthreonylprolylglutamylvalyllysyllysylthreonylserylphenylalanylhistidylvalylthreonylasparaginylleucylvalylprolylglycylasparaginylglutamyltyrosyltyrosylphenylalanylarginylvalylthreonylalanylvalylasparaginylglutamyltyrosylglycylprolylglycylvalylprolylthreonylaspartylvalylprolyllysylprolylvalylleucylalanylserylaspartylprolylleucylserylglutamylprolylaspartylprolylprolylarginyllysylleucylglutamylalanylthreonylglutamylmethionylthreonyllysylasparaginylserylalanylthreonylleucylalanyltryptophylleucylprolylprolylleucylarginylaspartylglycylglycylalanyllysylisoleucylaspartylglycyltyrosylisoleucylisoleucylseryltyrosylarginylglutamylglutamylglutamylglutaminylprolylalanylaspartylarginyltryptophylthreonylglutamyltyrosylserylvalylvalyllysylaspartylleucylserylleucylvalylvalylthreonylglycylleucyllysylglutamylglycyllysyllysyltyrosyllysylphenylalanylarginylvalylalanylalanylarginylasparaginylalanylvalylglycylvalylserylleucylprolylarginylglutamylalanylglutamylglycylvalyltyrosylglutamylalanyllysylglutamylglutaminylleucylleucylprolylprolyllysylisoleucylleucylmethionylprolylglutamylglutaminylisoleucylthreonylisoleucyllysylalanylglycyllysyllysylleucylarginylisoleucylglutamylalanylhistidylvalyltyrosylglycyllysylprolylhistidylprolylthreonylcysteinyllysyltryptophyllysyllysylglycylglutamylaspartylglutamylvalylvalylthreonylserylserylhistidylleucylalanylvalylhistidyllysylalanylaspartylserylserylserylisoleucylleucylisoleucylisoleucyllysylaspartylvalylthreonylarginyllysylaspartylserylglycyltyrosyltyrosylserylleucylthreonylalanylglutamylasparaginylserylserylglycylthreonylaspartylthreonylglutaminyllysylisoleucyllysylvalylvalylvalylmethionylaspartylalanylprolylglycylprolylprolylglutaminylprolylprolylphenylalanylaspartylisoleucylserylaspartylisoleucylaspartylalanylaspartylalanylcysteinylserylleucylseryltryptophylhistidylisoleucylprolylleucylglutamylaspartylglycylglycylserylasparaginylisoleucylthreonylasparaginyltyrosylisoleucylvalylglutamyllysylcysteinylaspartylvalylserylarginylglycylaspartyltryptophylvalylthreonylalanylleucylalanylserylvalylthreonyllysylthreonylserylcysteinylarginylvalylglycyllysylleucylisoleucylprolylglycylglutaminylglutamyltyrosylisoleucylphenylalanylarginylvalylarginylalanylglutamylasparaginylarginylphenylalanylglycylisoleucylserylglutamylprolylleucylthreonylserylprolyllysylmethionylvalylalanylglutaminylphenylalanylprolylphenylalanylglycylvalylprolylserylglutamylprolyllysylasparaginylalanylarginylvalylthreonyllysylvalylasparaginyllysylaspartylcysteinylisoleucylphenylalanylvalylalanyltryptophylaspartylarginylprolylaspartylserylaspartylglycylglycylserylprolylisoleucylisoleucylglycyltyrosylleucylisoleucylglutamylarginyllysylglutamylarginylasparaginylserylleucylleucyltryptophylvalyllysylalanylasparaginylaspartylthreonylleucylvalylarginylserylthreonylglutamyltyrosylprolylcysteinylalanylglycylleucylvalylglutamylglycylleucylglutamyltyrosylserylphenylalanylarginylisoleucyltyrosylalanylleucylasparaginyllysylalanylglycylserylserylprolylprolylseryllysylprolylthreonylglutamyltyrosylvalylthreonylalanylarginylmethionylprolylvalylaspartylprolylprolylglycyllysylprolylglutamylvalylisoleucylaspartylvalylthreonyllysylserylthreonylvalylserylleucylisoleucyltryptophylalanylarginylprolyllysylhistidylaspartylglycylglycylseryllysylisoleucylisoleucylglycyltyrosylphenylalanylvalylglutamylalanylcysteinyllysylleucylprolylglycylaspartyllysyltryptophylvalylarginylcysteinylasparaginylthreonylalanylprolylhistidylglutaminylisoleucylprolylglutaminylglutamylglutamyltyrosylthreonylalanylthreonylglycylleucylglutamylglutamyllysylalanylglutaminyltyrosylglutaminylphenylalanylarginylalanylisoleucylalanylarginylthreonylalanylvalylasparaginylisoleucylserylprolylprolylserylglutamylprolylserylaspartylprolylvalylthreonylisoleucylleucylalanylglutamylasparaginylvalylprolylprolylarginylisoleucylaspartylleucylserylvalylalanylmethionyllysylserylleucylleucylthreonylvalyllysylalanylglycylthreonylasparaginylvalylcysteinylleucylaspartylalanylthreonylvalylphenylalanylglycyllysylprolylmethionylprolylthreonylvalylseryltryptophyllysyllysylaspartylglycylthreonylleucylleucyllysylprolylalanylglutamylglycylisoleucyllysylmethionylalanylmethionylglutaminylarginylasparaginylleucylcysteinylthreonylleucylglutamylleucylphenylalanylserylvalylasparaginylarginyllysylaspartylserylglycylaspartyltyrosylthreonylisoleucylthreonylalanylglutamylasparaginylserylserylglycylseryllysylserylalanylthreonylisoleucyllysylleucyllysylvalylleucylaspartyllysylprolylglycylprolylprolylalanylserylvalyllysylisoleucylasparaginyllysylmethionyltyrosylserylaspartylarginylalanylmethionylleucylseryltryptophylglutamylprolylprolylleucylglutamylaspartylglycylglycylserylglutamylisoleucylthreonylasparaginyltyrosylisoleucylvalylaspartyllysylarginylglutamylthreonylserylarginylprolylasparaginyltryptophylalanylglutaminylvalylserylalanylthreonylvalylprolylisoleucylthreonylserylcysteinylserylvalylglutamyllysylleucylisoleucylglutamylglycylhistidylglutamyltyrosylglutaminylphenylalanylarginylisoleucylcysteinylalanylglutamylasparaginyllysyltyrosylglycylvalylglycylaspartylprolylvalylphenylalanylthreonylglutamylprolylalanylisoleucylalanyllysylasparaginylprolyltyrosylaspartylprolylprolylglycylarginylcysteinylaspartylprolylprolylvalylisoleucylserylasparaginylisoleucylthreonyllysylaspartylhistidylmethionylthreonylvalylseryltryptophyllysylprolylprolylalanylaspartylaspartylglycylglycylserylprolylisoleucylthreonylglycyltyrosylleucylleucylglutamyllysylarginylglutamylthreonylglutaminylalanylvalylasparaginyltryptophylthreonyllysylvalylasparaginylarginyllysylprolylisoleucylisoleucylglutamylarginylthreonylleucyllysylalanylthreonylglycylleucylglutaminylglutamylglycylthreonylglutamyltyrosylglutamylphenylalanylarginylvalylthreonylalanylisoleucylasparaginyllysylalanylglycylprolylglycyllysylprolylserylaspartylalanylseryllysylalanylalanyltyrosylalanylarginylaspartylprolylglutaminyltyrosylprolylprolylalanylprolylprolylalanylphenylalanylprolyllysylvalyltyrosylaspartylthreonylthreonylarginylserylserylvalylserylleucylseryltryptophylglycyllysylprolylalanyltyrosylaspartylglycylglycylserylprolylisoleucylisoleucylglycyltyrosylleucylvalylglutamylvalyllysylarginylalanylaspartylserylaspartylasparaginyltryptophylvalylarginylcysteinylasparaginylleucylprolylglutaminylasparaginylleucylglutaminyllysylthreonylarginylphenylalanylglutamylvalylthreonylglycylleucylmethionylglutamylaspartylthreonylglutaminyltyrosylglutaminylphenylalanylarginylvalyltyrosylalanylvalylasparaginyllysylisoleucylglycyltyrosylserylaspartylprolylserylaspartylvalylprolylaspartyllysylhistidyltyrosylprolyllysylaspartylisoleucylleucylisoleucylprolylprolylglutamylglycylglutamylhistidylaspartylalanylaspartylleucylarginyllysylthreonylleucylisoleucylleucylarginylalanylglycylvalylthreonylmethionylarginylleucyltyrosylvalylprolylvalyllysylglycylarginylprolylprolylprolyllysylisoleucylthreonyltryptophylseryllysylprolylasparaginylvalylasparaginylleucylarginylaspartylarginylisoleucylglycylleucylaspartylisoleucyllysylserylthreonylaspartylphenylalanylaspartylthreonylphenylalanylleucylarginylcysteinylglutamylasparaginylvalylasparaginyllysyltyrosylaspartylalanylglycyllysyltyrosylisoleucylleucylthreonylleucylglutamylasparaginylserylcysteinylglycyllysyllysylglutamyltyrosylthreonylisoleucylvalylvalyllysylvalylleucylaspartylthreonylprolylglycylprolylprolylisoleucylasparaginylvalylthreonylvalyllysylglutamylisoleucylseryllysylaspartylserylalanyltyrosylvalylthreonyltryptophylglutamylprolylprolylisoleucylisoleucylaspartylglycylglycylserylprolylisoleucylisoleucylasparaginyltyrosylvalylvalylglutaminyllysylarginylaspartylalanylglutamylarginyllysylseryltryptophylserylthreonylvalylthreonylthreonylglutamylcysteinylseryllysylthreonylserylphenylalanylarginylvalylprolylasparaginylleucylglutamylglutamylglycyllysylseryltyrosylphenylalanylphenylalanylarginylvalylphenylalanylalanylglutamylasparaginylglutamyltyrosylglycylisoleucylglycylaspartylprolylglycylglutamylthreonylarginylaspartylalanylvalyllysylalanylserylglutaminylthreonylprolylglycylprolylvalylvalylaspartylleucyllysylvalylarginylserylvalylseryllysylserylserylcysteinylserylisoleucylglycyltryptophyllysyllysylprolylhistidylserylaspartylglycylglycylserylarginylisoleucylisoleucylglycyltyrosylvalylvalylaspartylphenylalanylleucylthreonylglutamylglutamylasparaginyllysyltryptophylglutaminylarginylvalylmethionyllysylserylleucylserylleucylglutaminyltyrosylserylalanyllysylaspartylleucylthreonylglutamylglycyllysylglutamyltyrosylthreonylphenylalanylarginylvalylserylalanylglutamylasparaginylglutamylasparaginylglycylglutamylglycylthreonylprolylserylglutamylisoleucylthreonylvalylvalylalanylarginylaspartylaspartylvalylvalylalanylprolylaspartylleucylaspartylleucyllysylglycylleucylprolylaspartylleucylcysteinyltyrosylleucylalanyllysylglutamylasparaginylserylasparaginylphenylalanylarginylleucyllysylisoleucylprolylisoleucyllysylglycyllysylprolylalanylprolylserylvalylseryltryptophyllysyllysylglycylglutamylaspartylprolylleucylalanylthreonylaspartylthreonylarginylvalylserylvalylglutamylserylserylalanylvalylasparaginylthreonylthreonylleucylisoleucylvalyltyrosylaspartylcysteinylglutaminyllysylserylaspartylalanylglycyllysyltyrosylthreonylisoleucylthreonylleucyllysylasparaginylvalylalanylglycylthreonyllysylglutamylglycylthreonylisoleucylserylisoleucyllysylvalylvalylglycyllysylprolylglycylisoleucylprolylthreonylglycylprolylisoleucyllysylphenylalanylaspartylglutamylvalylthreonylalanylglutamylalanylmethionylthreonylleucyllysyltryptophylalanylprolylprolyllysylaspartylaspartylglycylglycylserylglutamylisoleucylthreonylasparaginyltyrosylisoleucylleucylglutamyllysylarginylaspartylserylvalylasparaginylasparaginyllysyltryptophylvalylthreonylcysteinylalanylserylalanylvalylglutaminyllysylthreonylthreonylphenylalanylarginylvalylthreonylarginylleucylhistidylglutamylglycylmethionylglutamyltyrosylthreonylphenylalanylarginylvalylserylalanylglutamylasparaginyllysyltyrosylglycylvalylglycylglutamylglycylleucyllysylserylglutamylprolylisoleucylvalylalanylarginylhistidylprolylphenylalanylaspartylvalylprolylaspartylalanylprolylprolylprolylprolylasparaginylisoleucylvalylaspartylvalylarginylhistidylaspartylserylvalylserylleucylthreonyltryptophylthreonylaspartylprolyllysyllysylthreonylglycylglycylserylprolylisoleucylthreonylglycyltyrosylhistidylleucylglutamylphenylalanyllysylglutamylarginylasparaginylserylleucylleucyltryptophyllysylarginylalanylasparaginyllysylthreonylprolylisoleucylarginylmethionylarginylaspartylphenylalanyllysylvalylthreonylglycylleucylthreonylglutamylglycylleucylglutamyltyrosylglutamylphenylalanylarginylvalylmethionylalanylisoleucylasparaginylleucylalanylglycylvalylglycyllysylprolylserylleucylprolylserylglutamylprolylvalylvalylalanylleucylaspartylprolylisoleucylaspartylprolylprolylglycyllysylprolylglutamylvalylisoleucylasparaginylisoleucylthreonylarginylasparaginylserylvalylthreonylleucylisoleucyltryptophylthreonylglutamylprolyllysyltyrosylaspartylglycylglycylhistidyllysylleucylthreonylglycyltyrosylisoleucylvalylglutamyllysylarginylaspartylleucylprolylseryllysylseryltryptophylmethionyllysylalanylasparaginylhistidylvalylasparaginylvalylprolylglutamylcysteinylalanylphenylalanylthreonylvalylthreonylaspartylleucylvalylglutamylglycylglycyllysyltyrosylglutamylphenylalanylarginylisoleucylarginylalanyllysylasparaginylthreonylalanylglycylalanylisoleucylserylalanylprolylserylglutamylserylthreonylglutamylthreonylisoleucylisoleucylcysteinyllysylaspartylglutamyltyrosylglutamylalanylprolylthreonylisoleucylvalylleucylaspartylprolylthreonylisoleucyllysylaspartylglycylleucylthreonylisoleucyllysylalanylglycylaspartylthreonylisoleucylvalylleucylasparaginylalanylisoleucylserylisoleucylleucylglycyllysylprolylleucylprolyllysylserylseryltryptophylseryllysylalanylglycyllysylaspartylisoleucylarginylprolylserylaspartylisoleucylthreonylglutaminylisoleucylthreonylserylthreonylprolylthreonylserylserylmethionylleucylthreonylisoleucyllysyltyrosylalanylthreonylarginyllysylaspartylalanylglycylglutamyltyrosylthreonylisoleucylthreonylalanylthreonylasparaginylprolylphenylalanylglycylthreonyllysylvalylglutamylhistidylvalyllysylvalylthreonylvalylleucylaspartylvalylprolylglycylprolylprolylglycylprolylvalylglutamylisoleucylserylasparaginylvalylserylalanylglutamyllysylalanylthreonylleucylthreonyltryptophylthreonylprolylprolylleucylglutamylaspartylglycylglycylserylprolylisoleucyllysylseryltyrosylisoleucylleucylglutamyllysylarginylglutamylthreonylserylarginylleucylleucyltryptophylthreonylvalylvalylserylglutamylaspartylisoleucylglutaminylserylcysteinylarginylhistidylvalylalanylthreonyllysylleucylisoleucylglutaminylglycylasparaginylglutamyltyrosylisoleucylphenylalanylarginylvalylserylalanylvalylasparaginylhistidyltyrosylglycyllysylglycylglutamylprolylvalylglutaminylserylglutamylprolylvalyllysylmethionylvalylaspartylarginylphenylalanylglycylprolylprolylglycylprolylprolylglutamyllysylprolylglutamylvalylserylasparaginylvalylthreonyllysylasparaginylthreonylalanylthreonylvalylseryltryptophyllysylarginylprolylvalylaspartylaspartylglycylglycylserylglutamylisoleucylthreonylglycyltyrosylhistidylvalylglutamylarginylarginylglutamyllysyllysylserylleucylarginyltryptophylvalylarginylalanylisoleucyllysylthreonylprolylvalylserylaspartylleucylarginylcysteinyllysylvalylthreonylglycylleucylglutaminylglutamylglycylserylthreonyltyrosylglutamylphenylalanylarginylvalylserylalanylglutamylasparaginylarginylalanylglycylisoleucylglycylprolylprolylserylglutamylalanylserylaspartylserylvalylleucylmethionyllysylaspartylalanylalanyltyrosylprolylprolylglycylprolylprolylserylasparaginylprolylhistidylvalylthreonylaspartylthreonylthreonyllysyllysylserylalanylserylleucylalanyltryptophylglycyllysylprolylhistidyltyrosylaspartylglycylglycylleucylglutamylisoleucylthreonylglycyltyrosylvalylvalylglutamylhistidylglutaminyllysylvalylglycylaspartylglutamylalanyltryptophylisoleucyllysylaspartylthreonylthreonylglycylthreonylalanylleucylarginylisoleucylthreonylglutaminylphenylalanylvalylvalylprolylaspartylleucylglutaminylthreonyllysylglutamyllysyltyrosylasparaginylphenylalanylarginylisoleucylserylalanylisoleucylasparaginylaspartylalanylglycylvalylglycylglutamylprolylalanylvalylisoleucylprolylaspartylvalylglutamylisoleucylvalylglutamylarginylglutamylmethionylalanylprolylaspartylphenylalanylglutamylleucylaspartylalanylglutamylleucylarginylarginylthreonylleucylvalylvalylarginylalanylglycylleucylserylisoleucylarginylisoleucylphenylalanylvalylprolylisoleucyllysylglycylarginylprolylalanylprolylglutamylvalylthreonyltryptophylthreonyllysylaspartylasparaginylisoleucylasparaginylleucyllysylasparaginylarginylalanylasparaginylisoleucylglutamylasparaginylthreonylglutamylserylphenylalanylthreonylleucylleucylisoleucylisoleucylprolylglutamylcysteinylasparaginylarginyltyrosylaspartylthreonylglycyllysylphenylalanylvalylmethionylthreonylisoleucylglutamylasparaginylprolylalanylglycyllysyllysylserylglycylphenylalanylvalylasparaginylvalylarginylvalylleucylaspartylthreonylprolylglycylprolylvalylleucylasparaginylleucylarginylprolylthreonylaspartylisoleucylthreonyllysylaspartylserylvalylthreonylleucylhistidyltryptophylaspartylleucylprolylleucylisoleucylaspartylglycylglycylserylarginylisoleucylthreonylasparaginyltyrosylisoleucylvalylglutamyllysylarginylglutamylalanylthreonylarginyllysylseryltyrosylserylthreonylalanylthreonylthreonyllysylcysteinylhistidyllysylcysteinylthreonyltyrosyllysylvalylthreonylglycylleucylserylglutamylglycylcysteinylglutamyltyrosylphenylalanylphenylalanylarginylvalylmethionylalanylglutamylasparaginylglutamyltyrosylglycylisoleucylglycylglutamylprolylthreonylglutamylthreonylthreonylglutamylprolylvalyllysylalanylserylglutamylalanylprolylserylprolylprolylaspartylserylleucylasparaginylisoleucylmethionylaspartylisoleucylthreonyllysylserylthreonylvalylserylleucylalanyltryptophylprolyllysylprolyllysylhistidylaspartylglycylglycylseryllysylisoleucylthreonylglycyltyrosylvalylisoleucylglutamylalanylglutaminylarginyllysylglycylserylaspartylglutaminyltryptophylthreonylhistidylisoleucylthreonylthreonylvalyllysylglycylleucylglutamylcysteinylvalylvalylarginylasparaginylleucylthreonylglutamylglycylglutamylglutamyltyrosylthreonylphenylalanylglutaminylvalylmethionylalanylvalylasparaginylserylalanylglycylarginylserylalanylprolylarginylglutamylserylarginylprolylvalylisoleucylvalyllysylglutamylglutaminylthreonylmethionylleucylprolylglutamylleucylaspartylleucylarginylglycylisoleucyltyrosylglutaminyllysylleucylvalylisoleucylalanyllysylalanylglycylaspartylasparaginylisoleucyllysylvalylglutamylisoleucylprolylvalylleucylglycylarginylprolyllysylprolylthreonylvalylthreonyltryptophyllysyllysylglycylaspartylglutaminylisoleucylleucyllysylglutaminylthreonylglutaminylarginylvalylasparaginylphenylalanylglutamylthreonylthreonylalanylthreonylserylthreonylisoleucylleucylasparaginylisoleucylasparaginylglutamylcysteinylvalylarginylserylaspartylserylglycylprolyltyrosylprolylleucylthreonylalanylarginylasparaginylisoleucylvalylglycylglutamylvalylglycylaspartylvalylisoleucylthreonylisoleucylglutaminylvalylhistidylaspartylisoleucylprolylglycylprolylprolylthreonylglycylprolylisoleucyllysylphenylalanylaspartylglutamylvalylserylserylaspartylphenylalanylvalylthreonylphenylalanylseryltryptophylaspartylprolylprolylglutamylasparaginylaspartylglycylglycylvalylprolylisoleucylserylasparaginyltyrosylvalylvalylglutamylmethionylarginylglutaminylthreonylaspartylserylthreonylthreonyltryptophylvalylglutamylleucylalanylthreonylthreonylvalylisoleucylarginylthreonylthreonyltyrosyllysylalanylthreonylarginylleucylthreonylthreonylglycylleucylglutamyltyrosylglutaminylphenylalanylarginylvalyllysylalanylglutaminylasparaginylarginyltyrosylglycylvalylglycylprolylglycylisoleucylthreonylserylalanyltryptophylisoleucylvalylalanylasparaginyltyrosylprolylphenylalanyllysylvalylprolylglycylprolylprolylglycylthreonylprolylglutaminylvalylthreonylalanylvalylthreonyllysylaspartylserylmethionylthreonylisoleucylseryltryptophylhistidylglutamylprolylleucylserylaspartylglycylglycylserylprolylisoleucylleucylglycyltyrosylhistidylvalylglutamylarginyllysylglutamylarginylasparaginylglycylisoleucylleucyltryptophylglutaminylthreonylvalylseryllysylalanylleucylvalylprolylglycylasparaginylisoleucylphenylalanyllysylserylserylglycylleucylthreonylaspartylglycylisoleucylalanyltyrosylglutamylphenylalanylarginylvalylisoleucylalanylglutamylasparaginylmethionylalanylglycyllysylseryllysylprolylseryllysylprolylserylglutamylprolylmethionylleucylalanylleucylaspartylprolylisoleucylaspartylprolylprolylglycyllysylprolylvalylprolylleucylasparaginylisoleucylthreonylarginylhistidylthreonylvalylthreonylleucyllysyltryptophylalanyllysylprolylglutamyltyrosylthreonylglycylglycylphenylalanyllysylisoleucylthreonylseryltyrosylisoleucylvalylglutamyllysylarginylaspartylleucylprolylasparaginylglycylarginyltryptophylleucyllysylalanylasparaginylphenylalanylserylasparaginylisoleucylleucylglutamylasparaginylglutamylphenylalanylthreonylvalylserylglycylleucylthreonylglutamylaspartylalanylalanyltyrosylglutamylphenylalanylarginylvalylisoleucylalanyllysylasparaginylalanylalanylglycylalanylisoleucylserylprolylprolylserylglutamylprolylserylaspartylalanylisoleucylthreonylcysteinylarginylaspartylaspartylvalylglutamylalanylprolyllysylisoleucyllysylvalylaspartylvalyllysylphenylalanyllysylaspartylthreonylvalylisoleucylleucyllysylalanylglycylglutamylalanylphenylalanylarginylleucylglutamylalanylaspartylvalylserylglycylarginylprolylprolylprolylthreonylmethionylglutamyltryptophylseryllysylaspartylglycyllysylglutamylleucylglutamylglycylthreonylalanyllysylleucylglutamylisoleucyllysylisoleucylalanylaspartylphenylalanylserylthreonylasparaginylleucylvalylasparaginyllysylaspartylserylthreonylarginylarginylaspartylserylglycylalanyltyrosylthreonylleucylthreonylalanylthreonylasparaginylprolylglycylglycylphenylalanylalanyllysylhistidylisoleucylphenylalanylasparaginylvalyllysylvalylleucylaspartylarginylprolylglycylprolylprolylglutamylglycylprolylleucylalanylvalylthreonylglutamylvalylthreonylserylglutamyllysylcysteinylvalylleucylseryltryptophylphenylalanylprolylprolylleucylaspartylaspartylglycylglycylalanyllysylisoleucylaspartylhistidyltyrosylisoleucylvalylglutaminyllysylarginylglutamylthreonylserylarginylleucylalanyltryptophylthreonylasparaginylvalylalanylserylglutamylvalylglutaminylvalylthreonyllysylleucyllysylvalylthreonyllysylleucylleucyllysylglycylasparaginylglutamyltyrosylisoleucylphenylalanylarginylvalylmethionylalanylvalylasparaginyllysyltyrosylglycylvalylglycylglutamylprolylleucylglutamylserylglutamylprolylvalylleucylalanylvalylasparaginylprolyltyrosylglycylprolylprolylaspartylprolylprolyllysylasparaginylprolylglutamylvalylthreonylthreonylisoleucylthreonyllysylaspartylserylmethionylvalylvalylcysteinyltryptophylglycylhistidylprolylaspartylserylaspartylglycylglycylserylglutamylisoleucylisoleucylasparaginyltyrosylisoleucylvalylglutamylarginylarginylaspartyllysylalanylglycylglutaminylarginyltryptophylisoleucyllysylcysteinylasparaginyllysyllysylthreonylleucylthreonylaspartylleucylarginyltyrosyllysylvalylserylglycylleucylthreonylglutamylglycylhistidylglutamyltyrosylglutamylphenylalanylarginylisoleucylmethionylalanylglutamylasparaginylalanylalanylglycylisoleucylserylalanylprolylserylprolylthreonylserylprolylphenylalanyltyrosyllysylalanylcysteinylaspartylthreonylvalylphenylalanyllysylprolylglycylprolylprolylglycylasparaginylprolylarginylvalylleucylaspartylthreonylserylarginylserylserylisoleucylserylisoleucylalanyltryptophylasparaginyllysylprolylisoleucyltyrosylaspartylglycylglycylserylglutamylisoleucylthreonylglycyltyrosylmethionylvalylglutamylisoleucylalanylleucylprolylglutamylglutamylaspartylglutamyltryptophylglutaminylisoleucylvalylthreonylprolylprolylalanylglycylleucyllysylalanylthreonylseryltyrosylthreonylisoleucylthreonylglycylleucylthreonylglutamylasparaginylglutaminylglutamyltyrosyllysylisoleucylarginylisoleucyltyrosylalanylmethionylasparaginylserylglutamylglycylleucylglycylglutamylprolylalanylleucylvalylprolylglycylthreonylprolyllysylalanylglutamylaspartylarginylmethionylleucylprolylprolylglutamylisoleucylglutamylleucylaspartylalanylaspartylleucylarginyllysylvalylvalylthreonylisoleucylarginylalanylcysteinylcysteinylthreonylleucylarginylleucylphenylalanylvalylprolylisoleucyllysylglycylarginylprolylaspartylprolylglutamylvalyllysyltryptophylalanylarginylaspartylhistidylglycylglutamylserylleucylaspartyllysylalanylserylisoleucylglutamylserylalanylserylseryltyrosylthreonylleucylleucylisoleucylvalylglycylasparaginylvalylasparaginylarginylphenylalanylaspartylserylglycyllysyltyrosylisoleucylleucylthreonylvalylglutamylasparaginylserylserylglycylseryllysylserylalanylphenylalanylvalylasparaginylvalylarginylvalylleucylaspartylthreonylprolylglycylprolylprolylglutaminylaspartylleucyllysylvalyllysylglutamylvalylthreonyllysylthreonylserylvalylthreonylleucylthreonyltryptophylaspartylprolylprolylleucylleucylaspartylglycylglycylseryllysylisoleucyllysylasparaginyltyrosylisoleucylvalylglutamyllysylarginylglutamylserylthreonylarginyllysylalanyltyrosylserylthreonylvalylalanylthreonylasparaginylcysteinylhistidyllysylthreonylseryltryptophyllysylvalylaspartylglutaminylleucylglutaminylglutamylglycylcysteinylseryltyrosyltyrosylphenylalanylarginylvalylleucylalanylglutamylasparaginylglutamyltyrosylglycylisoleucylglycylleucylprolylalanylglutamylthreonylalanylglutamylserylvalyllysylalanylserylglutamylarginylprolylleucylprolylprolylglycyllysylisoleucylthreonylleucylmethionylaspartylvalylthreonylarginylasparaginylserylvalylserylleucylseryltryptophylglutamyllysylprolylglutamylhistidylaspartylglycylglycylserylarginylisoleucylleucylglycyltyrosylisoleucylvalylglutamylmethionylglutaminylthreonyllysylglycylserylaspartyllysyltryptophylalanylthreonylcysteinylalanylthreonylvalyllysylvalylthreonylglutamylalanylthreonylisoleucylthreonylglycylleucylisoleucylglutaminylglycylglutamylglutamyltyrosylserylphenylalanylarginylvalylserylalanylglutaminylasparaginylglutamyllysylglycylisoleucylserylaspartylprolylarginylglutaminylleucylserylvalylprolylvalylisoleucylalanyllysylaspartylleucylvalylisoleucylprolylprolylalanylphenylalanyllysylleucylleucylphenylalanylasparaginylthreonylphenylalanylthreonylvalylleucylalanylglycylglutamylaspartylleucyllysylvalylaspartylvalylprolylphenylalanylisoleucylglycylarginylprolylthreonylprolylalanylvalylthreonyltryptophylhistidyllysylaspartylasparaginylvalylprolylleucyllysylglutaminylthreonylthreonylarginylvalylasparaginylalanylglutamylserylthreonylglutamylasparaginylasparaginylserylleucylleucylthreonylisoleucyllysylaspartylalanylcysteinylarginylglutamylaspartylvalylglycylhistidyltyrosylvalylvalyllysylleucylthreonylasparaginylserylalanylglycylglutamylalanylisoleucylglutamylthreonylleucylasparaginylvalylisoleucylvalylleucylaspartyllysylprolylglycylprolylprolylthreonylglycylprolylvalyllysylmethionylaspartylglutamylvalylthreonylalanylaspartylserylisoleucylthreonylleucylseryltryptophylglycylprolylprolyllysyltyrosylaspartylglycylglycylserylserylisoleucylasparaginylasparaginyltyrosylisoleucylvalylglutamyllysylarginylaspartylthreonylserylthreonylthreonylthreonyltryptophylglutaminylisoleucylvalylserylalanylthreonylvalylalanylarginylthreonylthreonylisoleucyllysylalanylcysteinylarginylleucyllysylthreonylglycylcysteinylglutamyltyrosylglutaminylphenylalanylarginylisoleucylalanylalanylglutamylasparaginylarginyltyrosylglycyllysylserylthreonyltyrosylleucylasparaginylserylglutamylprolylthreonylvalylalanylglutaminyltyrosylprolylphenylalanyllysylvalylprolylglycylprolylprolylglycylthreonylprolylvalylvalylthreonylleucylserylserylarginylaspartylserylmethionylglutamylvalylglutaminyltryptophylasparaginylglutamylprolylisoleucylserylaspartylglycylglycylserylarginylvalylisoleucylglycyltyrosylhistidylleucylglutamylarginyllysylglutamylarginylasparaginylserylisoleucylleucyltryptophylvalyllysylleucylasparaginyllysylthreonylprolylisoleucylprolylglutaminylthreonyllysylphenylalanyllysylthreonylthreonylglycylleucylglutamylglutamylglycylvalylglutamyltyrosylglutamylphenylalanylarginylvalylserylalanylglutamylasparaginylisoleucylvalylglycylisoleucylglycyllysylprolylseryllysylvalylserylglutamylcysteinyltyrosylvalylalanylarginylaspartylprolylcysteinylaspartylprolylprolylglycylarginylprolylglutamylalanylisoleucylisoleucylvalylthreonylarginylasparaginylserylvalylthreonylleucylglutaminyltryptophyllysyllysylprolylthreonyltyrosylaspartylglycylglycylseryllysylisoleucylthreonylglycyltyrosylisoleucylvalylglutamyllysyllysylglutamylleucylprolylglutamylglycylarginyltryptophylmethionyllysylalanylserylphenylalanylthreonylasparaginylisoleucylisoleucylaspartylthreonylhistidylphenylalanylglutamylvalylthreonylglycylleucylvalylglutamylaspartylhistidylarginyltyrosylglutamylphenylalanylarginylvalylisoleucylalanylarginylasparaginylalanylalanylglycylvalylphenylalanylserylglutamylprolylserylglutamylserylthreonylglycylalanylisoleucylthreonylalanylarginylaspartylglutamylvalylaspartylprolylprolylarginylisoleucylserylmethionylaspartylprolyllysyltyrosyllysylaspartylthreonylisoleucylvalylvalylhistidylalanylglycylglutamylserylphenylalanyllysylvalylaspartylalanylaspartylisoleucyltyrosylglycyllysylprolylisoleucylprolylthreonylisoleucylglutaminyltryptophylisoleucyllysylglycylaspartylglutaminylglutamylleucylserylasparaginylthreonylalanylarginylleucylglutamylisoleucyllysylserylthreonylaspartylphenylalanylalanylthreonylserylleucylserylvalyllysylaspartylalanylvalylarginylvalylaspartylserylglycylasparaginyltyrosylisoleucylleucyllysylalanyllysylasparaginylvalylalanylglycylglutamylarginylserylvalylthreonylvalylasparaginylvalyllysylvalylleucylaspartylarginylprolylglycylprolylprolylglutamylglycylprolylvalylvalylisoleucylserylglycylvalylthreonylalanylglutamyllysylcysteinylthreonylleucylalanyltryptophyllysylprolylprolylleucylglutaminylaspartylglycylglycylserylaspartylisoleucylisoleucylasparaginyltyrosylisoleucylvalylglutamylarginylarginylglutamylthreonylserylarginylleucylvalyltryptophylthreonylvalylvalylaspartylalanylasparaginylvalylglutaminylthreonylleucylserylcysteinyllysylvalylthreonyllysylleucylleucylglutamylglycylasparaginylglutamyltyrosylthreonylphenylalanylarginylisoleucylmethionylalanylvalylasparaginyllysyltyrosylglycylvalylglycylglutamylprolylleucylglutamylserylglutamylprolylvalylvalylalanyllysylasparaginylprolylphenylalanylvalylvalylprolylaspartylalanylprolyllysylalanylprolylglutamylvalylthreonylthreonylvalylthreonyllysylaspartylserylmethionylisoleucylvalylvalyltryptophylglutamylarginylprolylalanylserylaspartylglycylglycylserylglutamylisoleucylleucylglycyltyrosylvalylleucylglutamyllysylarginylaspartyllysylglutamylglycylisoleucylarginyltryptophylthreonylarginylcysteinylhistidyllysylarginylleucylisoleucylglycylglutamylleucylarginylleucylarginylvalylthreonylglycylleucylisoleucylglutamylasparaginylhistidylaspartyltyrosylglutamylphenylalanylarginylvalylserylalanylglutamylasparaginylalanylalanylglycylleucylserylglutamylprolylserylprolylprolylserylalanyltyrosylglutaminyllysylalanylcysteinylaspartylprolylisoleucyltyrosyllysylprolylglycylprolylprolylasparaginylasparaginylprolyllysylvalylisoleucylaspartylisoleucylthreonylarginylserylserylvalylphenylalanylleucylseryltryptophylseryllysylprolylisoleucyltyrosylaspartylglycylglycylcysteinylglutamylisoleucylglutaminylglycyltyrosylisoleucylvalylglutamyllysylcysteinylaspartylvalylasparaginylvalylglycylglutamyltryptophylthreonylmethionylcysteinylthreonylprolylprolylthreonylglycylisoleucylasparaginyllysylthreonylasparaginylisoleucylglutamylvalylglutamyllysylleucylleucylglutamyllysylhistidylglutamyltyrosylasparaginylphenylalanylarginylisoleucylcysteinylalanylisoleucylasparaginyllysylalanylglycylvalylglycylglutamylhistidylalanylaspartylvalylprolylglycylprolylisoleucylisoleucylvalylglutamylglutamyllysylleucylglutamylalanylprolylaspartylisoleucylaspartylleucylaspartylleucylglutamylleucylarginyllysylisoleucylisoleucylasparaginylisoleucylarginylalanylglycylglycylserylleucylarginylleucylphenylalanylvalylprolylisoleucyllysylglycylarginylprolylthreonylprolylglutamylvalyllysyltryptophylglycyllysylvalylaspartylglycylglutamylisoleucylarginylaspartylalanylalanylisoleucylisoleucylaspartylvalylthreonylserylserylphenylalanylthreonylserylleucylvalylleucylaspartylasparaginylvalylasparaginylarginyltyrosylaspartylserylglycyllysyltyrosylthreonylleucylthreonylleucylglutamylasparaginylserylserylglycylthreonyllysylserylalanylphenylalanylvalylthreonylvalylarginylvalylleucylaspartylthreonylprolylserylprolylprolylvalylasparaginylleucyllysylvalylthreonylglutamylisoleucylthreonyllysylaspartylserylvalylserylisoleucylthreonyltryptophylglutamylprolylprolylleucylleucylaspartylglycylglycylseryllysylisoleucyllysylasparaginyltyrosylisoleucylvalylglutamyllysylarginylglutamylalanylthreonylarginyllysylseryltyrosylalanylalanylvalylvalylthreonylasparaginylcysteinylhistidyllysylasparaginylseryltryptophyllysylisoleucylaspartylglutaminylleucylglutaminylglutamylglycylcysteinylseryltyrosyltyrosylphenylalanylarginylvalylthreonylalanylglutamylasparaginylglutamyltyrosylglycylisoleucylglycylleucylprolylalanylglutaminylthreonylalanylaspartylprolylisoleucyllysylvalylalanylglutamylvalylprolylglutaminylprolylprolylglycyllysylisoleucylthreonylvalylaspartylaspartylvalylthreonylarginylasparaginylserylvalylserylleucylseryltryptophylthreonyllysylprolylglutamylhistidylaspartylglycylglycylseryllysylisoleucylisoleucylglutaminyltyrosylisoleucylvalylglutamylmethionylglutaminylalanyllysylhistidylserylglutamyllysyltryptophylserylglutamylcysteinylalanylarginylvalyllysylserylleucylglutaminylalanylvalylisoleucylthreonylasparaginylleucylthreonylglutaminylglycylglutamylglutamyltyrosylleucylphenylalanylarginylvalylvalylalanylvalylasparaginylglutamyllysylglycylarginylserylaspartylprolylarginylserylleucylalanylvalylprolylisoleucylvalylalanyllysylaspartylleucylvalylisoleucylglutamylprolylaspartylvalyllysylprolylalanylphenylalanylserylseryltyrosylserylvalylglutaminylvalylglycylglutaminylaspartylleucyllysylmethionylglutamylvalylprolylisoleucylserylglycylarginylprolyllysylprolylthreonylisoleucylthreonyltryptophylthreonyllysylaspartylglycylleucylprolylleucyllysylglutaminylthreonylthreonylarginylisoleucylasparaginylvalylthreonylaspartylserylleucylaspartylleucylthreonylthreonylleucylserylisoleucyllysylglutamylthreonylhistidyllysylaspartylaspartylglycylglycylglutaminyltyrosylglycylisoleucylthreonylvalylalanylasparaginylvalylvalylglycylglutaminyllysylthreonylalanylserylisoleucylglutamylisoleucylvalylthreonylleucylaspartyllysylprolylaspartylprolylprolyllysylglycylprolylvalyllysylphenylalanylaspartylaspartylvalylserylalanylglutamylserylisoleucylthreonylleucylseryltryptophylasparaginylprolylprolylleucyltyrosylthreonylglycylglycylcysteinylglutaminylisoleucylthreonylasparaginyltyrosylisoleucylvalylglutaminyllysylarginylaspartylthreonylthreonylthreonylthreonylvalyltryptophylaspartylvalylvalylserylalanylthreonylvalylalanylarginylthreonylthreonylleucyllysylvalylthreonyllysylleucyllysylthreonylglycylthreonylglutamyltyrosylglutaminylphenylalanylarginylisoleucylphenylalanylalanylglutamylasparaginylarginyltyrosylglycylglutaminylserylphenylalanylalanylleucylglutamylserylaspartylprolylisoleucylvalylalanylglutaminyltyrosylprolyltyrosyllysylglutamylprolylglycylprolylprolylglycylthreonylprolylphenylalanylalanylthreonylalanylisoleucylseryllysylaspartylserylmethionylvalylisoleucylglutaminyltryptophylhistidylglutamylprolylvalylasparaginylasparaginylglycylglycylserylprolylvalylisoleucylglycyltyrosylhistidylleucylglutamylarginyllysylglutamylarginylasparaginylserylisoleucylleucyltryptophylthreonyllysylvalylasparaginyllysylthreonylisoleucylisoleucylhistidylaspartylthreonylglutaminylphenylalanyllysylalanylglutaminylasparaginylleucylglutamylglutamylglycylisoleucylglutamyltyrosylglutamylphenylalanylarginylvalyltyrosylalanylglutamylasparaginylisoleucylvalylglycylvalylglycyllysylalanylseryllysylasparaginylserylglutamylcysteinyltyrosylvalylalanylarginylaspartylprolylcysteinylaspartylprolylprolylglycylthreonylprolylglutamylprolylisoleucylmethionylvalyllysylarginylasparaginylglutamylisoleucylthreonylleucylglutaminyltryptophylthreonyllysylprolylvalyltyrosylaspartylglycylglycylserylmethionylisoleucylthreonylglycyltyrosylisoleucylvalylglutamyllysylarginylaspartylleucylprolylaspartylglycylarginyltryptophylmethionyllysylalanylserylphenylalanylthreonylasparaginylvalylisoleucylglutamylthreonylglutaminylphenylalanylthreonylvalylserylglycylleucylthreonylglutamylaspartylglutaminylarginyltyrosylglutamylphenylalanylarginylvalylisoleucylalanyllysylasparaginylalanylalanylglycylalanylisoleucylseryllysylprolylserylaspartylserylthreonylglycylprolylisoleucylthreonylalanyllysylaspartylglutamylvalylglutamylleucylprolylarginylisoleucylserylmethionylaspartylprolyllysylphenylalanylarginylaspartylthreonylisoleucylvalylvalylasparaginylalanylglycylglutamylthreonylphenylalanylarginylleucylglutamylalanylaspartylvalylhistidylglycyllysylprolylleucylprolylthreonylisoleucylglutamyltryptophylleucylarginylglycylaspartyllysylglutamylisoleucylglutamylglutamylserylalanylarginylcysteinylglutamylisoleucyllysylasparaginylthreonylaspartylphenylalanyllysylalanylleucylleucylisoleucylvalyllysylaspartylalanylisoleucylarginylisoleucylaspartylglycylglycylglutaminyltyrosylisoleucylleucylarginylalanylserylasparaginylvalylalanylglycylseryllysylserylphenylalanylprolylvalylasparaginylvalyllysylvalylleucylaspartylarginylprolylglycylprolylprolylglutamylglycylprolylvalylglutaminylvalylthreonylglycylvalylthreonylserylglutamyllysylcysteinylserylleucylthreonyltryptophylserylprolylprolylleucylglutaminylaspartylglycylglycylserylaspartylisoleucylserylhistidyltyrosylvalylvalylglutamyllysylarginylglutamylthreonylserylarginylleucylalanyltryptophylthreonylvalylvalylalanylserylglutamylvalylvalylthreonylasparaginylserylleucyllysylvalylthreonyllysylleucylleucylglutamylglycylasparaginylglutamyltyrosylvalylphenylalanylarginylisoleucylmethionylalanylvalylasparaginyllysyltyrosylglycylvalylglycylglutamylprolylleucylglutamylserylalanylprolylvalylleucylmethionyllysylasparaginylprolylphenylalanylvalylleucylprolylglycylprolylprolyllysylserylleucylglutamylvalylthreonylasparaginylisoleucylalanyllysylaspartylserylmethionylthreonylvalylcysteinyltryptophylasparaginylarginylprolylaspartylserylaspartylglycylglycylserylglutamylisoleucylisoleucylglycyltyrosylisoleucylvalylglutamyllysylarginylaspartylarginylserylglycylisoleucylarginyltryptophylisoleucyllysylcysteinylasparaginyllysylarginylarginylisoleucylthreonylaspartylleucylarginylleucylarginylvalylthreonylglycylleucylthreonylglutamylaspartylhistidylglutamyltyrosylglutamylphenylalanylarginylvalylserylalanylglutamylasparaginylalanylalanylglycylvalylglycylglutamylprolylserylprolylalanylthreonylvalyltyrosyltyrosyllysylalanylcysteinylaspartylprolylvalylphenylalanyllysylprolylglycylprolylprolylthreonylasparaginylalanylhistidylisoleucylvalylaspartylthreonylthreonyllysylasparaginylserylisoleucylthreonylleucylalanyltryptophylglycyllysylprolylisoleucyltyrosylaspartylglycylglycylserylglutamylisoleucylleucylglycyltyrosylvalylvalylglutamylisoleucylcysteinyllysylalanylaspartylglutamylglutamylglutamyltryptophylglutaminylisoleucylvalylthreonylprolylglutaminylthreonylglycylleucylarginylvalylthreonylarginylphenylalanylglutamylisoleucylseryllysylleucylthreonylglutamylhistidylglutaminylglutamyltyrosyllysylisoleucylarginylvalylcysteinylalanylleucylasparaginyllysylvalylglycylleucylglycylglutamylalanylthreonylserylvalylprolylglycylthreonylvalyllysylprolylglutamylaspartyllysylleucylglutamylalanylprolylglutamylleucylaspartylleucylaspartylserylglutamylleucylarginyllysylglycylisoleucylvalylvalylarginylalanylglycylglycylserylalanylarginylisoleucylhistidylisoleucylprolylphenylalanyllysylglycylarginylprolylmethionylprolylglutamylisoleucylthreonyltryptophylserylarginylglutamylglutamylglycylglutamylphenylalanylthreonylaspartyllysylvalylglutaminylisoleucylglutamyllysylglycylvalylasparaginyltyrosylthreonylglutaminylleucylserylisoleucylaspartylasparaginylcysteinylaspartylarginylasparaginylaspartylalanylglycyllysyltyrosylisoleucylleucyllysylleucylglutamylasparaginylserylserylglycylseryllysylserylalanylphenylalanylvalylthreonylvalyllysylvalylleucylaspartylthreonylprolylglycylprolylprolylglutaminylasparaginylleucylalanylvalyllysylglutamylvalylarginyllysylaspartylserylalanylphenylalanylleucylvalyltryptophylglutamylprolylprolylisoleucylisoleucylaspartylglycylglycylalanyllysylvalyllysylasparaginyltyrosylvalylisoleucylaspartyllysylarginylglutamylserylthreonylarginyllysylalanyltyrosylalanylasparaginylvalylserylseryllysylcysteinylseryllysylthreonylserylphenylalanyllysylvalylglutamylasparaginylleucylthreonylglutamylglycylalanylisoleucyltyrosyltyrosylphenylalanylarginylvalylmethionylalanylglutamylasparaginylglutamylphenylalanylglycylvalylglycylvalylprolylvalylglutamylthreonylvalylaspartylalanylvalyllysylalanylalanylglutamylprolylprolylserylprolylprolylglycyllysylvalylthreonylleucylthreonylaspartylvalylserylglutaminylthreonylserylalanylserylleucylmethionyltryptophylglutamyllysylprolylglutamylhistidylaspartylglycylglycylserylarginylvalylleucylglycyltyrosylvalylvalylglutamylmethionylglutaminylprolyllysylglycylthreonylglutamyllysyltryptophylserylisoleucylvalylalanylglutamylseryllysylvalylcysteinylasparaginylalanylvalylvalylthreonylglycylleucylserylserylglycylglutaminylglutamyltyrosylglutaminylphenylalanylarginylvalyllysylalanyltyrosylasparaginylglutamyllysylglycyllysylserylaspartylprolylarginylvalylleucylglycylvalylprolylvalylisoleucylalanyllysylaspartylleucylthreonylisoleucylglutaminylprolylserylleucyllysylleucylprolylphenylalanylasparaginylthreonyltyrosylserylisoleucylglutaminylalanylglycylglutamylaspartylleucyllysylisoleucylglutamylisoleucylprolylvalylisoleucylglycylarginylprolylarginylprolylasparaginylisoleucylseryltryptophylvalyllysylaspartylglycylglutamylprolylleucyllysylglutaminylthreonylthreonylarginylvalylasparaginylvalylglutamylglutamylthreonylalanylthreonylserylthreonylvalylleucylhistidylisoleucyllysylglutamylglycylasparaginyllysylaspartylaspartylphenylalanylglycyllysyltyrosylthreonylvalylthreonylalanylthreonylasparaginylserylalanylglycylthreonylalanylthreonylglutamylasparaginylleucylserylvalylisoleucylvalylleucylglutamyllysylprolylglycylprolylprolylvalylglycylprolylvalylarginylphenylalanylaspartylglutamylvalylserylalanylaspartylphenylalanylvalylvalylisoleucylseryltryptophylglutamylprolylprolylalanyltyrosylthreonylglycylglycylcysteinylglutaminylisoleucylserylasparaginyltyrosylisoleucylvalylglutamyllysylarginylaspartylthreonylthreonylthreonylthreonylthreonyltryptophylhistidylmethionylvalylserylalanylthreonylvalylalanylarginylthreonylthreonylisoleucyllysylisoleucylthreonyllysylleucyllysylthreonylglycylthreonylglutamyltyrosylglutaminylphenylalanylarginylisoleucylphenylalanylalanylglutamylasparaginylarginyltyrosylglycyllysylserylalanylprolylleucylaspartylseryllysylalanylvalylisoleucylvalylglutaminyltyrosylprolylphenylalanyllysylglutamylprolylglycylprolylprolylglycylthreonylprolylphenylalanylvalylthreonylserylisoleucylseryllysylaspartylglutaminylmethionylleucylvalylglutaminyltryptophylhistidylglutamylprolylvalylasparaginylaspartylglycylglycylthreonyllysylisoleucylisoleucylglycyltyrosylhistidylleucylglutamylglutaminyllysylglutamyllysylasparaginylserylisoleucylleucyltryptophylvalyllysylleucylasparaginyllysylthreonylprolylisoleucylglutaminylaspartylthreonyllysylphenylalanyllysylthreonylthreonylglycylleucylaspartylglutamylglycylleucylglutamyltyrosylglutamylphenylalanyllysylvalylserylalanylglutamylasparaginylisoleucylvalylglycylisoleucylglycyllysylprolylseryllysylvalylserylglutamylcysteinylphenylalanylvalylalanylarginylaspartylprolylcysteinylaspartylprolylprolylglycylarginylprolylglutamylalanylisoleucylvalylisoleucylthreonylarginylasparaginylasparaginylvalylthreonylleucyllysyltryptophyllysyllysylprolylalanyltyrosylaspartylglycylglycylseryllysylisoleucylthreonylglycyltyrosylisoleucylvalylglutamyllysyllysylaspartylleucylprolylaspartylglycylarginyltryptophylmethionyllysylalanylserylphenylalanylthreonylasparaginylvalylleucylglutamylthreonylglutamylphenylalanylthreonylvalylserylglycylleucylvalylglutamylaspartylglutaminylarginyltyrosylglutamylphenylalanylarginylvalylisoleucylalanylarginylasparaginylalanylalanylglycylasparaginylphenylalanylserylglutamylprolylserylaspartylserylserylglycylalanylisoleucylthreonylalanylarginylaspartylglutamylisoleucylaspartylalanylprolylasparaginylalanylserylleucylaspartylprolyllysyltyrosyllysylaspartylvalylisoleucylvalylvalylhistidylalanylglycylglutamylthreonylphenylalanylvalylleucylglutamylalanylaspartylisoleucylarginylglycyllysylprolylisoleucylprolylaspartylvalylvalyltryptophylseryllysylaspartylglycyllysylglutamylleucylglutamylglutamylthreonylalanylalanylarginylmethionylglutamylisoleucyllysylserylthreonylisoleucylglutaminyllysylthreonylthreonylleucylvalylvalyllysylaspartylcysteinylisoleucylarginylthreonylaspartylglycylglycylglutaminyltyrosylisoleucylleucyllysylleucylserylasparaginylvalylglycylglycylthreonyllysylserylisoleucylprolylisoleucylthreonylvalyllysylvalylleucylaspartylarginylprolylglycylserylprolylglutamylglycylprolylleucyllysylvalylthreonylglycylvalylthreonylalanylglutamyllysylcysteinyltyrosylleucylalanyltryptophylasparaginylprolylprolylleucylglutaminylaspartylglycylglycylalanylasparaginylisoleucylserylhistidyltyrosylisoleucylisoleucylglutamyllysylarginylglutamylthreonylserylarginylleucylseryltryptophylthreonylglutaminylvalylserylthreonylglutamylvalylglutaminylalanylleucylasparaginyltyrosyllysylvalylthreonyllysylleucylleucylprolylglycylasparaginylglutamyltyrosylisoleucylphenylalanylarginylvalylmethionylalanylvalylasparaginyllysyltyrosylglycylisoleucylglycylglutamylprolylleucylglutamylserylglycylprolylvalylthreonylalanylcysteinylasparaginylprolyltyrosyllysylprolylprolylglycylprolylprolylserylthreonylprolylglutamylvalylserylalanylisoleucylthreonyllysylaspartylserylmethionylvalylvalylthreonyltryptophylalanylarginylprolylvalylaspartylaspartylglycylglycylthreonylglutamylisoleucylglutamylglycyltyrosylisoleucylleucylglutamyllysylarginylaspartyllysylglutamylglycylvalylarginyltryptophylthreonyllysylcysteinylasparaginyllysyllysylthreonylleucylthreonylaspartylleucylarginylleucylarginylvalylthreonylglycylleucylthreonylglutamylglycylhistidylseryltyrosylglutamylphenylalanylarginylvalylalanylalanylglutamylasparaginylalanylalanylglycylvalylglycylglutamylprolylserylglutamylprolylserylvalylphenylalanyltyrosylarginylalanylcysteinylaspartylalanylleucyltyrosylprolylprolylglycylprolylprolylserylasparaginylprolyllysylvalylthreonylaspartylthreonylserylarginylserylserylvalylserylleucylalanyltryptophylseryllysylprolylisoleucyltyrosylaspartylglycylglycylalanylprolylvalyllysylglycyltyrosylvalylvalylglutamylvalyllysylglutamylalanylalanylalanylaspartylglutamyltryptophylthreonylthreonylcysteinylthreonylprolylprolylthreonylglycylleucylglutaminylglycyllysylglutaminylphenylalanylthreonylvalylthreonyllysylleucyllysylglutamylasparaginylthreonylglutamyltyrosylasparaginylphenylalanylarginylisoleucylcysteinylalanylisoleucylasparaginylserylglutamylglycylvalylglycylglutamylprolylalanylthreonylleucylprolylglycylserylvalylvalylalanylglutaminylglutamylarginylisoleucylglutamylprolylprolylglutamylisoleucylglutamylleucylaspartylalanylaspartylleucylarginyllysylvalylvalylvalylleucylarginylalanylserylalanylthreonylleucylarginylleucylphenylalanylvalylthreonylisoleucyllysylglycylarginylprolylglutamylprolylglutamylvalyllysyltryptophylglutamyllysylalanylglutamylglycylisoleucylleucylthreonylaspartylarginylalanylglutaminylisoleucylglutamylvalylthreonylserylserylphenylalanylthreonylmethionylleucylvalylisoleucylaspartylasparaginylvalylthreonylarginylphenylalanylaspartylserylglycylarginyltyrosylasparaginylleucylthreonylleucylglutamylasparaginylasparaginylserylglycylseryllysylthreonylalanylphenylalanylvalylasparaginylvalylarginylvalylleucylaspartylserylprolylserylalanylprolylvalylasparaginylleucylthreonylisoleucylarginylglutamylvalyllysyllysylaspartylserylvalylthreonylleucylseryltryptophylglutamylprolylprolylleucylisoleucylaspartylglycylglycylalanyllysylisoleucylthreonylasparaginyltyrosylisoleucylvalylglutamyllysylarginylglutamylthreonylthreonylarginyllysylalanyltyrosylalanylthreonylisoleucylthreonylasparaginylasparaginylcysteinylthreonyllysylthreonylthreonylphenylalanylarginylisoleucylglutamylasparaginylleucylglutaminylglutamylglycylcysteinylseryltyrosyltyrosylphenylalanylarginylvalylleucylalanylserylasparaginylglutamyltyrosylglycylisoleucylglycylleucylprolylalanylglutamylthreonylthreonylglutamylprolylvalyllysylvalylserylglutamylprolylprolylleucylprolylprolylglycylarginylvalylthreonylleucylvalylaspartylvalylthreonylarginylasparaginylthreonylalanylthreonylisoleucyllysyltryptophylglutamyllysylprolylglutamylserylaspartylglycylglycylseryllysylisoleucylthreonylglycyltyrosylvalylvalylglutamylmethionylglutaminylthreonyllysylglycylserylglutamyllysyltryptophylserylthreonylcysteinylthreonylglutaminylvalyllysylthreonylleucylglutamylalanylthreonylisoleucylserylglycylleucylthreonylalanylglycylglutamylglutamyltyrosylvalylphenylalanylarginylvalylalanylalanylvalylasparaginylglutamyllysylglycylarginylserylaspartylprolylarginylglutaminylleucylglycylvalylprolylvalylisoleucylalanylarginylaspartylisoleucylglutamylisoleucyllysylprolylserylvalylglutamylleucylprolylphenylalanylhistidylthreonylphenylalanylasparaginylvalyllysylalanylarginylglutamylglutaminylleucyllysylisoleucylaspartylvalylprolylphenylalanyllysylglycylarginylprolylglutaminylalanylthreonylvalylasparaginyltryptophylarginyllysylaspartylglycylglutaminylthreonylleucyllysylglutamylthreonylthreonylarginylvalylasparaginylvalylserylserylseryllysylthreonylvalylthreonylserylleucylserylisoleucyllysylglutamylalanylseryllysylglutamylaspartylvalylglycylthreonyltyrosylglutamylleucylcysteinylvalylserylasparaginylserylalanylglycylserylisoleucylthreonylvalylprolylisoleucylthreonylisoleucylisoleucylvalylleucylaspartylarginylprolylglycylprolylprolylglycylprolylisoleucylarginylisoleucylaspartylglutamylvalylserylcysteinylaspartylserylisoleucylthreonylisoleucylseryltryptophylasparaginylprolylprolylglutamyltyrosylaspartylglycylglycylcysteinylglutaminylisoleucylserylasparaginyltyrosylisoleucylvalylglutamyllysyllysylglutamylthreonylthreonylserylthreonylthreonyltryptophylhistidylisoleucylvalylserylglutaminylalanylvalylalanylarginylthreonylserylisoleucyllysylisoleucylvalylarginylleucylthreonylthreonylglycylserylglutamyltyrosylglutaminylphenylalanylarginylvalylcysteinylalanylglutamylasparaginylarginyltyrosylglycyllysylserylseryltyrosylserylglutamylserylserylalanylvalylvalylalanylglutamyltyrosylprolylphenylalanylserylprolylprolylglycylprolylprolylglycylthreonylprolyllysylvalylvalylhistidylalanylthreonyllysylserylthreonylmethionylleucylvalylthreonyltryptophylglutaminylvalylprolylvalylasparaginylaspartylglycylglycylserylarginylvalylisoleucylglycyltyrosylhistidylleucylglutamyltyrosyllysylglutamylarginylserylserylisoleucylleucyltryptophylseryllysylalanylasparaginyllysylisoleucylleucylisoleucylalanylaspartylthreonylglutaminylvalyllysylvalylserylglycylleucylaspartylglutamylglycylleucylmethionyltyrosylglutamyltyrosylarginylvalyltyrosylalanylglutamylasparaginylisoleucylalanylglycylisoleucylglycyllysylcysteinylseryllysylserylcysteinylglutamylprolylvalylprolylalanylarginylaspartylprolylcysteinylaspartylprolylprolylglycylglutaminylprolylglutamylvalylthreonylasparaginylisoleucylthreonylarginyllysylserylvalylserylleucyllysyltryptophylseryllysylprolylhistidyltyrosylaspartylglycylglycylalanyllysylisoleucylthreonylglycyltyrosylisoleucylvalylglutamylarginylarginylglutamylleucylprolylaspartylglycylarginyltryptophylleucyllysylcysteinylasparaginyltyrosylthreonylasparaginylisoleucylglutaminylglutamylthreonyltyrosylphenylalanylglutamylvalylthreonylglutamylleucylthreonylglutamylaspartylglutaminylarginyltyrosylglutamylphenylalanylarginylvalylphenylalanylalanylarginylasparaginylalanylalanylaspartylserylvalylserylglutamylprolylserylglutamylserylthreonylglycylprolylisoleucylisoleucylvalyllysylaspartylaspartylvalylglutamylprolylprolylarginylvalylmethionylmethionylaspartylvalyllysylphenylalanylarginylaspartylvalylisoleucylvalylvalyllysylalanylglycylglutamylvalylleucyllysylisoleucylasparaginylalanylaspartylisoleucylalanylglycylarginylprolylleucylprolylvalylisoleucylseryltryptophylalanyllysylaspartylglycylisoleucylglutamylisoleucylglutamylglutamylarginylalanylarginylthreonylglutamylisoleucylisoleucylserylthreonylaspartylasparaginylhistidylthreonylleucylleucylthreonylvalyllysylaspartylcysteinylisoleucylarginylarginylaspartylthreonylglycylglutaminyltyrosylvalylleucylthreonylleucyllysylasparaginylvalylalanylglycylthreonylarginylserylvalylalanylvalylasparaginylcysteinyllysylvalylleucylaspartyllysylprolylglycylprolylprolylalanylglycylprolylleucylglutamylisoleucylasparaginylglycylleucylthreonylalanylglutamyllysylcysteinylserylleucylseryltryptophylglycylarginylprolylglutaminylglutamylaspartylglycylglycylalanylaspartylisoleucylaspartyltyrosyltyrosylhistidylarginyllysyllysylarginylglutamylthreonylserylhistidylleucylalanyltryptophylthreonylisoleucylcysteinylglutamylglycylglutamylleucylglutaminylmethionylthreonylserylcysteinyllysylvalylthreonyllysylleucylleucyllysylglycylasparaginylglutamyltyrosylisoleucylphenylalanylarginylvalylthreonylglycylvalylasparaginyllysyltyrosylglycylvalylglycylglutamylprolylleucylglutamylserylvalylalanylisoleucyllysylalanylleucylaspartylprolylphenylalanylthreonylvalylprolylserylprolylprolylthreonylserylleucylglutamylisoleucylthreonylserylvalylthreonyllysylglutamylserylmethionylthreonylleucylcysteinyltryptophylserylarginylprolylglutamylserylaspartylglycylglycylserylglutamylisoleucylserylglycyltyrosylisoleucylisoleucylglutamylarginylarginylglutamyllysylasparaginylserylleucylarginyltryptophylvalylarginylvalylasparaginyllysyllysylprolylvalyltyrosylaspartylleucylarginylvalyllysylserylthreonylglycylleucylarginylglutamylglycylcysteinylglutamyltyrosylglutamyltyrosylarginylvalyltyrosylalanylglutamylasparaginylalanylalanylglycylleucylserylleucylprolylserylglutamylthreonylserylprolylleucylisoleucylarginylalanylglutamylaspartylprolylvalylphenylalanylleucylprolylserylprolylprolylseryllysylprolyllysylisoleucylvalylaspartylserylglycyllysylthreonylthreonylisoleucylthreonylisoleucylalanyltryptophylvalyllysylprolylleucylphenylalanylaspartylglycylglycylalanylprolylisoleucylthreonylglycyltyrosylthreonylvalylglutamyltyrosyllysyllysylserylaspartylaspartylthreonylaspartyltryptophyllysylthreonylserylisoleucylglutaminylserylleucylarginylglycylthreonylglutamyltyrosylthreonylisoleucylserylglycylleucylthreonylthreonylglycylalanylglutamyltyrosylvalylphenylalanylarginylvalyllysylserylvalylasparaginyllysylvalylglycylalanylserylaspartylprolylserylaspartylserylserylaspartylprolylglutaminylisoleucylalanyllysylglutamylarginylglutamylglutamylglutamylprolylleucylphenylalanylaspartylisoleucylaspartylserylglutamylmethionylarginyllysylthreonylleucylisoleucylvalyllysylalanylglycylalanylserylphenylalanylthreonylmethionylthreonylvalylprolylphenylalanylarginylglycylarginylprolylvalylprolylasparaginylvalylleucyltryptophylseryllysylprolylaspartylthreonylaspartylleucylarginylthreonylarginylalanyltyrosylvalylaspartylthreonylthreonylaspartylserylarginylthreonylserylleucylthreonylisoleucylglutamylasparaginylalanylasparaginylarginylasparaginylaspartylserylglycyllysyltyrosylthreonylleucylthreonylisoleucylglutaminylasparaginylvalylleucylserylalanylalanylserylleucylthreonylleucylvalylvalyllysylvalylleucylaspartylthreonylprolylglycylprolylprolylthreonylasparaginylisoleucylthreonylvalylglutaminylaspartylvalylthreonyllysylglutamylserylalanylvalylleucylseryltryptophylaspartylvalylprolylglutamylasparaginylaspartylglycylglycylalanylprolylvalyllysylasparaginyltyrosylhistidylisoleucylglutamyllysylarginylglutamylalanylseryllysyllysylalanyltryptophylvalylserylvalylthreonylasparaginylasparaginylcysteinylasparaginylarginylleucylseryltyrosyllysylvalylthreonylasparaginylleucylglutaminylglutamylglycylalanylisoleucyltyrosyltyrosylphenylalanylarginylvalylserylglycylglutamylasparaginylglutamylphenylalanylglycylvalylglycylisoleucylprolylalanylglutamylthreonyllysylglutamylglycylvalyllysylisoleucylthreonylglutamyllysylprolylserylprolylprolylglutamyllysylleucylglycylvalylthreonylserylisoleucylseryllysylaspartylserylvalylserylleucylthreonyltryptophylleucyllysylprolylglutamylhistidylaspartylglycylglycylserylarginylisoleucylvalylhistidyltyrosylvalylvalylglutamylalanylleucylglutamyllysylglycylglutaminyllysylasparaginyltryptophylvalyllysylcysteinylalanylvalylalanyllysylserylthreonylhistidylhistidylvalylvalylserylglycylleucylarginylglutamylasparaginylserylglutamyltyrosylphenylalanylphenylalanylarginylvalylphenylalanylalanylglutamylasparaginylglutaminylalanylglycylleucylserylaspartylprolylarginylglutamylleucylleucylleucylprolylvalylleucylisoleucyllysylglutamylglutaminylleucylglutamylprolylprolylglutamylisoleucylaspartylmethionyllysylasparaginylphenylalanylprolylserylhistidylthreonylvalyltyrosylvalylarginylalanylglycylserylasparaginylleucyllysylvalylaspartylisoleucylprolylisoleucylserylglycyllysylprolylleucylprolyllysylvalylthreonylleucylserylarginylaspartylglycylvalylprolylleucyllysylalanylthreonylmethionylarginylphenylalanylasparaginylthreonylglutamylisoleucylthreonylalanylglutamylasparaginylleucylthreonylisoleucylasparaginylleucyllysylglutamylserylvalylthreonylalanylaspartylalanylglycylarginyltyrosylglutamylisoleucylthreonylalanylalanylasparaginylserylserylglycylthreonylthreonyllysylalanylphenylalanylisoleucylasparaginylisoleucylvalylvalylleucylaspartylarginylprolylglycylprolylprolylthreonylglycylprolylvalylvalylisoleucylserylaspartylisoleucylthreonylglutamylglutamylserylvalylthreonylleucyllysyltryptophylglutamylprolylprolyllysyltyrosylaspartylglycylglycylserylglutaminylvalylthreonylasparaginyltyrosylisoleucylleucylleucyllysylarginylglutamylthreonylserylthreonylalanylvalyltryptophylthreonylglutamylvalylserylalanylthreonylvalylalanylarginylthreonylmethionylmethionyllysylvalylmethionyllysylleucylthreonylthreonylglycylglutamylglutamyltyrosylglutaminylphenylalanylarginylisoleucyllysylalanylglutamylasparaginylarginylphenylalanylglycylisoleucylserylaspartylhistidylisoleucylaspartylserylalanylcysteinylvalylthreonylvalyllysylleucylprolyltyrosylthreonylthreonylprolylglycylprolylprolylserylthreonylprolyltryptophylvalylthreonylasparaginylvalylthreonylarginylglutamylserylisoleucylthreonylvalylglycyltryptophylhistidylglutamylprolylvalylserylasparaginylglycylglycylserylalanylvalylvalylglycyltyrosylhistidylleucylglutamylmethionyllysylaspartylarginylasparaginylserylisoleucylleucyltryptophylglutaminyllysylalanylasparaginyllysylleucylvalylisoleucylarginylthreonylthreonylhistidylphenylalanyllysylvalylthreonylthreonylisoleucylserylalanylglycylleucylisoleucyltyrosylglutamylphenylalanylarginylvalyltyrosylalanylglutamylasparaginylalanylalanylglycylvalylglycyllysylprolylserylhistidylprolylserylglutamylprolylvalylleucylalanylisoleucylaspartylalanylcysteinylglutamylprolylprolylarginylasparaginylvalylarginylisoleucylthreonylaspartylisoleucylseryllysylasparaginylserylvalylserylleucylseryltryptophylglutaminylglutaminylprolylalanylphenylalanylaspartylglycylglycylseryllysylisoleucylthreonylglycyltyrosylisoleucylvalylglutamylarginylarginylaspartylleucylprolylaspartylglycylarginyltryptophylthreonyllysylalanylserylphenylalanylthreonylasparaginylvalylthreonylglutamylthreonylglutaminylphenylalanylthreonylisoleucylserylglycylleucylthreonylglutaminylasparaginylserylglutaminyltyrosylglutamylphenylalanylarginylvalylphenylalanylalanylarginylasparaginylalanylvalylglycylserylisoleucylserylasparaginylprolylserylglutamylvalylvalylglycylprolylisoleucylthreonylcysteinylisoleucylaspartylseryltyrosylglycylglycylprolylvalylisoleucylaspartylleucylprolylleucylglutamyltyrosylthreonylglutamylvalylvalyllysyltyrosylarginylalanylglycylthreonylserylvalyllysylleucylarginylalanylglycylisoleucylserylglycyllysylprolylalanylprolylthreonylisoleucylglutamyltryptophyltyrosyllysylaspartylaspartyllysylglutamylleucylglutaminylthreonylasparaginylalanylleucylvalylcysteinylvalylglutamylasparaginylthreonylthreonylaspartylleucylalanylserylisoleucylleucylisoleucyllysylaspartylalanylaspartylarginylleucylasparaginylserylglycylcysteinyltyrosylglutamylleucyllysylleucylarginylasparaginylalanylmethionylalanylserylalanylserylalanylthreonylisoleucylarginylvalylglutaminylisoleucylleucylaspartyllysylprolylglycylprolylprolylglycylglycylprolylisoleucylglutamylphenylalanyllysylthreonylvalylthreonylalanylglutamyllysylisoleucylthreonylleucylleucyltryptophylarginylprolylprolylalanylaspartylaspartylglycylglycylalanyllysylisoleucylthreonylhistidyltyrosylisoleucylvalylglutamyllysylarginylglutamylthreonylserylarginylvalylvalyltryptophylserylmethionylvalylserylglutamylhistidylleucylglutamylglutamylcysteinylisoleucylisoleucylthreonylthreonylthreonyllysylisoleucylisoleucyllysylglycylasparaginylglutamyltyrosylisoleucylphenylalanylarginylvalylarginylalanylvalylasparaginyllysyltyrosylglycylisoleucylglycylglutamylprolylleucylglutamylserylaspartylserylvalylvalylalanyllysylasparaginylalanylphenylalanylvalylthreonylprolylglycylprolylprolylglycylisoleucylprolylglutamylvalylthreonyllysylisoleucylthreonyllysylasparaginylserylmethionylthreonylvalylvalyltryptophylserylarginylprolylisoleucylalanylaspartylglycylglycylserylaspartylisoleucylserylglycyltyrosylphenylalanylleucylglutamyllysylarginylaspartyllysyllysylserylleucylglycyltryptophylphenylalanyllysylvalylleucyllysylglutamylthreonylisoleucylarginylaspartylthreonylarginylglutaminyllysylvalylthreonylglycylleucylthreonylglutamylasparaginylserylaspartyltyrosylglutaminyltyrosylarginylvalylcysteinylalanylvalylasparaginylalanylalanylglycylglutaminylglycylprolylphenylalanylserylglutamylprolylserylglutamylphenylalanyltyrosyllysylalanylalanylaspartylprolylisoleucylaspartylprolylprolylglycylprolylprolylalanyllysylisoleucylarginylisoleucylalanylaspartylserylthreonyllysylserylserylisoleucylthreonylleucylglycyltryptophylseryllysylprolylvalyltyrosylaspartylglycylglycylserylalanylvalylthreonylglycyltyrosylvalylvalylglutamylisoleucylarginylglutaminylglycylglutamylglutamylglutamylglutamyltryptophylthreonylthreonylvalylserylthreonyllysylglycylglutamylvalylarginylthreonylthreonylglutamyltyrosylvalylvalylserylasparaginylleucyllysylprolylglycylvalylasparaginyltyrosyltyrosylphenylalanylarginylvalylserylalanylvalylasparaginylcysteinylalanylglycylglutaminylglycylglutamylprolylisoleucylglutamylmethionylasparaginylglutamylprolylvalylglutaminylalanyllysylaspartylisoleucylleucylglutamylalanylprolylglutamylisoleucylaspartylleucylaspartylvalylalanylleucylarginylthreonylserylvalylisoleucylalanyllysylalanylglycylglutamylaspartylvalylglutaminylvalylleucylisoleucylprolylphenylalanyllysylglycylarginylprolylprolylprolylthreonylvalylthreonyltryptophylarginyllysylaspartylglutamyllysylasparaginylleucylglycylserylaspartylalanylarginyltyrosylserylisoleucylglutamylasparaginylthreonylaspartylserylserylserylleucylleucylthreonylisoleucylprolylglutaminylvalylthreonylarginylasparaginylaspartylthreonylglycyllysyltyrosylisoleucylleucylthreonylisoleucylglutamylasparaginylglycylvalylglycylglutamylprolyllysylserylserylthreonylvalylserylvalyllysylvalylleucylaspartylthreonylprolylalanylalanylcysteinylglutaminyllysylleucylglutaminylvalyllysylhistidylvalylserylarginylglycylthreonylvalylthreonylleucylleucyltryptophylaspartylprolylprolylleucylisoleucylaspartylglycylglycylserylprolylisoleucylisoleucylasparaginyltyrosylvalylisoleucylglutamyllysylarginylaspartylalanylthreonyllysylarginylthreonyltryptophylserylvalylvalylserylhistidyllysylcysteinylserylserylthreonylserylphenylalanyllysylleucylisoleucylaspartylleucylserylglutamyllysylthreonylprolylphenylalanylphenylalanylphenylalanylarginylvalylleucylalanylglutamylasparaginylglutamylisoleucylglycylisoleucylglycylglutamylprolylcysteinylglutamylthreonylthreonylglutamylprolylvalyllysylalanylalanylglutamylvalylprolylalanylprolylisoleucylarginylaspartylleucylserylmethionyllysylaspartylserylthreonyllysylthreonylserylvalylisoleucylleucylseryltryptophylthreonyllysylprolylaspartylphenylalanylaspartylglycylglycylserylvalylisoleucylthreonylglutamyltyrosylvalylvalylglutamylarginyllysylglycyllysylglycylglutamylglutaminylthreonyltryptophylserylhistidylalanylglycylisoleucylseryllysylthreonylcysteinylglutamylisoleucylglutamylvalylserylglutaminylleucyllysylglutamylglutaminylserylvalylleucylglutamylphenylalanylarginylvalylphenylalanylalanyllysylasparaginylglutamyllysylglycylleucylserylaspartylprolylvalylthreonylisoleucylglycylprolylisoleucylthreonylvalyllysylglutamylleucylisoleucylisoleucylthreonylprolylglutamylvalylaspartylleucylserylaspartylisoleucylprolylglycylalanylglutaminylvalylthreonylvalylarginylisoleucylglycylhistidylasparaginylvalylhistidylleucylglutamylleucylprolyltyrosyllysylglycyllysylprolyllysylprolylserylisoleucylseryltryptophylleucyllysylaspartylglycylleucylprolylleucyllysylglutamylserylglutamylphenylalanylvalylarginylphenylalanylseryllysylthreonylglutamylasparaginyllysylisoleucylthreonylleucylserylisoleucyllysylasparaginylalanyllysyllysylglutamylhistidylglycylglycyllysyltyrosylthreonylvalylisoleucylleucylaspartylasparaginylalanylvalylcysteinylarginylisoleucylalanylvalylprolylisoleucylthreonylvalylisoleucylthreonylleucylglycylprolylprolylseryllysylprolyllysylglycylprolylisoleucylarginylphenylalanylaspartylglutamylisoleucyllysylalanylaspartylserylvalylisoleucylleucylseryltryptophylaspartylvalylprolylglutamylaspartylasparaginylglycylglycylglycylglutamylisoleucylthreonylcysteinyltyrosylserylisoleucylglutamyllysylarginylglutamylthreonylserylglutaminylthreonylasparaginyltryptophyllysylmethionylvalylcysteinylserylserylvalylalanylarginylthreonylthreonylphenylalanyllysylvalylprolylasparaginylleucylvalyllysylaspartylalanylglutamyltyrosylglutaminylphenylalanylarginylvalylarginylalanylglutamylasparaginylarginyltyrosylglycylvalylserylglutaminylprolylleucylvalylserylserylisoleucylisoleucylvalylalanyllysylhistidylglutaminylphenylalanylarginylisoleucylprolylglycylprolylprolylglycyllysylprolylvalylisoleucyltyrosylasparaginylvalylthreonylserylaspartylglycylmethionylserylleucylthreonyltryptophylaspartylalanylprolylvalyltyrosylaspartylglycylglycylserylglutamylvalylthreonylglycylphenylalanylhistidylvalylglutamyllysyllysylglutamylarginylasparaginylserylisoleucylleucyltryptophylglutaminyllysylvalylasparaginylthreonylserylprolylisoleucylserylglycylarginylglutamyltyrosylarginylalanylthreonylglycylleucylvalylglutamylglycylleucylaspartyltyrosylglutaminylphenylalanylarginylvalyltyrosylalanylglutamylasparaginylserylalanylglycylleucylserylserylprolylserylaspartylprolylseryllysylphenylalanylthreonylleucylalanylvalylserylprolylvalylaspartylprolylprolylglycylthreonylprolylaspartyltyrosylisoleucylaspartylvalylthreonylarginylglutamylthreonylisoleucylthreonylleucyllysyltryptophylasparaginylprolylprolylleucylarginylaspartylglycylglycylseryllysylisoleucylvalylglycyltyrosylserylisoleucylglutamyllysylarginylglutaminylglycylasparaginylglutamylarginyltryptophylvalylarginylcysteinylasparaginylphenylalanylthreonylaspartylvalylserylglutamylcysteinylglutaminyltyrosylthreonylvalylthreonylglycylleucylserylprolylglycylaspartylarginyltyrosylglutamylphenylalanylarginylisoleucylisoleucylalanylarginylasparaginylalanylvalylglycylthreonylisoleucylserylprolylprolylserylglutaminylserylserylglycylisoleucylisoleucylmethionylthreonylarginylaspartylglutamylasparaginylvalylprolylprolylisoleucylvalylglutamylphenylalanylglycylprolylglutamyltyrosylphenylalanylaspartylglycylleucylisoleucylisoleucyllysylserylglycylglutamylserylleucylarginylisoleucyllysylalanylleucylvalylglutaminylglycylarginylprolylvalylprolylarginylvalylthreonyltryptophylphenylalanyllysylaspartylglycylvalylglutamylisoleucylglutamyllysylarginylmethionylasparaginylmethionylglutamylisoleucylthreonylasparaginylvalylleucylglycylserylthreonylserylleucylphenylalanylvalylarginylaspartylalanylthreonylarginylaspartylhistidylarginylglycylvalyltyrosylthreonylvalylglutamylalanyllysylasparaginylalanylserylglycylserylalanyllysylalanylglutamylisoleucyllysylvalyllysylvalylglutaminylaspartylthreonylprolylglycyllysylvalylvalylglycylprolylisoleucylarginylphenylalanylthreonylasparaginylisoleucylthreonylglycylglutamyllysylmethionylthreonylleucyltryptophyltryptophylaspartylalanylprolylleucylasparaginylaspartylglycylcysteinylalanylprolylisoleucylthreonylhistidyltyrosylisoleucylisoleucylglutamyllysylarginylglutamylthreonylserylarginylleucylalanyltryptophylalanylleucylisoleucylglutamylaspartyllysylcysteinylglutamylalanylglutaminylseryltyrosylthreonylalanylisoleucyllysylleucylisoleucylasparaginylglycylasparaginylglutamyltyrosylglutaminylphenylalanylarginylvalylserylalanylvalylasparaginyllysylphenylalanylglycylvalylglycylarginylprolylleucylaspartylserylaspartylprolylvalylvalylalanylglutaminylisoleucylglutaminyltyrosylthreonylvalylprolylaspartylalanylprolylglycylisoleucylprolylglutamylprolylserylasparaginylisoleucylthreonylglycylasparaginylserylisoleucylthreonylleucylthreonyltryptophylalanylarginylprolylglutamylserylaspartylglycylglycylserylglutamylisoleucylglutaminylglutaminyltyrosylisoleucylleucylglutamylarginylarginylglutamyllysyllysylserylthreonylarginyltryptophylvalyllysylvalylisoleucylseryllysylarginylprolylisoleucylserylglutamylthreonylarginylphenylalanyllysylvalylthreonylglycylleucylthreonylglutamylglycylasparaginylglutamyltyrosylglutamylphenylalanylhistidylvalylmethionylalanylglutamylasparaginylalanylalanylglycylvalylglycylprolylalanylserylglycylisoleucylserylarginylleucylisoleucyllysylcysteinylarginylglutamylprolylvalylasparaginylprolylprolylglycylprolylprolylthreonylvalylvalyllysylvalylthreonylaspartylthreonylseryllysylthreonylthreonylvalylserylleucylglutamyltryptophylseryllysylprolylvalylphenylalanylaspartylglycylglycylmethionylglutamylisoleucylisoleucylglycyltyrosylisoleucylisoleucylglutamylmethionylcysteinyllysylthreonylaspartylleucylglycylaspartyltryptophylhistidyllysylvalylasparaginylalanylglutamylalanylcysteinylvalyllysylthreonylarginyltyrosylthreonylvalylthreonylaspartylleucylglutaminylalanylglycylglutamylglutamyltyrosyllysylphenylalanylarginylvalylserylalanylisoleucylasparaginylglycylalanylglycyllysylglycylaspartylserylcysteinylglutamylvalylthreonylglycylthreonylisoleucyllysylalanylvalylaspartylarginylleucylthreonylalanylprolylglutamylleucylaspartylisoleucylaspartylalanylasparaginylphenylalanyllysylglutaminylthreonylhistidylvalylvalylarginylalanylglycylalanylserylisoleucylarginylleucylphenylalanylisoleucylalanyltyrosylglutaminylglycylarginylprolylthreonylprolylthreonylalanylvalyltryptophylseryllysylprolylaspartylserylasparaginylleucylserylleucylarginylalanylaspartylisoleucylhistidylthreonylthreonylaspartylserylphenylalanylserylthreonylleucylthreonylvalylglutamylasparaginylcysteinylasparaginylarginylasparaginylaspartylalanylglycyllysyltyrosylthreonylleucylthreonylvalylglutamylasparaginylasparaginylserylglycylseryllysylserylisoleucylthreonylphenylalanylthreonylvalyllysylvalylleucylaspartylthreonylprolylglycylprolylprolylglycylprolylisoleucylthreonylphenylalanyllysylaspartylvalylthreonylarginylglycylserylalanylthreonylleucylmethionyltryptophylaspartylalanylprolylleucylleucylaspartylglycylglycylalanylarginylisoleucylhistidylhistidyltyrosylvalylvalylglutamyllysylarginylglutamylalanylserylarginylarginylseryltryptophylglutaminylvalylisoleucylserylglutamyllysylcysteinylthreonylarginylglutaminylisoleucylphenylalanyllysylvalylasparaginylaspartylleucylalanylglutamylglycylvalylprolyltyrosyltyrosylphenylalanylarginylvalylserylalanylvalylasparaginylglutamyltyrosylglycylvalylglycylglutamylprolyltyrosylglutamylmethionylprolylglutamylprolylisoleucylvalylalanylthreonylglutamylglutaminylprolylalanylprolylprolylarginylarginylleucylaspartylvalylvalylaspartylthreonylseryllysylserylserylalanylvalylleucylalanyltryptophylleucyllysylprolylaspartylhistidylaspartylglycylglycylserylarginylisoleucylthreonylglycyltyrosylleucylleucylglutamylmethionylarginylglutaminyllysylglycylserylaspartylleucyltryptophylvalylglutamylalanylglycylhistidylthreonyllysylglutaminylleucylthreonylphenylalanylthreonylvalylglutamylarginylleucylvalylglutamyllysylthreonylglutamyltyrosylglutamylphenylalanylarginylvalyllysylalanyllysylasparaginylaspartylalanylglycyltyrosylserylglutamylprolylarginylglutamylalanylphenylalanylserylserylvalylisoleucylisoleucyllysylglutamylprolylglutaminylisoleucylglutamylprolylthreonylalanylaspartylleucylthreonylglycylisoleucylthreonylasparaginylglutaminylleucylisoleucylthreonylcysteinyllysylalanylglycylserylprolylphenylalanylthreonylisoleucylaspartylvalylprolylisoleucylserylglycylarginylprolylalanylprolyllysylvalylthreonyltryptophyllysylleucylglutamylglutamylmethionylarginylleucyllysylglutamylthreonylaspartylarginylvalylserylisoleucylthreonylthreonylthreonyllysylaspartylarginylthreonylthreonylleucylthreonylvalyllysylaspartylserylmethionylarginylglycylaspartylserylglycylarginyltyrosylphenylalanylleucylthreonylleucylglutamylasparaginylthreonylalanylglycylvalyllysylthreonylphenylalanylserylvalylthreonylvalylvalylvalylisoleucylglycylarginylprolylglycylprolylvalylthreonylglycylprolylisoleucylglutamylvalylserylserylvalylserylalanylglutamylserylcysteinylvalylleucylseryltryptophylglycylglutamylprolyllysylaspartylglycylglycylglycylthreonylglutamylisoleucylthreonylasparaginyltyrosylisoleucylvalylglutamyllysylarginylglutamylserylglycylthreonylthreonylalanyltryptophylglutaminylleucylvalylasparaginylserylserylvalyllysylarginylthreonylglutaminylisoleucyllysylvalylthreonylhistidylleucylthreonyllysyltyrosylmethionylglutamyltyrosylserylphenylalanylarginylvalylserylserylglutamylasparaginylarginylphenylalanylglycylvalylseryllysylprolylleucylglutamylserylalanylprolylisoleucylisoleucylalanylglutamylhistidylprolylphenylalanylvalylprolylprolylserylalanylprolylthreonylarginylprolylglutamylvalyltyrosylhistidylvalylserylalanylasparaginylalanylmethionylserylisoleucylarginyltryptophylglutamylglutamylprolyltyrosylhistidylaspartylglycylglycylseryllysylisoleucylisoleucylglycyltyrosyltryptophylvalylglutamyllysyllysylglutamylarginylasparaginylthreonylisoleucylleucyltryptophylvalyllysylglutamylasparaginyllysylvalylprolylcysteinylleucylglutamylcysteinylasparaginyltyrosyllysylvalylthreonylglycylleucylvalylglutamylglycylleucylglutamyltyrosylglutaminylphenylalanylarginylthreonyltyrosylalanylleucylasparaginylalanylalanylglycylvalylseryllysylalanylserylglutamylalanylserylarginylprolylisoleucylmethionylalanylglutaminylasparaginylprolylvalylaspartylalanylprolylglycylarginylprolylglutamylvalylthreonylaspartylvalylthreonylarginylserylthreonylvalylserylleucylisoleucyltryptophylserylalanylprolylalanyltyrosylaspartylglycylglycylseryllysylvalylvalylglycyltyrosylisoleucylisoleucylglutamylarginyllysylprolylvalylserylglutamylvalylglycylaspartylglycylarginyltryptophylleucyllysylcysteinylasparaginyltyrosylthreonylisoleucylvalylserylaspartylasparaginylphenylalanylphenylalanylthreonylvalylthreonylalanylleucylserylglutamylglycylaspartylthreonyltyrosylglutamylphenylalanylarginylvalylleucylalanyllysylasparaginylalanylalanylglycylvalylisoleucylseryllysylglycylserylglutamylserylthreonylglycylprolylvalylthreonylcysteinylarginylaspartylglutamyltyrosylalanylprolylprolyllysylalanylglutamylleucylaspartylalanylarginylleucylhistidylglycylaspartylleucylvalylthreonylisoleucylarginylalanylglycylserylaspartylleucylvalylleucylaspartylalanylalanylvalylglycylglycyllysylprolylglutamylprolyllysylisoleucylisoleucyltryptophylthreonyllysylglycylaspartyllysylglutamylleucylaspartylleucylcysteinylglutamyllysylvalylserylleucylglutaminyltyrosylthreonylglycyllysylarginylalanylthreonylalanylvalylisoleucyllysylphenylalanylcysteinylaspartylarginylserylaspartylserylglycyllysyltyrosylthreonylleucylthreonylvalyllysylasparaginylalanylserylglycylthreonyllysylalanylvalylserylvalylmethionylvalyllysylvalylleucylaspartylserylprolylglycylprolylcysteinylglycyllysylleucylthreonylvalylserylarginylvalylthreonylglutaminylglutamyllysylcysteinylthreonylleucylalanyltryptophylserylleucylprolylglutaminylglutamylaspartylglycylglycylalanylglutamylisoleucylthreonylhistidyltyrosylisoleucylvalylglutamylarginylarginylglutamylthreonylserylarginylleucylasparaginyltryptophylvalylisoleucylvalylglutamylglycylglutamylcysteinylprolylthreonylleucylseryltyrosylvalylvalylthreonylarginylleucylisoleucyllysylasparaginylasparaginylglutamyltyrosylisoleucylphenylalanylarginylvalylarginylalanylvalylasparaginyllysyltyrosylglycylprolylglycylvalylprolylvalylglutamylserylglutamylprolylisoleucylvalylalanylarginylasparaginylserylphenylalanylthreonylisoleucylprolylserylprolylprolylglycylisoleucylprolylglutamylglutamylvalylglycylthreonylglycyllysylglutamylhistidylisoleucylisoleucylisoleucylglutaminyltryptophylthreonyllysylprolylglutamylserylaspartylglycylglycylasparaginylglutamylisoleucylserylasparaginyltyrosylleucylvalylaspartyllysylarginylglutamyllysylglutamylserylleucylarginyltryptophylthreonylarginylvalylasparaginyllysylaspartyltyrosylvalylvalyltyrosylaspartylthreonylarginylleucyllysylvalylthreonylserylleucylmethionylglutamylglycylcysteinylaspartyltyrosylglutaminylphenylalanylarginylvalylthreonylalanylvalylasparaginylalanylalanylglycylasparaginylserylglutamylprolylserylglutamylarginylserylasparaginylphenylalanylisoleucylserylcysteinylarginylglutamylprolylseryltyrosylthreonylprolylglycylprolylprolylserylalanylprolylarginylvalylvalylaspartylthreonylthreonyllysylhistidylserylisoleucylserylleucylalanyltryptophylthreonyllysylprolylmethionyltyrosylaspartylglycylglycylthreonylaspartylisoleucylvalylglycyltyrosylvalylleucylglutamylmethionylglutaminylglutamyllysylaspartylthreonylaspartylglutaminyltryptophyltyrosylarginylvalylhistidylthreonylasparaginylalanylthreonylisoleucylarginylasparaginylthreonylglutamylphenylalanylthreonylvalylprolylaspartylleucyllysylmethionylglycylglutaminyllysyltyrosylserylphenylalanylarginylvalylalanylalanylvalylasparaginylvalyllysylglycylmethionylserylglutamyltyrosylserylglutamylserylisoleucylalanylglutamylisoleucylglutamylprolylvalylglutamylarginylisoleucylglutamylisoleucylprolylaspartylleucylglutamylleucylalanylaspartylaspartylleucyllysyllysylthreonylvalylthreonylisoleucylarginylalanylglycylalanylserylleucylarginylleucylmethionylvalylserylvalylserylglycylarginylprolylprolylprolylvalylisoleucylthreonyltryptophylseryllysylglutaminylglycylisoleucylaspartylleucylalanylserylarginylalanylisoleucylisoleucylaspartylthreonylthreonylglutamylseryltyrosylserylleucylleucylisoleucylvalylaspartyllysylvalylasparaginylarginyltyrosylaspartylalanylglycyllysyltyrosylthreonylisoleucylglutamylalanylglutamylasparaginylglutaminylserylglycyllysyllysylserylalanylthreonylvalylleucylvalyllysylvalyltyrosylaspartylthreonylprolylglycylprolylcysteinylprolylserylvalyllysylvalyllysylglutamylvalylserylarginylaspartylserylvalylthreonylisoleucylthreonyltryptophylglutamylisoleucylprolylthreonylisoleucylaspartylglycylglycylalanylprolylisoleucylasparaginylasparaginyltyrosylisoleucylvalylglutamyllysylarginylglutamylalanylalanylmethionylarginylalanylphenylalanyllysylthreonylvalylthreonylthreonyllysylcysteinylseryllysylthreonylleucyltyrosylarginylisoleucylserylglycylleucylvalylglutamylglycylthreonylmethionylhistidyltyrosylphenylalanylarginylvalylleucylprolylglutamylasparaginylisoleucyltyrosylglycylisoleucylglycylglutamylprolylcysteinylglutamylthreonylserylaspartylalanylvalylleucylvalylserylglutamylvalylprolylleucylvalylprolylalanyllysylleucylglutamylvalylvalylaspartylvalylthreonyllysylserylthreonylvalylthreonylleucylalanyltryptophylglutamyllysylprolylleucyltyrosylaspartylglycylglycylserylarginylleucylthreonylglycyltyrosylvalylleucylglutamylalanylcysteinyllysylalanylglycylthreonylglutamylarginyltryptophylmethionyllysylvalylvalylthreonylleucyllysylprolylthreonylvalylleucylglutamylhistidylthreonylvalylthreonylserylleucylasparaginylglutamylglycylglutamylglutaminyltyrosylleucylphenylalanylarginylisoleucylarginylalanylglutaminylasparaginylglutamyllysylglycylvalylserylglutamylprolylarginylglutamylthreonylvalylthreonylalanylvalylthreonylvalylglutaminylaspartylleucylarginylvalylleucylprolylthreonylisoleucylaspartylleucylserylthreonylmethionylprolylglutaminyllysylthreonylisoleucylhistidylvalylprolylalanylglycylarginylprolylvalylglutamylleucylvalylisoleucylprolylisoleucylalanylglycylarginylprolylprolylprolylalanylalanylseryltryptophylphenylalanylphenylalanylalanylglycylseryllysylleucylarginylglutamylserylglutamylarginylvalylthreonylvalylglutamylthreonylhistidylthreonyllysylvalylalanyllysylleucylthreonylisoleucylarginylglutamylthreonylthreonylisoleucylarginylaspartylthreonylglycylglutamyltyrosylthreonylleucylglutamylleucyllysylasparaginylvalylthreonylglycylthreonylthreonylserylglutamylthreonylisoleucyllysylvalylisoleucylisoleucylleucylaspartyllysylprolylglycylprolylprolylthreonylglycylprolylisoleucyllysylisoleucylaspartylglutamylisoleucylaspartylalanylthreonylserylisoleucylthreonylisoleucylseryltryptophylglutamylprolylprolylglutamylleucylaspartylglycylglycylalanylprolylleucylserylglycyltyrosylvalylvalylglutamylglutaminylarginylaspartylalanylhistidylarginylprolylglycyltryptophylleucylprolylvalylserylglutamylserylvalylthreonylarginylserylthreonylphenylalanyllysylphenylalanylthreonylarginylleucylthreonylglutamylglycylasparaginylglutamyltyrosylvalylphenylalanylarginylvalylalanylalanylthreonylasparaginylarginylphenylalanylglycylisoleucylglycylseryltyrosylleucylglutaminylserylglutamylvalylisoleucylglutamylcysteinylarginylserylserylisoleucylarginylisoleucylprolylglycylprolylprolylglutamylthreonylleucylglutaminylisoleucylphenylalanylaspartylvalylserylarginylaspartylglycylmethionylthreonylleucylthreonyltryptophyltyrosylprolylprolylglutamylaspartylaspartylglycylglycylserylglutaminylvalylthreonylglycyltyrosylisoleucylvalylglutamylarginyllysylglutamylvalylarginylalanylaspartylarginyltryptophylvalylarginylvalylasparaginyllysylvalylprolylvalylthreonylmethionylthreonylarginyltyrosylarginylserylthreonylglycylleucylthreonylglutamylglycylleucylglutamyltyrosylglutamylhistidylarginylvalylthreonylalanylisoleucylasparaginylalanylarginylglycylserylglycyllysylprolylserylarginylprolylseryllysylprolylisoleucylvalylalanylmethionylaspartylprolylisoleucylalanylprolylprolylglycyllysylprolylglutaminylasparaginylprolylarginylvalylthreonylaspartylthreonylthreonylarginylthreonylserylvalylserylleucylalanyltryptophylserylvalylprolylglutamylaspartylglutamylglycylglycylseryllysylvalylthreonylglycyltyrosylleucylisoleucylglutamylmethionylglutaminyllysylvalylaspartylglutaminylhistidylglutamyltryptophylthreonyllysylcysteinylasparaginylthreonylthreonylprolylthreonyllysylisoleucylarginylglutamyltyrosylthreonylleucylthreonylhistidylleucylprolylglutaminylglycylalanylglutamyltyrosylarginylphenylalanylarginylvalylleucylalanylcysteinylasparaginylalanylglycylglycylprolylglycylglutamylprolylalanylglutamylvalylprolylglycylthreonylvalyllysylvalylthreonylglutamylmethionylleucylglutamyltyrosylprolylaspartyltyrosylglutamylleucylaspartylglutamylarginyltyrosylglutaminylglutamylglycylisoleucylphenylalanylvalylarginylglutaminylglycylglycylvalylisoleucylarginylleucylthreonylisoleucylprolylisoleucyllysylglycyllysylprolylphenylalanylprolylisoleucylcysteinyllysyltryptophylthreonyllysylglutamylglycylglutaminylaspartylisoleucylseryllysylarginylalanylmethionylisoleucylalanylthreonylserylglutamylthreonylhistidylthreonylglutamylleucylvalylisoleucyllysylglutamylalanylaspartylarginylglycylaspartylserylglycylthreonyltyrosylaspartylleucylvalylleucylglutamylasparaginyllysylcysteinylglycyllysyllysylalanylvalyltyrosylisoleucyllysylvalylarginylvalylisoleucylglycylserylprolylasparaginylserylprolylglutamylglycylprolylleucylglutamyltyrosylaspartylaspartylisoleucylglutaminylvalylarginylserylvalylarginylvalylseryltryptophylarginylprolylprolylalanylaspartylaspartylglycylglycylalanylaspartylisoleucylleucylglycyltyrosylisoleucylleucylglutamylarginylarginylglutamylvalylprolyllysylalanylalanyltryptophyltyrosylthreonylisoleucylaspartylserylarginylvalylarginylglycylthreonylserylleucylvalylvalyllysylglycylleucyllysylglutamylasparaginylvalylglutamyltyrosylhistidylphenylalanylarginylvalylserylalanylglutamylasparaginylglutaminylphenylalanylglycylisoleucylseryllysylprolylleucyllysylserylglutamylglutamylprolylvalylthreonylprolyllysylthreonylprolylleucylasparaginylprolylprolylglutamylprolylprolylserylasparaginylprolylprolylglutamylvalylleucylaspartylvalylthreonyllysylserylserylvalylserylleucylseryltryptophylserylarginylprolyllysylaspartylaspartylglycylglycylserylarginylvalylthreonylglycyltyrosyltyrosylisoleucylglutamylarginyllysylglutamylthreonylserylthreonylaspartyllysylvalylvalylarginylhistidylasparaginyllysylthreonylglutaminylisoleucylthreonylthreonylthreonylmethionyltyrosylthreonylvalylthreonylglycylleucylvalylprolylaspartylalanylglutamyltyrosylglutaminylphenylalanylarginylisoleucylisoleucylalanylglutaminylasparaginylaspartylvalylglycylleucylserylglutamylthreonylserylprolylalanylserylglutamylprolylvalylvalylcysteinyllysylaspartylprolylphenylalanylaspartyllysylprolylserylglutaminylprolylglycylglutamylleucylglutamylisoleucylleucylserylisoleucylseryllysylaspartylserylvalylthreonylleucylglutaminyltryptophylglutamyllysylprolylglutamylcysteinylaspartylglycylglycyllysylglutamylisoleucylleucylglycyltyrosyltryptophylvalylglutamyltyrosylarginylglutaminylserylglycylaspartylserylalanyltryptophyllysyllysylserylasparaginyllysylglutamylarginylisoleucyllysylaspartyllysylglutaminylphenylalanylthreonylisoleucylglycylglycylleucylleucylglutamylalanylthreonylglutamyltyrosylglutamylphenylalanylarginylvalylphenylalanylalanylglutamylasparaginylglutamylthreonylglycylleucylserylarginylprolylarginylarginylthreonylalanylmethionylserylisoleucyllysylthreonyllysylleucylthreonylserylglycylglutamylalanylprolylglycylisoleucylarginyllysylglutamylmethionyllysylaspartylvalylthreonylthreonyllysylleucylglycylglutamylalanylalanylglutaminylleucylserylcysteinylglutaminylisoleucylvalylglycylarginylprolylleucylprolylaspartylisoleucyllysyltryptophyltyrosylarginylphenylalanylglycyllysylglutamylleucylisoleucylglutaminylserylarginyllysyltyrosyllysylmethionylserylserylaspartylglycylarginylthreonylhistidylthreonylleucylthreonylvalylmethionylthreonylglutamylglutamylglutaminylglutamylaspartylglutamylglycylvalyltyrosylthreonylcysteinylisoleucylalanylthreonylasparaginylglutamylvalylglycylglutamylvalylglutamylthreonylserylseryllysylleucylleucylleucylglutaminylalanylthreonylprolylglutaminylphenylalanylhistidylprolylglycyltyrosylprolylleucyllysylglutamyllysyltyrosyltyrosylglycylalanylvalylglycylserylthreonylleucylarginylleucylhistidylvalylmethionyltyrosylisoleucylglycylarginylprolylvalylprolylalanylmethionylthreonyltryptophylphenylalanylhistidylglycylglutaminyllysylleucylleucylglutaminylasparaginylserylglutamylasparaginylisoleucylthreonylisoleucylglutamylasparaginylthreonylglutamylhistidyltyrosylthreonylhistidylleucylvalylmethionyllysylasparaginylvalylglutaminylarginyllysylthreonylhistidylalanylglycyllysyltyrosyllysylvalylglutaminylleucylserylasparaginylvalylphenylalanylglycylthreonylvalylaspartylalanylisoleucylleucylaspartylvalylglutamylisoleucylglutaminylaspartyllysylprolylaspartyllysylprolylthreonylglycylprolylisoleucylvalylisoleucylglutamylalanylleucylleucyllysylasparaginylserylalanylvalylisoleucylseryltryptophyllysylprolylprolylalanylaspartylaspartylglycylglycylseryltryptophylisoleucylthreonylasparaginyltyrosylvalylvalylglutamyllysylcysteinylglutamylalanyllysylglutamylglycylalanylglutamyltryptophylglutaminylleucylvalylserylserylalanylisoleucylserylvalylthreonylthreonylcysteinylarginylisoleucylvalylasparaginylleucylthreonylglutamylasparaginylalanylglycyltyrosyltyrosylphenylalanylarginylvalylserylalanylglutaminylasparaginylthreonylphenylalanylglycylisoleucylserylaspartylprolylleucylglutamylvalylserylserylvalylvalylisoleucylisoleucyllysylserylprolylphenylalanylglutamyllysylprolylglycylalanylprolylglycyllysylprolylthreonylisoleucylthreonylalanylvalylthreonyllysylaspartylserylcysteinylvalylvalylalanyltryptophyllysylprolylprolylalanylserylaspartylglycylglycylalanyllysylisoleucylarginylasparaginyltyrosyltyrosylleucylglutamyllysylarginylglutamyllysyllysylglutaminylasparaginyllysyltryptophylisoleucylserylvalylthreonylthreonylglutamylglutamylisoleucylarginylglutamylthreonylvalylphenylalanylserylvalyllysylasparaginylleucylisoleucylglutamylglycylleucylglutamyltyrosylglutamylphenylalanylarginylvalyllysylcysteinylglutamylasparaginylleucylglycylglycylglutamylserylglutamyltryptophylserylglutamylisoleucylserylglutamylprolylisoleucylthreonylprolyllysylserylaspartylvalylprolylisoleucylglutaminylalanylprolylhistidylphenylalanyllysylglutamylglutamylleucylarginylasparaginylleucylasparaginylvalylarginyltyrosylglutaminylserylasparaginylalanylthreonylleucylvalylcysteinyllysylvalylthreonylglycylhistidylprolyllysylprolylisoleucylvalyllysyltryptophyltyrosylarginylglutaminylglycyllysylglutamylisoleucylisoleucylalanylaspartylglycylleucyllysyltyrosylarginylisoleucylglutaminylglutamylphenylalanyllysylglycylglycyltyrosylhistidylglutaminylleucylisoleucylisoleucylalanylserylvalylthreonylaspartylaspartylaspartylalanylthreonylvalyltyrosylglutaminylvalylarginylalanylthreonylasparaginylglutaminylglycylglycylserylvalylserylglycylthreonylalanylserylleucylglutamylvalylglutamylvalylprolylalanyllysylisoleucylhistidylleucylprolyllysylthreonylleucylglutamylglycylmethionylglycylalanylvalylhistidylalanylleucylarginylglycylglutamylvalylvalylserylisoleucyllysylisoleucylprolylphenylalanylserylglycyllysylprolylaspartylprolylvalylisoleucylthreonyltryptophylglutaminyllysylglycylglutaminylaspartylleucylisoleucylaspartylasparaginylasparaginylglycylhistidyltyrosylglutaminylvalylisoleucylvalylthreonylarginylserylphenylalanylthreonylserylleucylvalylphenylalanylprolylasparaginylglycylvalylglutamylarginyllysylaspartylalanylglycylphenylalanyltyrosylvalylvalylcysteinylalanyllysylasparaginylarginylphenylalanylglycylisoleucylaspartylglutaminyllysylthreonylvalylglutamylleucylaspartylvalylalanylaspartylvalylprolylaspartylprolylprolylarginylglycylvalyllysylvalylserylaspartylalanylserylarginylaspartylserylvalylasparaginylleucylthreonyltryptophylthreonylglutamylprolylalanylserylaspartylglycylglycylseryllysylisoleucylthreonylasparaginyltyrosylisoleucylvalylglutamyllysylcysteinylalanylthreonylthreonylalanylglutamylarginyltryptophylleucylarginylvalylglycylglutaminylalanylarginylglutamylthreonylarginyltyrosylthreonylvalylisoleucylasparaginylleucylphenylalanylglycyllysylthreonylseryltyrosylglutaminylphenylalanylarginylvalylisoleucylalanylglutamylasparaginyllysylphenylalanylglycylleucylseryllysylprolylserylglutamylprolylserylglutamylprolylthreonylisoleucylthreonyllysylglutamylaspartyllysylthreonylarginylalanylmethionylasparaginyltyrosylaspartylglutamylglutamylvalylaspartylglutamylthreonylarginylglutamylvalylserylmethionylthreonyllysylalanylserylhistidylserylserylthreonyllysylglutamylleucyltyrosylglutamyllysyltyrosylmethionylisoleucylalanylglutamylaspartylleucylglycylarginylglycylglutamylphenylalanylglycylisoleucylvalylhistidylarginylcysteinylvalylglutamylthreonylserylseryllysyllysylthreonyltyrosylmethionylalanyllysylphenylalanylvalyllysylvalyllysylglycylthreonylaspartylglutaminylvalylleucylvalyllysyllysylglutamylisoleucylserylisoleucylleucylasparaginylisoleucylalanylarginylhistidylarginylasparaginylisoleucylleucylhistidylleucylhistidylglutamylserylphenylalanylglutamylserylmethionylglutamylglutamylleucylvalylmethionylisoleucylphenylalanylglutamylphenylalanylisoleucylserylglycylleucylaspartylisoleucylphenylalanylglutamylarginylisoleucylasparaginylthreonylserylalanylphenylalanylglutamylleucylasparaginylglutamylarginylglutamylisoleucylvalylseryltyrosylvalylhistidylglutaminylvalylcysteinylglutamylalanylleucylglutaminylphenylalanylleucylhistidylserylhistidylasparaginylisoleucylglycylhistidylphenylalanylaspartylisoleucylarginylprolylglutamylasparaginylisoleucylisoleucyltyrosylglutaminylthreonylarginylarginylserylserylthreonylisoleucyllysylisoleucylisoleucylglutamylphenylalanylglycylglutaminylalanylarginylglutaminylleucyllysylprolylglycylaspartylasparaginylphenylalanylarginylleucylleucylphenylalanylthreonylalanylprolylglutamyltyrosyltyrosylalanylprolylglutamylvalylhistidylglutaminylhistidylaspartylvalylvalylserylthreonylalanylthreonylaspartylmethionyltryptophylserylleucylglycylthreonylleucylvalyltyrosylvalylleucylleucylserylglycylisoleucylasparaginylprolylphenylalanylleucylalanylglutamylthreonylasparaginylglutaminylglutaminylisoleucylisoleucylglutamylasparaginylisoleucylmethionylasparaginylalanylglutamyltyrosylthreonylphenylalanylaspartylglutamylglutamylalanylphenylalanyllysylglutamylisoleucylserylisoleucylglutamylalanylmethionylaspartylphenylalanylvalylaspartylarginylleucylleucylvalyllysylglutamylarginyllysylserylarginylmethionylthreonylalanylserylglutamylalanylleucylglutaminylhistidylprolyltryptophylleucyllysylglutaminyllysylisoleucylglutamylarginylvalylserylthreonyllysylvalylisoleucylarginylthreonylleucyllysylhistidylarginylarginyltyrosyltyrosylhistidylthreonylleucylisoleucyllysyllysylaspartylleucylasparaginylmethionylvalylvalylserylalanylalanylarginylisoleucylserylcysteinylglycylglycylalanylisoleucylarginylserylglutaminyllysylglycylvalylserylvalylalanyllysylvalyllysylvalylalanylserylisoleucylglutamylisoleucylglycylprolylvalylserylglycylglutaminylisoleucylmethionylhistidylalanylvalylglycylglutamylglutamylglycylglycylhistidylvalyllysyltyrosylvalylcysteinyllysylisoleucylglutamylasparaginyltyrosylaspartylglutaminylserylthreonylglutaminylvalylthreonyltryptophyltyrosylphenylalanylglycylvalylarginylglutaminylleucylglutamylasparaginylserylglutamyllysyltyrosylglutamylisoleucylthreonyltyrosylglutamylaspartylglycylvalylalanylisoleucylleucyltyrosylvalyllysylaspartylisoleucylthreonyllysylleucylaspartylaspartylglycylthreonyltyrosylarginylcysteinyllysylvalylvalylasparaginylaspartyltyrosylglycylglutamylaspartylserylseryltyrosylalanylglutamylleucylphenylalanylvalyllysylglycylvalylarginylglutamylvalyltyrosylaspartyltyrosyltyrosylcysteinylarginylarginylthreonylmethionyllysyllysylisoleucyllysylarginylarginylthreonylaspartylthreonylmethionylarginylleucylleucylglutamylarginylprolylprolylglutamylphenylalanylthreonylleucylprolylleucyltyrosylasparaginyllysylthreonylalanyltyrosylvalylglycylglutamylasparaginylvalylarginylphenylalanylglycylvalylthreonylisoleucylthreonylvalylhistidylprolylglutamylprolylhistidylvalylthreonyltryptophyltyrosyllysylserylglycylglutaminyllysylisoleucyllysylprolylglycylaspartylasparaginylaspartyllysyllysyltyrosylthreonylphenylalanylglutamylserylaspartyllysylglycylleucyltyrosylglutaminylleucylthreonylisoleucylasparaginylserylvalylthreonylthreonylaspartylaspartylaspartylalanylglutamyltyrosylthreonylvalylvalylalanylarginylasparaginyllysyltyrosylglycylglutamylaspartylserylcysteinyllysylalanyllysylleucylthreonylvalylthreonylleucylhistidylprolylprolylprolylthreonylaspartylserylthreonylleucylarginylprolylmethionylphenylalanyllysylarginylleucylleucylalanylasparaginylalanylglutamylcysteinylglutaminylglutamylglycylglutaminylserylvalylcysteinylphenylalanylglutamylisoleucylarginylvalylserylglycylisoleucylprolylprolylprolylthreonylleucyllysyltryptophylglutamyllysylaspartylglycylglutaminylprolylleucylserylleucylglycylprolylasparaginylisoleucylglutamylisoleucylisoleucylhistidylglutamylglycylleucylaspartyltyrosyltyrosylalanylleucylhistidylisoleucylarginylaspartylthreonylleucylprolylglutamylaspartylthreonylglycyltyrosyltyrosylarginylvalylthreonylalanylthreonylasparaginylthreonylalanylglycylserylthreonylserylcysteinylglutaminylalanylhistidylleucylglutaminylvalylglutamylarginylleucylarginyltyrosyllysyllysylglutaminylglutamylphenylalanyllysylseryllysylglutamylglutamylhistidylglutamylarginylhistidylvalylglutaminyllysylglutaminylisoleucylaspartyllysylthreonylleucylarginylmethionylalanylglutamylisoleucylleucylserylglycylthreonylglutamylserylvalylprolylleucylthreonylglutaminylvalylalanyllysylglutamylalanylleucylarginylglutamylalanylalanylvalylleucyltyrosyllysylprolylalanylvalylserylthreonyllysylthreonylvalyllysylglycylglutamylphenylalanylarginylleucylglutamylisoleucylglutamylglutamyllysyllysylglutamylglutamylarginyllysylleucylarginylmethionylprolyltyrosylaspartylvalylprolylglutamylprolylarginyllysyltyrosyllysylglutaminylthreonylthreonylisoleucylglutamylglutamylaspartylglutaminylarginylisoleucyllysylglutaminylphenylalanylvalylprolylmethionylserylaspartylmethionyllysyltryptophyltyrosyllysyllysylisoleucylarginylaspartylglutaminyltyrosylglutamylmethionylprolylglycyllysylleucylaspartylarginylvalylvalylglutaminyllysylarginylprolyllysylarginylisoleucylarginylleucylserylarginyltryptophylglutamylglutaminylphenylalanyltyrosylvalylmethionylprolylleucylprolylarginylisoleucylthreonylaspartylglutaminyltyrosylarginylprolyllysyltryptophylarginylisoleucylprolyllysylleucylserylglutaminylaspartylaspartylleucylglutamylisoleucylvalylarginylprolylalanylarginylarginylarginylthreonylprolylserylprolylaspartyltyrosylaspartylphenylalanyltyrosyltyrosylarginylprolylarginylarginylarginylserylleucylglycylaspartylisoleucylserylaspartylglutamylglutamylleucylleucylleucylprolylisoleucylaspartylaspartyltyrosylleucylalanylmethionyllysylarginylthreonylglutamylglutamylglutamylarginylleucylarginylleucylglutamylglutamylglutamylleucylglutamylleucylglycylphenylalanylserylalanylserylprolylprolylserylarginylserylprolylprolylhistidylphenylalanylglutamylleucylserylserylleucylarginyltyrosylserylserylprolylglutaminylalanylhistidylvalyllysylvalylglutamylglutamylthreonylarginyllysylasparaginylphenylalanylarginyltyrosylserylthreonyltyrosylhistidylisoleucylprolylthreonyllysylalanylglutamylalanylserylthreonylseryltyrosylalanylglutamylleucylarginylglutamylarginylhistidylalanylglutaminylalanylalanyltyrosylarginylglutaminylprolyllysylglutaminylarginylglutaminylarginylisoleucylmethionylalanylglutamylarginylglutamylaspartylglutamylglutamylleucylleucylarginylprolylvalylthreonylthreonylthreonylglutaminylhistidylleucylserylglutamyltyrosyllysylserylglutamylleucylaspartylphenylalanylmethionylseryllysylglutamylglutamyllysylserylarginyllysyllysylserylarginylarginylglutaminylarginylglutamylvalylthreonylglutamylisoleucylthreonylglutamylisoleucylglutamylglutamylglutamyltyrosylglutamylisoleucylseryllysylhistidylalanylglutaminylarginylglutamylserylserylserylserylalanylserylarginylleucylleucylarginylarginylarginylarginylserylleucylserylprolylthreonyltyrosylisoleucylglutamylleucylmethionylarginylprolylvalylserylglutamylleucylisoleucylarginylserylarginylprolylglutaminylprolylalanylglutamylglutamyltyrosylglutamylaspartylaspartylthreonylglutamylarginylarginylserylprolylthreonylprolylglutamylarginylthreonylarginylprolylarginylserylprolylserylprolylvalylserylserylglutamylarginylserylleucylserylarginylphenylalanylglutamylarginylserylalanylarginylphenylalanylaspartylisoleucylphenylalanylserylarginyltyrosylglutamylserylmethionyllysylalanylalanylleucyllysylthreonylglutaminyllysylthreonylserylglutamylarginyllysyltyrosylglutamylvalylleucylserylglutaminylglutaminylprolylphenylalanylthreonylleucylaspartylhistidylalanylprolylarginylisoleucylthreonylleucylarginylmethionylarginylserylhistidylarginylvalylprolylcysteinylglycylglutaminylasparaginylthreonylarginylphenylalanylisoleucylleucylasparaginylvalylglutaminylseryllysylprolylthreonylalanylglutamylvalyllysyltryptophyltyrosylhistidylasparaginylglycylvalylglutamylleucylglutaminylglutamylserylseryllysylisoleucylhistidyltyrosylthreonylasparaginylthreonylserylglycylvalylleucylthreonylleucylglutamylisoleucylleucylaspartylcysteinylhistidylthreonylaspartylaspartylserylglycylthreonyltyrosylarginylalanylvalylcysteinylthreonylasparaginyltyrosyllysylglycylglutamylalanylserylaspartyltyrosylalanylthreonylleucylaspartylvalylthreonylglycylglycylaspartyltyrosylthreonylthreonyltyrosylalanylserylglutaminylarginylarginylaspartylglutamylglutamylvalylprolylarginylserylvalylphenylalanylprolylglutamylleucylthreonylarginylthreonylglutamylalanyltyrosylalanylvalylprolylserylphenylalanyllysyllysylthreonylserylglutamylmethionylglutamylalanylserylserylserylvalylarginylglutamylvalyllysylserylglutaminylmethionylthreonylglutamylthreonylarginylglutamylserylleucylserylseryltyrosylglutamylhistidylserylalanylserylalanylglutamylmethionyllysylserylalanylalanylleucylglutamylglutamyllysylserylleucylglutamylglutamyllysylserylthreonylthreonylarginyllysylisoleucyllysylthreonylthreonylleucylalanylalanylarginylisoleucylleucylthreonyllysylprolylarginylserylmethionylthreonylvalyltyrosylglutamylglycylglutamylserylalanylarginylphenylalanylserylcysteinylaspartylthreonylaspartylglycylglutamylprolylvalylprolylthreonylvalylthreonyltryptophylleucylarginyllysylglycylglutaminylvalylleucylserylthreonylserylalanylarginylhistidylglutaminylvalylthreonylthreonylthreonyllysyltyrosyllysylserylthreonylphenylalanylglutamylisoleucylserylserylvalylglutaminylalanylserylaspartylglutamylglycylasparaginyltyrosylserylvalylvalylvalylglutamylasparaginylserylglutamylglycyllysylglutaminylglutamylalanylglutamylphenylalanylthreonylleucylthreonylisoleucylglutaminyllysylalanylarginylvalylthreonylglutamyllysylalanylvalylthreonylserylprolylprolylarginylvalyllysylserylprolylglutamylprolylarginylvalyllysylserylprolylglutamylalanylvalyllysylserylprolyllysylarginylvalyllysylserylprolylglutamylprolylserylhistidylprolyllysylalanylvalylserylprolylthreonylglutamylthreonyllysylprolylthreonylprolylarginylglutamyllysylvalylglutaminylhistidylleucylprolylvalylserylalanylprolylprolyllysylisoleucylthreonylglutaminylphenylalanylleucyllysylalanylglutamylalanylseryllysylglutamylisoleucylalanyllysylleucylthreonylcysteinylvalylvalylglutamylserylserylvalylleucylarginylalanyllysylglutamylvalylthreonyltryptophyltyrosyllysylaspartylglycyllysyllysylleucyllysylglutamylasparaginylglycylhistidylphenylalanylglutaminylphenylalanylhistidyltyrosylserylalanylaspartylglycylthreonyltyrosylglutamylleucyllysylisoleucylasparaginylasparaginylleucylthreonylglutamylserylaspartylglutaminylglycylglutamyltyrosylvalylcysteinylglutamylisoleucylserylglycylglutamylglycylglycylthreonylseryllysylthreonylasparaginylleucylglutaminylphenylalanylmethionylglycylglutaminylalanylphenylalanyllysylserylisoleucylhistidylglutamyllysylvalylseryllysylisoleucylserylglutamylthreonyllysyllysylserylaspartylglutaminyllysylthreonylthreonylglutamylserylthreonylvalylthreonylarginyllysylthreonylglutamylprolyllysylalanylprolylglutamylprolylisoleucylserylseryllysylprolylvalylisoleucylvalylthreonylglycylleucylglutaminylaspartylthreonylthreonylvalylserylserylaspartylserylvalylalanyllysylphenylalanylalanylvalyllysylalanylthreonylglycylglutamylprolylarginylprolylthreonylalanylisoleucyltryptophylthreonyllysylaspartylglycyllysylalanylisoleucylthreonylglutaminylglycylglycyllysyltyrosyllysylleucylserylglutamylaspartyllysylglycylglycylphenylalanylphenylalanylleucylglutamylisoleucylhistidyllysylthreonylaspartylthreonylserylaspartylserylglycylleucyltyrosylthreonylcysteinylthreonylvalyllysylasparaginylserylalanylglycylserylvalylserylserylserylcysteinyllysylleucylthreonylisoleucyllysylalanylisoleucyllysylaspartylthreonylglutamylalanylglutaminyllysylvalylserylthreonylglutaminyllysylthreonylserylglutamylisoleucylthreonylprolylglutaminyllysyllysylalanylvalylvalylglutaminylglutamylglutamylisoleucylserylglutaminyllysylalanylleucylarginylserylglutamylglutamylisoleucyllysylmethionylserylglutamylalanyllysylserylglutaminylglutamyllysylleucylalanylleucyllysylglutamylglutamylalanylseryllysylvalylleucylisoleucylserylglutamylglutamylvalyllysyllysylserylalanylalanylthreonylserylleucylglutamyllysylserylisoleucylvalylhistidylglutamylglutamylisoleucylthreonyllysylthreonylserylglutaminylalanylserylglutamylglutamylvalylarginylthreonylhistidylalanylglutamylisoleucyllysylalanylphenylalanylserylthreonylglutaminylmethionylserylisoleucylasparaginylglutamylglycylglutaminylarginylleucylvalylleucyllysylalanylasparaginylisoleucylalanylglycylalanylthreonylaspartylvalyllysyltryptophylvalylleucylasparaginylglycylvalylglutamylleucylthreonylasparaginylserylglutamylglutamyltyrosylarginyltyrosylglycylvalylserylglycylserylaspartylglutaminylthreonylleucylthreonylisoleucyllysylglutaminylalanylserylhistidylarginylaspartylglutamylglycylisoleucylleucylthreonylcysteinylisoleucylseryllysylthreonyllysylglutamylglycylisoleucylvalyllysylcysteinylglutaminyltyrosylaspartylleucylthreonylleucylseryllysylglutamylleucylserylaspartylalanylprolylalanylphenylalanylisoleucylserylglutaminylprolylarginylserylglutaminylasparaginylisoleucylasparaginylglutamylglycylglutaminylasparaginylvalylleucylphenylalanylthreonylcysteinylglutamylisoleucylserylglycylglutamylprolylserylprolylglutamylisoleucylglutamyltryptophylphenylalanyllysylasparaginylasparaginylleucylprolylisoleucylserylisoleucylserylserylasparaginylvalylserylisoleucylserylarginylserylarginylasparaginylvalyltyrosylserylleucylglutamylisoleucylarginylasparaginylalanylserylvalylserylaspartylserylglycyllysyltyrosylthreonylisoleucyllysylalanyllysylasparaginylphenylalanylarginylglycylglutaminylcysteinylserylalanylthreonylalanylserylleucylmethionylvalylleucylprolylleucylvalylglutamylglutamylprolylserylarginylglutamylvalylvalylleucylarginylthreonylserylglycylaspartylthreonylserylleucylglutaminylglycylserylphenylalanylserylserylglutaminylserylvalylglutaminylmethionylserylalanylseryllysylglutaminylglutamylalanylserylphenylalanylserylserylphenylalanylserylserylserylserylalanylserylserylmethionylthreonylglutamylmethionyllysylphenylalanylalanylserylmethionylserylalanylglutaminylserylmethionylserylserylmethionylglutaminylglutamylserylphenylalanylvalylglutamylmethionylserylserylserylserylphenylalanylmethionylglycylisoleucylserylasparaginylmethionylthreonylglutaminylleucylglutamylserylserylthreonylseryllysylmethionylleucyllysylalanylglycylisoleucylarginylglycylisoleucylprolylprolyllysylisoleucylglutamylalanylleucylprolylserylaspartylisoleucylserylisoleucylaspartylglutamylglycyllysylvalylleucylthreonylvalylalanylcysteinylalanylphenylalanylthreonylglycylglutamylprolylthreonylprolylglutamylvalylthreonyltryptophylserylcysteinylglycylglycylarginyllysylisoleucylhistidylserylglutaminylglutamylglutaminylglycylarginylphenylalanylhistidylisoleucylglutamylasparaginylthreonylaspartylaspartylleucylthreonylthreonylleucylisoleucylisoleucylmethionylaspartylvalylglutaminyllysylglutaminylaspartylglycylglycylleucyltyrosylthreonylleucylserylleucylglycylasparaginylglutamylphenylalanylglycylserylaspartylserylalanylthreonylvalylasparaginylisoleucylhistidylisoleucylarginylserylisoleucine\"";
 }
 
 void anubis_page_free(anubis_page *page) {
@@ -1175,12 +1609,127 @@ typedef struct {
     int expired;
 } fetch_cookies;
 
+/* ---- process-wide per-origin cookie cache --------------------------------
+ *
+ * One successful pass-challenge leaves an auth cookie that Anubis accepts for
+ * every later request on that origin. Keeping it here turns repeat fetches on
+ * the same gate from a challenge + solve + redirect into one plain GET. The
+ * entry is dropped whenever a gate serves a challenge anyway, and can be
+ * disabled with ANUBIS_COOKIE_CACHE_TTL=0. */
+#define COOKIE_CACHE_MAX 64
+
+typedef struct {
+    char *origin;
+    char *cookies;
+    double expires;
+} cookie_cache_entry;
+
+static pthread_mutex_t g_cookie_mu = PTHREAD_MUTEX_INITIALIZER;
+static cookie_cache_entry g_cookie_cache[COOKIE_CACHE_MAX];
+
+static double cookie_cache_ttl(void) {
+    const char *s = getenv("ANUBIS_COOKIE_CACHE_TTL");
+    if (s != NULL && *s != '\0') {
+        double v = strtod(s, NULL);
+        if (v >= 0.0 && v < 86400.0 * 30.0) return v;
+    }
+    return 3600.0;
+}
+
+static char *cookie_cache_get(const char *origin) {
+    char *out = NULL;
+    double now;
+    if (!origin || !*origin) return NULL;
+    now = mono_now();
+    pthread_mutex_lock(&g_cookie_mu);
+    for (int i = 0; i < COOKIE_CACHE_MAX; i++) {
+        cookie_cache_entry *e = &g_cookie_cache[i];
+        if (e->origin && strcmp(e->origin, origin) == 0) {
+            if (e->expires > now && e->cookies && *e->cookies) {
+                out = xstrdup(e->cookies);
+            } else {
+                free(e->origin);
+                free(e->cookies);
+                e->origin = NULL;
+                e->cookies = NULL;
+                e->expires = 0.0;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_cookie_mu);
+    return out;
+}
+
+static void cookie_cache_put(const char *origin, const char *cookies) {
+    double ttl = cookie_cache_ttl();
+    double now;
+    int slot = -1;
+    if (!origin || !*origin || !cookies || !*cookies || ttl <= 0.0) return;
+    now = mono_now();
+    pthread_mutex_lock(&g_cookie_mu);
+    for (int i = 0; i < COOKIE_CACHE_MAX; i++) {
+        cookie_cache_entry *e = &g_cookie_cache[i];
+        if (e->origin && strcmp(e->origin, origin) == 0) {
+            slot = i;
+            break;
+        }
+        if (slot < 0) {
+            if (!e->origin || e->expires <= now) slot = i;
+        }
+    }
+    if (slot < 0) {
+        /* Full: evict the entry with the earliest expiry. */
+        slot = 0;
+        for (int i = 1; i < COOKIE_CACHE_MAX; i++) {
+            if (g_cookie_cache[i].expires < g_cookie_cache[slot].expires) slot = i;
+        }
+    }
+    {
+        cookie_cache_entry *e = &g_cookie_cache[slot];
+        char *o = xstrdup(origin);
+        char *c = xstrdup(cookies);
+        if (o && c) {
+            free(e->origin);
+            free(e->cookies);
+            e->origin = o;
+            e->cookies = c;
+            e->expires = now + ttl;
+        } else {
+            free(o);
+            free(c);
+        }
+    }
+    pthread_mutex_unlock(&g_cookie_mu);
+}
+
+static void cookie_cache_del(const char *origin) {
+    if (!origin || !*origin) return;
+    pthread_mutex_lock(&g_cookie_mu);
+    for (int i = 0; i < COOKIE_CACHE_MAX; i++) {
+        cookie_cache_entry *e = &g_cookie_cache[i];
+        if (e->origin && strcmp(e->origin, origin) == 0) {
+            free(e->origin);
+            free(e->cookies);
+            e->origin = NULL;
+            e->cookies = NULL;
+            e->expires = 0.0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_cookie_mu);
+}
+
 static int fetch_impl(const char *url, const char *target, anubis_page *out,
                       char **headers, size_t *headers_len, fetch_cookies *ck) {
     xport x = {0};
+    fetch_cookies local_ck = {0};
     char *current = xstrdup(url);
     char *acc = NULL;
     size_t acc_len = 0;
+    char *cache_origin = NULL;
+    char *cache_cookie = NULL;
+    const char *input_cookies = NULL;
     int attempt;
     int rc = -1;
 
@@ -1201,12 +1750,17 @@ static int fetch_impl(const char *url, const char *target, anubis_page *out,
         free(current);
         return -1;
     }
-    if (ck != NULL) {
-        ck->out_cookies = NULL;
-        ck->solved = 0;
-        ck->expired = 0;
-        xport_seed_cookies(&x, ck->cookies);
+    if (ck == NULL) ck = &local_ck;
+    ck->out_cookies = NULL;
+    ck->solved = 0;
+    ck->expired = 0;
+    input_cookies = ck->cookies;
+    cache_origin = origin_of(url);
+    if ((ck->cookies == NULL || ck->cookies[0] == '\0') && cache_origin != NULL) {
+        cache_cookie = cookie_cache_get(cache_origin);
+        if (cache_cookie != NULL) ck->cookies = cache_cookie;
     }
+    xport_seed_cookies(&x, ck->cookies);
 
     for (attempt = 0; attempt < 8; attempt++) {
         anubis_page page = {0};
@@ -1239,24 +1793,36 @@ static int fetch_impl(const char *url, const char *target, anubis_page *out,
             current = next;
             continue;
         }
-        if (is_challenge_page(page.body) && strstr(page.body, "anubis_challenge")) {
+        if (page.body && strstr(page.body, "anubis_challenge")) {
             char algorithm[32] = "sha256", random_data[1024] = "", id[256] = "";
+            anubis_raw_challenge parsed;
+            char perr[256];
+            long difficulty;
+            uint32_t nonce = 0;
+            char digest[65] = "";
+            char *origin, *pass, *enc_id, *enc_rd, *enc_resp, *enc_redir;
+            anubis_page solved = {0};
+
             if (ck != NULL) {
                 ck->solved = 1;
                 if (ck->cookies != NULL && *ck->cookies != '\0') {
                     ck->expired = 1; /* the site did not accept them */
                 }
             }
-            long difficulty = 0;
-            uint32_t nonce = 0;
-            char digest[65] = "";
-            char *origin, *pass, *enc_id, *enc_rd, *enc_resp, *enc_redir;
-            anubis_page solved = {0};
-
-            json_string(page.body, "algorithm", algorithm, sizeof algorithm);
-            json_string(page.body, "randomData", random_data, sizeof random_data);
-            json_string(page.body, "id", id, sizeof id);
-            json_int(page.body, "difficulty", &difficulty);
+            cookie_cache_del(cache_origin);
+            /* One bounded scan of the page extracts the script body and all
+             * four fields; the old path scanned the whole page five times. */
+            if (anubis_parse_challenge_input(page.body, page.body_len, &parsed,
+                                             perr, sizeof perr) != 0) {
+                snprintf(out->error, sizeof out->error,
+                         "challenge parse failed: %.200s", perr);
+                anubis_page_free(&page);
+                goto done;
+            }
+            snprintf(algorithm, sizeof algorithm, "%s", parsed.algorithm);
+            snprintf(random_data, sizeof random_data, "%s", parsed.random_data);
+            snprintf(id, sizeof id, "%s", parsed.id);
+            difficulty = parsed.difficulty;
 
             if (random_data[0] == '\0') {
                 snprintf(out->error, sizeof out->error, "challenge without randomData");
@@ -1341,6 +1907,39 @@ static int fetch_impl(const char *url, const char *target, anubis_page *out,
                     goto done;
                 }
                 free(solved_hdr);
+
+                /* The pass response can already be the real page: the
+                 * built-in client returns the 302 body, but libcurl follows
+                 * the redirect and hands back the target page. Returning it
+                 * here saves the extra GET the old loop always made. */
+                if (solved.status >= 200 && solved.status < 300 &&
+                    !(is_challenge_page(solved.body) &&
+                      strstr(solved.body, "anubis_challenge"))) {
+                    anubis_page_free(&page);
+                    *out = solved;
+                    if (!out->final_url) out->final_url = xstrdup(current);
+                    if (headers != NULL) {
+                        *headers = acc;
+                        acc = NULL;
+                    }
+                    if (headers_len != NULL) *headers_len = acc_len;
+                    if (ck != NULL) {
+                        ck->out_cookies = xport_cookies(&x, ck->cookies);
+                        cookie_cache_put(cache_origin, ck->out_cookies);
+                    }
+                    rc = 0;
+                    break;
+                }
+                if (solved.final_url &&
+                    (solved.status == 301 || solved.status == 302 ||
+                     solved.status == 303 || solved.status == 307 ||
+                     solved.status == 308)) {
+                    char *next = join_url(current, solved.final_url);
+                    if (next) {
+                        free(current);
+                        current = next;
+                    }
+                }
                 anubis_page_free(&solved);
             }
             anubis_page_free(&page);
@@ -1358,6 +1957,7 @@ static int fetch_impl(const char *url, const char *target, anubis_page *out,
         }
         if (ck != NULL) {
             ck->out_cookies = xport_cookies(&x, ck->cookies);
+            cookie_cache_put(cache_origin, ck->out_cookies);
         }
         rc = 0;
         break;
@@ -1367,6 +1967,12 @@ static int fetch_impl(const char *url, const char *target, anubis_page *out,
     }
 
 done:
+    if (ck != NULL && cache_cookie != NULL) {
+        if (ck->cookies == cache_cookie) ck->cookies = input_cookies;
+        free(cache_cookie);
+        cache_cookie = NULL;
+    }
+    free(cache_origin);
     free(acc);
     free(current);
     xport_close(&x);
@@ -1374,7 +1980,10 @@ done:
 }
 
 int anubis_fetch_get_with(const char *url, const char *target, anubis_page *out) {
-    return fetch_impl(url, target, out, NULL, NULL, NULL);
+    fetch_cookies ck = {0};
+    int rc = fetch_impl(url, target, out, NULL, NULL, &ck);
+    free(ck.out_cookies);
+    return rc;
 }
 
 int anubis_fetch_get_dump_with(const char *url, const char *target,
@@ -1418,4 +2027,58 @@ void anubis_page_dump_free(anubis_page_dump *dump) {
 
 int anubis_fetch_get(const char *url, anubis_page *out) {
     return anubis_fetch_get_with(url, NULL, out);
+}
+
+typedef struct {
+    const char *const *urls;
+    size_t count;
+    const char *target;
+    anubis_page *out;
+    size_t next;
+    pthread_mutex_t mu;
+} batch_job;
+
+static void *batch_worker(void *arg) {
+    batch_job *b = (batch_job *)arg;
+    for (;;) {
+        size_t i;
+        pthread_mutex_lock(&b->mu);
+        i = b->next;
+        if (i < b->count) b->next++;
+        pthread_mutex_unlock(&b->mu);
+        if (i >= b->count) return NULL;
+        (void)fetch_impl(b->urls[i], b->target, &b->out[i], NULL, NULL, NULL);
+    }
+}
+
+int anubis_fetch_get_many(const char *const *urls, size_t count,
+                          const char *target, anubis_page *out) {
+    batch_job b;
+    pthread_t tids[8];
+    size_t nthreads, started = 0;
+
+    if (count == 0) return 0;
+    if (!urls || !out) return -1;
+    for (size_t i = 0; i < count; i++) memset(&out[i], 0, sizeof out[i]);
+    memset(&b, 0, sizeof b);
+    b.urls = urls;
+    b.count = count;
+    b.target = target;
+    b.out = out;
+    pthread_mutex_init(&b.mu, NULL);
+    nthreads = count < 8 ? count : 8;
+    for (size_t i = 0; i < nthreads; i++) {
+        if (pthread_create(&tids[started], NULL, batch_worker, &b) != 0) break;
+        started++;
+    }
+    if (started == 0) {
+        /* Thread creation failed: still finish the work on this thread. */
+        batch_worker(&b);
+    } else {
+        /* Help with the tail while the workers drain the queue. */
+        batch_worker(&b);
+        for (size_t i = 0; i < started; i++) pthread_join(tids[i], NULL);
+    }
+    pthread_mutex_destroy(&b.mu);
+    return 0;
 }

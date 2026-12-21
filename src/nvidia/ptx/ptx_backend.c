@@ -30,10 +30,97 @@
 #define JIT_MAX_INSTR 512
 
 static pthread_mutex_t g_jit_mu = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t g_jit_sig;
+static uint64_t g_jit_sig;      /* signature of the last prepare attempt */
+static uint64_t g_active_sig;   /* signature loaded in the loader right now */
 static int g_jit_ready;
 static int g_jit_last_ok;
 static double g_jit_last_gen_ms;
+
+/* Recently used program-specialized modules. The active module belongs to the
+ * loader; when the next challenge needs a different one the active module is
+ * detached into this LRU instead of being unloaded. A revisit is then a module
+ * pointer swap rather than a driver JIT + cubin/module load. */
+#define HX_CACHE_MAX 64
+
+typedef struct {
+    uint64_t sig;
+    ptx_hx_module *mod;
+    unsigned long stamp;
+} hx_cache_entry;
+
+static hx_cache_entry g_hx_cache[HX_CACHE_MAX];
+static unsigned long g_hx_stamp;
+
+static int hx_cache_size(void) {
+    const char *s = getenv("ANUBIS_PTX_HASHX_CACHE");
+    long n;
+    if (s == NULL || *s == '\0') {
+        return 32;
+    }
+    n = strtol(s, NULL, 10);
+    if (n < 0 || n > HX_CACHE_MAX) {
+        return 32;
+    }
+    return (int)n;
+}
+
+static void cache_put_locked(uint64_t sig, ptx_hx_module *mod) {
+    int limit = hx_cache_size();
+    int slot = -1;
+    int lru = 0;
+
+    if (mod == NULL) return;
+    if (sig == 0 || limit <= 0) {
+        anubis_ptx_hashx_free_module(mod);
+        return;
+    }
+    for (int i = 0; i < HX_CACHE_MAX; i++) {
+        if (g_hx_cache[i].mod != NULL && g_hx_cache[i].sig == sig) {
+            /* Same program already cached: replace the stale module. */
+            anubis_ptx_hashx_free_module(g_hx_cache[i].mod);
+            g_hx_cache[i].mod = mod;
+            g_hx_cache[i].stamp = ++g_hx_stamp;
+            return;
+        }
+    }
+    for (int i = 0; i < limit; i++) {
+        if (g_hx_cache[i].mod == NULL) {
+            slot = i;
+            break;
+        }
+        if (g_hx_cache[i].stamp < g_hx_cache[lru].stamp) lru = i;
+    }
+    if (slot < 0) {
+        slot = lru;
+        anubis_ptx_hashx_free_module(g_hx_cache[slot].mod);
+    }
+    g_hx_cache[slot].sig = sig;
+    g_hx_cache[slot].mod = mod;
+    g_hx_cache[slot].stamp = ++g_hx_stamp;
+}
+
+static ptx_hx_module *cache_take_locked(uint64_t sig) {
+    for (int i = 0; i < HX_CACHE_MAX; i++) {
+        if (g_hx_cache[i].mod != NULL && g_hx_cache[i].sig == sig) {
+            ptx_hx_module *m = g_hx_cache[i].mod;
+            g_hx_cache[i].mod = NULL;
+            g_hx_cache[i].sig = 0;
+            g_hx_cache[i].stamp = 0;
+            return m;
+        }
+    }
+    return NULL;
+}
+
+/* Move the loader's active JIT module into the cache (or free it when the
+ * cache is disabled). Safe to call when the interpreter is active. */
+static void stash_active_locked(void) {
+    ptx_hx_module *mod;
+    if (g_active_sig == 0) return;
+    mod = anubis_ptx_hashx_detach();
+    cache_put_locked(g_active_sig, mod);
+    g_active_sig = 0;
+}
 
 static uint64_t fnv1a(uint64_t h, const void *data, size_t n) {
     const unsigned char *p = (const unsigned char *)data;
@@ -144,15 +231,50 @@ static int prepare_locked(const uint64_t keys[4], const uint32_t *prog,
     const char *target = getenv("ANUBIS_PTX_TARGET");
     const char *version = getenv("ANUBIS_PTX_VERSION");
     double sass_ms = 0.0;
+    ptx_hx_module *cached;
 
     sig = fnv1a(sig, keys, sizeof(uint64_t) * 4u);
     sig = fnv1a(sig, &instructions, sizeof(instructions));
     sig = fnv1a(sig, prog, sizeof(uint32_t) * 4u * (size_t)instructions);
 
-    if (g_jit_ready && sig == g_jit_sig) {
-        return g_jit_last_ok ? 0 : -1;
+    if (g_active_sig != 0 && sig == g_active_sig) {
+        return 0;
+    }
+    if (g_jit_ready && sig == g_jit_sig && !g_jit_last_ok) {
+        return -1;
     }
 
+    /* A program compiled earlier in this process: just swap the module. */
+    cached = cache_take_locked(sig);
+    if (cached != NULL) {
+        int ok;
+        stash_active_locked();
+        if (anubis_ptx_hashx_set_program(keys, prog, instructions) != 0) {
+            anubis_ptx_hashx_free_module(cached);
+            ok = 0;
+        } else if (anubis_ptx_hashx_attach(cached) != 0) {
+            ok = 0; /* attach already frees the handle on failure */
+        } else {
+            ok = 1;
+        }
+        if (ok) {
+            g_jit_ready = 1;
+            g_jit_last_ok = 1;
+            g_jit_last_gen_ms = 0.0;
+            g_jit_sig = sig;
+            g_active_sig = sig;
+            return 0;
+        }
+        g_jit_ready = 1;
+        g_jit_last_ok = 0;
+        g_jit_sig = sig;
+        g_active_sig = 0;
+        return -1;
+    }
+
+    /* Different program. Keep the old one around if the cache has room. */
+    stash_active_locked();
+    g_jit_ready = 0;
     g_jit_last_ok = 0;
     g_jit_last_gen_ms = 0.0;
 
@@ -176,6 +298,7 @@ static int prepare_locked(const uint64_t keys[4], const uint32_t *prog,
                 g_jit_ready = 1;
                 g_jit_sig = sig;
                 g_jit_last_ok = 1;
+                g_active_sig = sig;
                 return 0;
             }
         }
@@ -191,6 +314,7 @@ static int prepare_locked(const uint64_t keys[4], const uint32_t *prog,
             g_jit_last_gen_ms = now_ms() - t0;
             g_jit_ready = 1;
             g_jit_sig = sig;
+            g_active_sig = 0;
             return -1;
         }
         g_jit_last_gen_ms = sass_ms + (now_ms() - t0);
@@ -200,12 +324,14 @@ static int prepare_locked(const uint64_t keys[4], const uint32_t *prog,
         anubis_ptx_hashx_jit_free(ptx);
         g_jit_ready = 1;
         g_jit_sig = sig;
+        g_active_sig = 0;
         return -1;
     }
     anubis_ptx_hashx_jit_free(ptx);
     g_jit_ready = 1;
     g_jit_sig = sig;
     g_jit_last_ok = 1;
+    g_active_sig = sig;
     return 0;
 }
 
@@ -245,6 +371,8 @@ int anubis_ptx_hashx_solve_state(const void *state, size_t state_size,
             return -1;
         }
     } else {
+        stash_active_locked();
+        g_jit_ready = 0;
         if (anubis_ptx_hashx_set_program(keys, prog,
                                          (uint32_t)instructions) != 0 ||
             anubis_ptx_hashx_use_interpreter() != 0) {

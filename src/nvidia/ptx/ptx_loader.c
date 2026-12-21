@@ -1624,6 +1624,88 @@ int anubis_ptx_hashx_use_interpreter(void) {
     return 0;
 }
 
+/* --------------------------------------------------- detachable modules */
+
+struct ptx_hx_module {
+    int ndev;
+    int sass;
+    CUmodule mod[PTX_MAX_DEV];
+    CUfunction fn[PTX_MAX_DEV];
+};
+
+ptx_hx_module *anubis_ptx_hashx_detach(void) {
+    ptx_hx_module *h;
+
+    if (!ptx_init()) {
+        return NULL;
+    }
+    pthread_mutex_lock(&g_ptx.mu);
+    if (!g_ptx.hx_jit) {
+        pthread_mutex_unlock(&g_ptx.mu);
+        return NULL;
+    }
+    h = (ptx_hx_module *)calloc(1, sizeof *h);
+    if (h == NULL) {
+        pthread_mutex_unlock(&g_ptx.mu);
+        return NULL;
+    }
+    h->ndev = g_ptx.ndev;
+    h->sass = g_ptx.hx_sass;
+    for (int d = 0; d < g_ptx.ndev; d++) {
+        h->mod[d] = g_ptx.mod_hx[d];
+        h->fn[d] = g_ptx.fn_hx[d];
+        g_ptx.mod_hx[d] = NULL;
+        g_ptx.fn_hx[d] = NULL;
+    }
+    g_ptx.hx_jit = 0;
+    g_ptx.hx_sass = 0;
+    pthread_mutex_unlock(&g_ptx.mu);
+    return h;
+}
+
+int anubis_ptx_hashx_attach(ptx_hx_module *h) {
+    if (h == NULL || h->ndev <= 0 || h->ndev > PTX_MAX_DEV || !ptx_init()) {
+        anubis_ptx_hashx_free_module(h);
+        return -1;
+    }
+    pthread_mutex_lock(&g_ptx.mu);
+    if (h->ndev != g_ptx.ndev) {
+        pthread_mutex_unlock(&g_ptx.mu);
+        anubis_ptx_hashx_free_module(h);
+        return -1;
+    }
+    for (int d = 0; d < g_ptx.ndev; d++) {
+        if (g_ptx.mod_hx[d] != NULL) {
+            cuModuleUnload(g_ptx.mod_hx[d]);
+        }
+        g_ptx.mod_hx[d] = h->mod[d];
+        g_ptx.fn_hx[d] = h->fn[d];
+        h->mod[d] = NULL;
+    }
+    g_ptx.have_hx = 1;
+    g_ptx.hx_jit = 1;
+    g_ptx.hx_sass = h->sass;
+    pthread_mutex_unlock(&g_ptx.mu);
+    free(h);
+    return 0;
+}
+
+void anubis_ptx_hashx_free_module(ptx_hx_module *h) {
+    if (h == NULL) {
+        return;
+    }
+    if (ptx_init()) {
+        pthread_mutex_lock(&g_ptx.mu);
+        for (int d = 0; d < h->ndev && d < PTX_MAX_DEV; d++) {
+            if (h->mod[d] != NULL) {
+                cuModuleUnload(h->mod[d]);
+            }
+        }
+        pthread_mutex_unlock(&g_ptx.mu);
+    }
+    free(h);
+}
+
 int anubis_ptx_hashx_available(void) {
     return ptx_init() && g_ptx.have_hx;
 }

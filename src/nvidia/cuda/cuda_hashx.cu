@@ -192,8 +192,10 @@ static struct {
     uint4 *d_prog[8];
     hx_results *d_res[8];
     hx_results h_res;
+    uint64_t prog_sig;
+    int prog_valid;
     char info[160];
-} g_hx = { 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, {0}, {0}, {0}, {0} };
+} g_hx = { 0, 0, 0, PTHREAD_MUTEX_INITIALIZER, {0}, {0}, {0}, 0, 0, {0} };
 
 static double hx_now(void) {
     struct timespec ts;
@@ -295,6 +297,7 @@ int anubis_cuda_hashx_solve(const void *state, size_t state_size, int difficulty
     uint64_t maxn;
     double t0;
     int rc = 1;
+    uint64_t psig = 1469598103934665603ull;
 
     if (state == NULL || out_nonce == NULL || out_hex == NULL) {
         return -1;
@@ -311,13 +314,27 @@ int anubis_cuda_hashx_solve(const void *state, size_t state_size, int difficulty
     k.k1 = keys[1];
     k.k2 = keys[2];
     k.k3 = keys[3];
-    for (int d = 0; d < g_hx.ndev; d++) {
-        cudaSetDevice(d);
-        if (cudaMemcpy(g_hx.d_prog[d], prog, ninstr * sizeof(uint4),
-                       cudaMemcpyHostToDevice) != cudaSuccess) {
-            pthread_mutex_unlock(&g_hx.mu);
-            return -1;
+    for (int i = 0; i < 4; i++) {
+        psig ^= keys[i];
+        psig *= 1099511628211ull;
+    }
+    psig ^= (uint64_t)ninstr;
+    psig *= 1099511628211ull;
+    for (size_t i = 0; i < ninstr * 4u; i++) {
+        psig ^= prog[i];
+        psig *= 1099511628211ull;
+    }
+    if (!g_hx.prog_valid || g_hx.prog_sig != psig) {
+        for (int d = 0; d < g_hx.ndev; d++) {
+            cudaSetDevice(d);
+            if (cudaMemcpy(g_hx.d_prog[d], prog, ninstr * sizeof(uint4),
+                           cudaMemcpyHostToDevice) != cudaSuccess) {
+                pthread_mutex_unlock(&g_hx.mu);
+                return -1;
+            }
         }
+        g_hx.prog_sig = psig;
+        g_hx.prog_valid = 1;
     }
     chunk = hx_env_u32("ANUBIS_CUDA_HASHX_CHUNK", HX_CHUNK);
     if (chunk < 1024u) {

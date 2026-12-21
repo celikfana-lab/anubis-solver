@@ -70,6 +70,14 @@ int anubis_ptx_hashx_load_cubin(const void *cubin, size_t len);
 int anubis_ptx_hashx_use_interpreter(void);
 int anubis_ptx_hashx_sass_available(void);
 const char *anubis_ptx_hashx_jit_info(void);
+
+/* A loaded HashX kernel module detached from the active slot. The PTX backend
+ * keeps a small LRU of these so revisiting a challenge program does not pay
+ * the driver JIT/module-load again. Opaque here; owned by the loader. */
+typedef struct ptx_hx_module ptx_hx_module;
+ptx_hx_module *anubis_ptx_hashx_detach(void);
+int anubis_ptx_hashx_attach(ptx_hx_module *mod);
+void anubis_ptx_hashx_free_module(ptx_hx_module *mod);
 int anubis_ptx_hashx_available(void);
 const char *anubis_ptx_hashx_info(void);
 int anubis_ptx_hashx_solve(int difficulty, uint64_t start,

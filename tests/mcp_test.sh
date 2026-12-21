@@ -13,6 +13,7 @@ set -u
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 BIN=${MCP_BIN:-$ROOT/anubis_mcp}
+export ANUBIS_CODENAME_FILE="$ROOT/2.120.md"
 
 # 8098/8099 are the documented defaults, but another dev server on the machine
 # must not turn this into a FAIL. Fall back to ephemeral ports when taken.
@@ -116,10 +117,16 @@ fi
 # --------------------------------------------------------------- validator
 cat >"$TMP/check.py" <<'PY'
 import json
+import os
 import re
 import sys
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def expected_codename():
+    with open(os.environ["ANUBIS_CODENAME_FILE"], encoding="utf-8") as fh:
+        return fh.read().strip()
 
 
 def load(path):
@@ -161,7 +168,8 @@ def main():
         tools = ids[2]["result"]["tools"]
         names = [t["name"] for t in tools]
         assert sorted(names) == ["anubis_backends", "anubis_dump_headers",
-                                 "anubis_fetch", "anubis_fetch_raw",
+                                 "anubis_fetch", "anubis_fetch_many",
+                                 "anubis_fetch_raw",
                                  "anubis_solve", "anubis_solve_raw",
                                  "anubis_version"], names
         for tool in tools:
@@ -192,8 +200,8 @@ def main():
         assert 0 <= int(match.group(3)), text
     elif mode == "version":
         inner = json.loads(tool_text(ids[5]))
-        assert inner["version"] == "2.115", inner["version"]
-        assert inner["codename"] == "loliconStandsForLolipopAsInAndroid5andConAsInConsole", inner["codename"]
+        assert inner["version"] == "2.120", inner["version"]
+        assert inner["codename"] == expected_codename(), "codename mismatch"
         for alg in ("fast", "slow", "sha256", "wasm-sha256", "argon2id", "hashx",
                     "tensor"):
             assert alg in inner["algorithms"], alg
@@ -229,6 +237,12 @@ def main():
         assert "PAST THE WALL" in text, text[:200]
         assert "<html>" in text, "HTML was stripped"
         assert "<script" in text, "script tags were stripped"
+    elif mode == "fetch_many":
+        r = ids[4]["result"]
+        assert r["isError"] is False, tool_text(ids[4])
+        text = tool_text(ids[4])
+        assert text.count("status: 200") == 2, text[:500]
+        assert "PAST THE WALL" in text, text[:500]
     elif mode == "dump_headers":
         r = ids[3]["result"]
         assert r["isError"] is False, tool_text(ids[3])
@@ -273,11 +287,11 @@ check() { # mode description
 
 check valid "stdout lines are all JSON-RPC 2.0 objects"
 check init "initialize returns protocolVersion 2024-11-05 and serverInfo.name anubis"
-check tools "tools/list lists exactly anubis_backends, anubis_dump_headers, anubis_fetch, anubis_fetch_raw, anubis_solve, anubis_solve_raw, anubis_version"
+check tools "tools/list lists exactly anubis_backends, anubis_dump_headers, anubis_fetch, anubis_fetch_many, anubis_fetch_raw, anubis_solve, anubis_solve_raw, anubis_version"
 check solve_sha256 "anubis_solve sha256 difficulty 4 returns nonce and 64-hex response"
 check solve_tensor "anubis_solve tensor difficulty 2 returns nonce and 64-hex response"
 check solve_raw "anubis_solve_raw takes the raw challenge and returns the raw pass-challenge query"
-check version "anubis_version returns version 2.115 and codename loliconStandsForLolipopAsInAndroid5andConAsInConsole"
+check version "anubis_version returns version 2.120 and the release codename"
 check backends "anubis_backends agrees with the library inventory"
 check unknown "unknown method returns JSON-RPC error -32601"
 check ping "ping returns an empty result"
@@ -333,7 +347,8 @@ else
         run_requests "$OUT3" \
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"anubis_fetch\",\"arguments\":{\"url\":\"$GATE_URL\"}}}" \
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"anubis_fetch_raw\",\"arguments\":{\"url\":\"$GATE_URL\"}}}" \
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"anubis_dump_headers\",\"arguments\":{\"url\":\"$GATE_URL\"}}}"
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"anubis_dump_headers\",\"arguments\":{\"url\":\"$GATE_URL\",\"cookies\":\"techaro.lol-anubis-auth-b4607146=stale\"}}}" \
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"anubis_fetch_many\",\"arguments\":{\"urls\":[\"$GATE_URL\",\"${GATE_URL}index.html\"]}}}"
         if python3 "$TMP/check.py" fetch "$OUT3"; then
             pass "anubis_fetch through the local gate returns isError false and PAST THE WALL"
             FETCH_OK=1
@@ -349,6 +364,11 @@ else
             pass "anubis_dump_headers returns every response header block"
         else
             fail "anubis_dump_headers returns every response header block"
+        fi
+        if python3 "$TMP/check.py" fetch_many "$OUT3"; then
+            pass "anubis_fetch_many fetches multiple URLs concurrently"
+        else
+            fail "anubis_fetch_many fetches multiple URLs concurrently"
         fi
     else
         fail "anubis_fetch through the local gate (gate did not start)"

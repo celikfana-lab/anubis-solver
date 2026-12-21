@@ -55,6 +55,8 @@ typedef int CURLcode;
 #define CURLOPT_HEADERDATA 10029          /* OBJECTPOINT + 29  */
 #define CURLOPT_HEADERFUNCTION 20079      /* FUNCTIONPOINT + 79 */
 #define CURLOPT_COOKIE 10022              /* STRINGPOINT + 22  */
+#define CURLOPT_COOKIELIST 10135          /* STRINGPOINT + 135 */
+#define CURLOPT_TCP_KEEPALIVE 213         /* LONG + 213        */
 #define CURLINFO_COOKIELIST 0x40001c      /* CURLINFO_SLIST + 28 */
 
 /* Only the shape matters: libcurl hands out a singly linked list of strings
@@ -272,14 +274,54 @@ static const struct alias aliases[] = {
     {"safari", safari_names},
 };
 
-/* Does this build accept the exact profile? A throwaway handle answers that
- * without committing to one; impersonate() on a fresh handle is cheap. */
+/* Does this build accept the exact profile? The answer never changes for a
+ * loaded library, so cache it: creating a throwaway easy handle for every
+ * profile lookup was pure startup overhead on every fetch. */
+struct profile_cache_entry {
+    char name[64];
+    int ok;
+};
+static struct profile_cache_entry g_profiles[32];
+static size_t g_profiles_n;
+static pthread_mutex_t g_profile_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static int profile_exists(const char *name) {
-    CURL *h = g_imp.easy_init();
+    CURL *h;
     CURLcode rc;
+    size_t i;
+    int cached = -1;
+
+    pthread_mutex_lock(&g_profile_mu);
+    for (i = 0; i < g_profiles_n; i++) {
+        if (strcmp(g_profiles[i].name, name) == 0) {
+            cached = g_profiles[i].ok;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_profile_mu);
+    if (cached >= 0) {
+        return cached;
+    }
+
+    h = g_imp.easy_init();
     if (!h) return 0;
     rc = g_imp.easy_impersonate(h, name, 1);
     g_imp.easy_cleanup(h);
+
+    pthread_mutex_lock(&g_profile_mu);
+    /* A duplicate can only appear if two threads raced the miss; either
+     * answer is the same for a fixed library, so keep the first. */
+    for (i = 0; i < g_profiles_n; i++) {
+        if (strcmp(g_profiles[i].name, name) == 0) break;
+    }
+    if (i == g_profiles_n && g_profiles_n < sizeof g_profiles / sizeof g_profiles[0] &&
+        strlen(name) < sizeof g_profiles[0].name) {
+        snprintf(g_profiles[g_profiles_n].name,
+                 sizeof g_profiles[g_profiles_n].name, "%s", name);
+        g_profiles[g_profiles_n].ok = (rc == CURLE_OK);
+        g_profiles_n++;
+    }
+    pthread_mutex_unlock(&g_profile_mu);
     return rc == CURLE_OK;
 }
 
@@ -419,6 +461,7 @@ anubis_imp_handle *anubis_imp_open(const char *target, char *err, size_t err_cap
      * cookie must travel on the next request without touching disk. */
     g_imp.easy_setopt(h->curl, CURLOPT_COOKIEFILE, "");
     g_imp.easy_setopt(h->curl, CURLOPT_ACCEPT_ENCODING, "");
+    g_imp.easy_setopt(h->curl, CURLOPT_TCP_KEEPALIVE, 1L);
     g_imp.easy_setopt(h->curl, CURLOPT_WRITEFUNCTION, write_cb);
     return h;
 }
@@ -428,6 +471,51 @@ void anubis_imp_close(anubis_imp_handle *h) {
     if (h->curl) g_imp.easy_cleanup(h->curl);
     free(h->seed_cookies);
     free(h);
+}
+
+/* One persistent easy handle per thread. Its connection cache is what makes
+ * repeated fetches to the same gate reuse the TLS connection instead of
+ * renegotiating it; its cookie jar is cleared on every acquire. */
+static __thread anubis_imp_handle *tls_imp_handle;
+
+anubis_imp_handle *anubis_imp_acquire(const char *target, char *err, size_t err_cap) {
+    char resolved[64];
+    anubis_imp_handle *h;
+
+    if (anubis_imp_load(err, err_cap) != 0) return NULL;
+    if (anubis_imp_resolve_target(target, resolved, sizeof resolved) != 0) {
+        if (err && err_cap)
+            snprintf(err, err_cap,
+                     "impersonation profile '%s' is not in this build of "
+                     "libcurl-impersonate", target ? target : "(null)");
+        return NULL;
+    }
+    h = tls_imp_handle;
+    if (h && strcmp(anubis_imp_handle_target(h), resolved) == 0) {
+        /* Drop the previous fetch's cookies and seed, keep the connection
+         * pool and resolved connection/DNS caches. */
+        g_imp.easy_setopt(h->curl, CURLOPT_COOKIELIST, "ALL");
+        free(h->seed_cookies);
+        h->seed_cookies = NULL;
+        h->seed_sent = 0;
+        return h;
+    }
+    if (h) {
+        anubis_imp_close(h);
+        tls_imp_handle = NULL;
+    }
+    h = anubis_imp_open(resolved, err, err_cap);
+    if (h) tls_imp_handle = h;
+    return h;
+}
+
+void anubis_imp_release(anubis_imp_handle *h) {
+    /* The handle stays cached on this thread. Clear the one-shot seed so a
+     * later call that supplies no cookies does not inherit this one's. */
+    if (!h) return;
+    free(h->seed_cookies);
+    h->seed_cookies = NULL;
+    h->seed_sent = 0;
 }
 
 void anubis_imp_set_cookies(anubis_imp_handle *h, const char *cookies) {

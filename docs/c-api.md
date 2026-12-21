@@ -401,6 +401,7 @@ if (anubis_fetch_get_with("https://example.com/", "chrome", &page) == 0) {
 |---|---|
 | `anubis_fetch_get(url, &page)` | fetch, solving any challenge; default transport |
 | `anubis_fetch_get_with(url, target, &page)` | same, with a per-call TLS profile |
+| `anubis_fetch_get_many(urls, count, target, pages)` | fetch up to 8 URLs concurrently with the shared per-origin cookie cache |
 | `anubis_fetch_get_dump(url, target, &dump)` | same, plus `anubis_page_dump.headers`: every response header block seen, in order |
 | `anubis_page_dump_free(&dump)` | free a dump (`anubis_page_free` for the embedded page) |
 | `anubis_fetch_set_impersonate(target)` | process default: `auto`, `off`, `chrome`, `chrome116`, … |
@@ -431,3 +432,19 @@ Impersonation is a runtime `dlopen()` of a libcurl-impersonate, searched for in
 executable, then the system loader path. Without it the built-in OpenSSL client
 runs, and asking for a profile explicitly is an error instead of a silent
 downgrade.
+
+Both transports keep per-thread connection state across `anubis_fetch_get*`
+calls: the built-in client caches one keep-alive connection, its `SSL_CTX`, a
+resumable TLS session and resolved addresses; libcurl keeps a thread-local easy
+handle with its connection pool (the cookie jar is cleared on each fetch so
+one call's session never leaks into the next). The challenge parser extracts
+the script body and all fields in one bounded pass, and a `pass-challenge`
+response that already returned the final page is used directly, saving the
+extra GET the old curl path paid.
+
+Successful auth cookies are cached in-process per origin (`ANUBIS_COOKIE_CACHE_TTL`
+seconds, default 3600, `0` disables). Callers that pass explicit `cookies` still
+use their value; a challenge response evicts the cached entry. CPU solves use a
+per-caller persistent worker pool, with fewer threads for very small expected
+work (`ANUBIS_THREAD_POOL=0` / `ANUBIS_ADAPTIVE_THREADS=0` restore spawning and
+fixed thread counts).

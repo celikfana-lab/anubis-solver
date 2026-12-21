@@ -56,6 +56,15 @@ has() { # has <grep -q pattern> -> 1/0 on $BODY
     if grep -q -- "$1" "$BODY" 2>/dev/null; then echo 1; else echo 0; fi
 }
 
+contains_codename() { # contains_codename <file> <prefix> <suffix>
+    python3 - "$1" "$ROOT/2.120.md" "$2" "$3" <<'PY'
+import sys
+data = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+codename = open(sys.argv[2], encoding="utf-8").read().strip()
+print(1 if sys.argv[3] + codename + sys.argv[4] in data else 0)
+PY
+}
+
 code_is() { [ "$1" = "$2" ] && echo 1 || echo 0; }
 
 jget() { # jget <field> -> value from the JSON in $BODY
@@ -158,23 +167,22 @@ if ! wait_http_200 "$API/healthz"; then
     cat "$TMP/api.log"
     exit 1
 fi
-head -1 "$TMP/api.log" | grep -q '^anubis_api 2.115 "loliconStandsForLolipopAsInAndroid5andConAsInConsole" listening on ' \
-    && ck "startup line names version and codename" 1 \
-    || ck "startup line names version and codename" 0
+ck "startup line names version and codename" \
+   "$(contains_codename "$TMP/api.log" 'anubis_api 2.120 "' '" listening on ')"
 
 # ---- GET /healthz -------------------------------------------------------
 
 CODE="$(http GET "$API/healthz")"
 ck "GET /healthz -> 200" "$(code_is "$CODE" 200)"
 ck "/healthz has ok:true" "$(has '"ok":true')"
-ck "/healthz has version 2.115" "$(has '"version":"2.115"')"
-ck "/healthz has codename loliconStandsForLolipopAsInAndroid5andConAsInConsole" "$(has '"codename":"loliconStandsForLolipopAsInAndroid5andConAsInConsole"')"
+ck "/healthz has version 2.120" "$(has '"version":"2.120"')"
+ck "/healthz has the release codename" "$(contains_codename "$BODY" '"codename":"' '"')"
 
 # ---- GET /v1/version ----------------------------------------------------
 
 CODE="$(http GET "$API/v1/version")"
 ck "GET /v1/version -> 200" "$(code_is "$CODE" 200)"
-ck "/v1/version version+codename" "$(has '"version":"2.115","codename":"loliconStandsForLolipopAsInAndroid5andConAsInConsole"')"
+ck "/v1/version version+codename" "$(contains_codename "$BODY" '"version":"2.120","codename":"' '"')"
 ck "/v1/version lists the algorithms" \
    "$(has '"algorithms":\["fast","slow","sha256","wasm-sha256","argon2id","hashx","tensor"\]')"
 
@@ -341,7 +349,7 @@ ck "/v1/fetch_raw reports X-Anubis-Status" \
 ck "/v1/fetch_raw reports X-Anubis-Final-URL" \
    "$(grep -qi '^X-Anubis-Final-URL: http' "$TMP/raw.head" && echo 1 || echo 0)"
 
-CODE="$(http POST "$API/v1/dump_headers" "{\"url\":\"$GATE/\"}")"
+CODE="$(http POST "$API/v1/dump_headers" "{\"url\":\"$GATE/\",\"cookies\":\"anubis-auth=stale\"}")"
 ck "POST /v1/dump_headers through live Anubis gate -> 200" "$(code_is "$CODE" 200)"
 ck "/v1/dump_headers reports a headers_len" "$(has '"headers_len":')"
 ck "/v1/dump_headers captured the Anubis cookie" "$(has 'et-Cookie')"
@@ -352,9 +360,9 @@ ck "/v1/dump_headers has every response, not just the last" \
 # ---- end-to-end: session cookies ---------------------------------------
 
 CODE="$(http POST "$API/v1/fetch" "{\"url\":\"$GATE/\"}")"
-ck "/v1/fetch cold call reports solved" "$(has '"solved":true')"
+ck "/v1/fetch without cookies reuses the cached session" "$(has '"solved":false')"
 COOKIES="$(jget cookies)"
-ck "/v1/fetch cold call returns a cookie jar" \
+ck "/v1/fetch cached call returns a cookie jar" \
    "$([ -n "$COOKIES" ] && echo 1 || echo 0)"
 
 # Whitespace after the comma on purpose: the JSON walker used to stop there.

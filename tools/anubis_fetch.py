@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import sys
+import threading
 import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,6 +24,21 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import anubis_solver  # noqa: E402
+
+_SOLVER_LOCK = threading.Lock()
+_SOLVERS: dict[int | None, anubis_solver.AnubisSolver] = {}
+
+
+def _shared_solver(threads: int | None = None) -> anubis_solver.AnubisSolver:
+    """Reuse one AnubisSolver per thread setting so the native library and its
+    argtypes are set up once per process instead of on every fetch()."""
+    key = threads
+    with _SOLVER_LOCK:
+        solver = _SOLVERS.get(key)
+        if solver is None:
+            solver = anubis_solver.AnubisSolver(threads=threads)
+            _SOLVERS[key] = solver
+        return solver
 
 UA_CHROME = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -72,6 +88,7 @@ def fetch(url: str, *, threads: int | None = None, timeout: float = 30.0,
         timeout=timeout,
         threads=threads,
         impersonate=impersonate,
+        solver=_shared_solver(threads),
     )
     resp = client.get(url)
 

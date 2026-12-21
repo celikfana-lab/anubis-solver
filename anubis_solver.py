@@ -49,6 +49,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import warnings
 from html import unescape
@@ -75,7 +76,7 @@ REQUEST_ERRORS: tuple[type[BaseException], ...] = (
     else (requests.RequestException,)
 )
 
-__version__ = "2.115"
+__version__ = "2.120"
 __all__ = [
     "AnubisClient",
     "make_session",
@@ -232,8 +233,29 @@ def _candidate_paths() -> list[Path]:
     return paths
 
 
+_CDLL_CACHE: dict[str, ctypes.CDLL] = {}
+_CDLL_LOCK = threading.Lock()
+_BUILD_ATTEMPTED = False
+
+
+def _open_cdll(path: str | os.PathLike) -> ctypes.CDLL:
+    key = str(Path(path).resolve())
+    with _CDLL_LOCK:
+        lib = _CDLL_CACHE.get(key)
+        if lib is not None:
+            return lib
+        lib = ctypes.CDLL(str(path))
+        _CDLL_CACHE[key] = lib
+        return lib
+
+
 def _build_library() -> Path | None:
     """Build the shared object with make (C compiler + x86-64 assembler)."""
+    global _BUILD_ATTEMPTED
+    with _CDLL_LOCK:
+        if _BUILD_ATTEMPTED:
+            return None
+        _BUILD_ATTEMPTED = True
     if not (_HERE / "Makefile").exists():
         return None
     out = _HERE / "libanubis_solver.so"
@@ -253,15 +275,15 @@ def _build_library() -> Path | None:
 
 def load_library(path: str | os.PathLike | None = None) -> ctypes.CDLL:
     if path is not None:
-        return ctypes.CDLL(str(path))
+        return _open_cdll(path)
 
     for candidate in _candidate_paths():
         if candidate.exists():
-            return ctypes.CDLL(str(candidate))
+            return _open_cdll(candidate)
 
     built = _build_library()
     if built is not None:
-        return ctypes.CDLL(str(built))
+        return _open_cdll(built)
 
     raise SolverError(
         "could not find or build libanubis_solver.so; run `make` in "
@@ -1365,6 +1387,30 @@ _JSON_SCRIPT_RE = re.compile(
 _ANY_JSON_SCRIPT_RE = re.compile(
     r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', re.S | re.I
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script", re.I)
+
+
+def _script_body_around(html: str, marker_lower: int) -> str | None:
+    """Return the body of the <script> element containing a marker at index.
+
+    String search first and regex only as a shape fallback: on a normal page
+    this avoids running two case-insensitive DOTALL regexes over the body.
+    """
+    open_at = html.rfind("<script", 0, marker_lower)
+    if open_at == -1:
+        close_match = re.search(
+            r"<script[^>]*>", html[:marker_lower], re.I | re.S
+        )
+        if close_match is None:
+            return None
+        open_at = close_match.start()
+    gt = html.find(">", open_at)
+    if gt == -1:
+        return None
+    close_match = _SCRIPT_CLOSE_RE.search(html, gt + 1)
+    if close_match is None:
+        return None
+    return html[gt + 1:close_match.start()]
 
 
 def parse_challenge(html: str) -> AnubisChallenge | None:
@@ -1373,19 +1419,26 @@ def parse_challenge(html: str) -> AnubisChallenge | None:
     Returns ``None`` when the page is not a challenge page (i.e. the request
     already passed, or the target is not protected).
     """
-    match = _JSON_SCRIPT_RE.search(html)
-    if match is None:
+    body: str | None = None
+    marker = html.find('id="anubis_challenge"')
+    if marker == -1:
+        m = re.search(r'id\s*=\s*["\']anubis_challenge["\']', html, re.I)
+        if m is not None:
+            marker = m.start()
+    if marker != -1:
+        body = _script_body_around(html, marker)
+    if body is None:
         # Defensive fallback: find any JSON script tag that looks like a
         # challenge payload. Keeps working if templ changes the tag shape.
         for candidate in _ANY_JSON_SCRIPT_RE.finditer(html):
-            body = candidate.group(1).strip()
-            if '"randomData"' in body and '"rules"' in body:
-                match = candidate
+            candidate_body = candidate.group(1)
+            if '"randomData"' in candidate_body and '"rules"' in candidate_body:
+                body = candidate_body
                 break
-    if match is None:
+    if body is None:
         return None
 
-    body = match.group(1).strip()
+    body = body.strip()
     try:
         payload = json.loads(body)
     except json.JSONDecodeError as exc:
@@ -2192,7 +2245,7 @@ class AnubisClient:
             return url
         return self.base_url + ("" if url.startswith("/") else "/") + url
 
-    def _is_challenge(self, resp: requests.Response) -> bool:
+    def _is_challenge(self, resp: requests.Response, text: str | None = None) -> bool:
         """True for both modern pages (embedded JSON) and pre-1.17 pages.
 
         Before v1.17 the challenge is not embedded in the page; the browser
@@ -2200,7 +2253,8 @@ class AnubisClient:
         assets they load.
         """
         ctype = resp.headers.get("Content-Type", "")
-        text = resp.text
+        if text is None:
+            text = resp.text
         if "html" not in ctype and "html" not in text[:200].lower():
             return False
         if 'id="anubis_challenge"' in text:
@@ -2355,17 +2409,18 @@ class AnubisClient:
         kwargs.setdefault("timeout", self.timeout)
         resp = self.session.get(url, **kwargs)
 
-        if self.use_cve and self._is_challenge(resp):
+        if self.use_cve and self._is_challenge(resp, resp.text):
             bypassed = self._try_cve_bypass(url, **kwargs)
             if bypassed is not None:
                 self.cve_bypasses += 1
                 return bypassed
 
         for _ in range(self.max_attempts):
-            if not self._is_challenge(resp):
+            text = resp.text
+            if not self._is_challenge(resp, text):
                 return resp
 
-            challenge = parse_challenge(resp.text)
+            challenge = parse_challenge(text)
             if challenge is None:
                 challenge = self._legacy_challenge()
             if challenge is None:
@@ -2443,9 +2498,10 @@ class CrowdSecClient:
         return self.base_url + ("" if url.startswith("/") else "/") + url
 
     @staticmethod
-    def is_challenge(resp: requests.Response) -> bool:
+    def is_challenge(resp: requests.Response, text: str | None = None) -> bool:
         """Cheap shape check, so an ordinary page is never parsed as one."""
-        text = resp.text
+        if text is None:
+            text = resp.text
         return "_powD=" in text and 'type="module"' in text
 
     def pass_challenge(self, page_url: str = "/") -> CrowdSecSolution:
@@ -2489,9 +2545,10 @@ class CrowdSecClient:
         resp = self.session.get(url, **kwargs)
 
         for _ in range(self.max_attempts):
-            if not self.is_challenge(resp):
+            text = resp.text
+            if not self.is_challenge(resp, text):
                 return resp
-            challenge = parse_crowdsec_challenge(resp.text)
+            challenge = parse_crowdsec_challenge(text)
             if challenge is None:
                 raise ChallengeError(
                     "page looks like a crowdsec challenge but no parameters "
@@ -2588,13 +2645,18 @@ class GoAwayClient:
             return url
         return self.base_url + ("" if url.startswith("/") else "/") + url
 
-    def is_challenge(self, resp: requests.Response) -> bool:
+    def is_challenge(self, resp: requests.Response, text: str | None = None) -> bool:
+        if text is None:
+            text = resp.text
         return bool(
-            self.solver.detect_provider_mask(resp.text) & ANUBIS_PROVIDER_GOAWAY
+            self.solver.detect_provider_mask(text) & ANUBIS_PROVIDER_GOAWAY
         )
 
-    def _parse_challenge(self, resp: requests.Response) -> GoAwayChallenge:
-        match = _GOAWAY_SCRIPT_RE.search(resp.text)
+    def _parse_challenge(self, resp: requests.Response,
+                         text: str | None = None) -> GoAwayChallenge:
+        if text is None:
+            text = resp.text
+        match = _GOAWAY_SCRIPT_RE.search(text)
         if match is None:
             raise ChallengeError("go-away page has no script.mjs loader")
         script_url = urljoin(resp.url, unescape(match.group(1)))
@@ -2654,9 +2716,10 @@ class GoAwayClient:
     def pass_challenge(self, page_url: str = "/") -> GoAwaySolution:
         """Fetch a challenge page, solve it, verify, return the solution."""
         resp = self.session.get(self._abs(page_url), timeout=self.timeout)
-        if not self.is_challenge(resp):
+        text = resp.text
+        if not self.is_challenge(resp, text):
             raise ChallengeError("no go-away challenge at " + page_url)
-        return self._solve(self._parse_challenge(resp))
+        return self._solve(self._parse_challenge(resp, text))
 
     def get(self, path: str = "/", **kwargs: Any) -> requests.Response:
         """GET a URL, solving a go-away challenge on the way."""
@@ -2665,9 +2728,10 @@ class GoAwayClient:
         resp = self.session.get(url, **kwargs)
 
         for _ in range(self.max_attempts):
-            if not self.is_challenge(resp):
+            text = resp.text
+            if not self.is_challenge(resp, text):
                 return resp
-            self._solve(self._parse_challenge(resp))
+            self._solve(self._parse_challenge(resp, text))
             resp = self.session.get(url, **kwargs)
 
         return resp

@@ -59,6 +59,14 @@ typedef struct anubis_imp_handle anubis_imp_handle;
 anubis_imp_handle *anubis_imp_open(const char *target, char *err, size_t err_cap);
 void anubis_imp_close(anubis_imp_handle *h);
 
+/* Thread-local persistent handle: keeps libcurl's connection cache and DNS
+ * cache alive between fetches. Each call clears the cookie engine so a stale
+ * jar from an earlier fetch can never leak into this one; the caller then
+ * seeds its own cookies with anubis_imp_set_cookies(). Release() leaves the
+ * handle idle for the next fetch on this thread rather than destroying it. */
+anubis_imp_handle *anubis_imp_acquire(const char *target, char *err, size_t err_cap);
+void anubis_imp_release(anubis_imp_handle *h);
+
 /* Concrete profile the handle was opened with (e.g. "chrome116"). */
 const char *anubis_imp_handle_target(const anubis_imp_handle *h);
 

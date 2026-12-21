@@ -42,10 +42,10 @@ extern "C" {
  * Introspection
  * ------------------------------------------------------------------ */
 
-/* Library version, e.g. "2.111". */
+/* Library version, e.g. "2.115". */
 ANUBIS_API const char *anubis_solver_version(void);
 
-/* Release codename, e.g. "JeffreyEpsteinHasSomeNiceFNAF_rule34". */
+/* Release codename, e.g. "loliconStandsForLolipopAsInAndroid5andConAsInConsole". */
 ANUBIS_API const char *anubis_solver_codename(void);
 
 /* ------------------------------------------------------------------ *

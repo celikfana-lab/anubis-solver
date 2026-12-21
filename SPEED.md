@@ -339,7 +339,7 @@ peaks at two threads on this board.
 
 ### NEON/SHA-2 vs OpenSSL on the Pi 5 (2026-12-20)
 
-The current 2.111 tree was built on the same Pi 5 with GCC 14.2.0 and OpenSSL
+The current 2.115 tree was built on the same Pi 5 with GCC 14.2.0 and OpenSSL
 3.5.7, one thread pinned to one Cortex-A76 core with `taskset -c 0` (ondemand
 governor). The 200 single-block correctness cases matched OpenSSL's public
 `SHA256_Transform()`, and the kernel cost is the same within noise:

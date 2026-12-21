@@ -44,7 +44,7 @@
 
 #define MAX_HEADER 65536
 #define MAX_BODY (32u << 20)
-#define UA "anubis-c/2.111"
+#define UA "anubis-c/2.115"
 
 /* ------------------------------------------------------------------ util */
 
@@ -1134,7 +1134,7 @@ static int open_transport(xport *x, const char *target, anubis_page *out) {
 }
 
 const char *anubis_fetch_version(void) {
-    return "2.111 \"JeffreyEpsteinHasSomeNiceFNAF_rule34\"";
+    return "2.115 \"loliconStandsForLolipopAsInAndroid5andConAsInConsole\"";
 }
 
 void anubis_page_free(anubis_page *page) {

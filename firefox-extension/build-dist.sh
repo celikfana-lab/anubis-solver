@@ -51,6 +51,9 @@ cp "$ROOT/anubis_solver.py" "$OUT/"
 cp "$LIB" "$OUT/"
 cp "$HERE/install.sh" "$OUT/"
 cp "$HERE/README.md" "$OUT/README.md"
+mkdir -p "$OUT/ws-host"
+cp "$HERE/ws-host/anubis_ws_server.py" "$OUT/ws-host/"
+cp "$HERE/ws-host/README.md" "$OUT/ws-host/README.md"
 
 cat > "$OUT/INSTALL.txt" <<TXT
 anubis-solver $VERSION ($OS/$ARCH)
@@ -68,6 +71,11 @@ anubis-solver $VERSION ($OS/$ARCH)
    restart Firefox: manifests are read at startup.
    Needs Python 3.9+ and the engine next to this file ($(basename "$LIB")),
    which is bundled. On Windows, install.sh does not apply: see README.md.
+
+3. optional WebSocket host (no native-messaging install needed)
+     python3 ws-host/anubis_ws_server.py
+   Then select "websocket" (or leave "auto") under Host transport in the panel.
+   Default endpoint: ws://127.0.0.1:8765/
 TXT
 
 tar -C "$ROOT/build" -czf "$OUT.tar.gz" "$NAME"

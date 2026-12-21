@@ -68,6 +68,19 @@
   <h2>Speed by engine</h2>
   <div id="engines"></div>
 
+  <h2>Host transport</h2>
+  <div class="backends">
+    <div class="backend">
+      <label for="host-mode">mode</label>
+      <select id="host-mode">
+        <option value="auto">auto — WebSocket, then native</option>
+        <option value="websocket">WebSocket</option>
+        <option value="native">native messaging</option>
+      </select>
+      <span class="rate" id="host-mode-note"></span>
+    </div>
+  </div>
+
   <h2>Backends per algorithm</h2>
   <div id="backends" class="backends"></div>
   <div class="row">
@@ -87,6 +100,7 @@
   <p class="note" id="note"></p>
 
   <script src="stats-store.js"></script>
+  <script src="transport.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

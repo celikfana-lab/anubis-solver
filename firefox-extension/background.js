@@ -20,7 +20,6 @@
 // single-core in-page miner never starts and the progress bar is ours. If the
 // page asks us to stand down (nothing of ours worked), the tab is unblocked.
 
-const HOST = "anubis_solver";
 const PASS_PATH = "/.within.website/x/cmd/anubis/api/pass-challenge";
 
 /** tabId -> true while a native solve is running for that tab */
@@ -100,90 +99,80 @@ function solveForTab(tabId, tabUrl, challenge) {
   if (solving.has(tabId)) return;
   solving.set(tabId, true);
 
-  let port;
-  try {
-    // Android has no native messaging at all: the API is missing rather than
-    // failing, so check before calling. The page is told to use its own engine
-    // in the catch block below, which is the same path a desktop without the
-    // host manifest takes.
-    if (typeof browser.runtime.connectNative !== "function") {
-      throw new Error("native messaging is not available in this browser");
-    }
-    port = browser.runtime.connectNative(HOST);
-  } catch (err) {
-    solving.delete(tabId);
-    // connectNative can throw when no host manifest exists at all (rather than
-    // return a port that then disconnects). The page must still be told to use
-    // its own fallback engine, or it waits on a native solve that never starts.
-    relay(tabId, { event: "unavailable" });
-    browser.tabs
-      .sendMessage(tabId, { type: "anubis-native-mode", platform: platform() })
-      .catch(() => {});
-    notify("native host not reachable", withInstallHint(String(err)));
-    return;
-  }
-
   let finished = false;
   let started = null;          // what the start frame said, for the stats panel
+  let transport = null;
 
-  port.onMessage.addListener((frame) => {
-    relay(tabId, frame);
-    if (frame.event === "start") {
-      started = { kernel: frame.kernel, rate: frame.rate };
-      return;
-    }
-    if (frame.event !== "done") return;
-    // A stream has one end, and the challenge is single-use: a duplicate done
-    // frame would navigate twice and the second redemption answers 500
-    // "double_spend".
-    if (finished) return;
-    finished = true;
-    solving.delete(tabId);
-    try {
-      port.disconnect();
-    } catch {
-      /* already gone */
-    }
-    if (frame.ok) {
-      recordSolve({
-        algorithm: challenge.algorithm,
-        difficulty: challenge.difficulty,
-        engine: frame.kernel || started?.kernel || "native",
-        ms: frame.elapsedMs ?? 0,
-        rate: frame.rate ?? started?.rate ?? 0,
-        url: tabUrl,
-      });
-      browser.tabs.update(tabId, { url: passUrl(tabUrl, challenge, frame) });
-    } else {
-      notify("solve failed", frame.error ?? "unknown error");
-    }
-  });
-
-  port.onDisconnect.addListener(() => {
-    solving.delete(tabId);
-    if (finished) return;
-    // Nothing came back: no host on this machine (Windows/macOS without
-    // install.sh). Tell the page so it can use the wasm kernel in a Worker.
+  const unblockPage = () => {
     relay(tabId, { event: "unavailable" });
     browser.tabs
       .sendMessage(tabId, { type: "anubis-native-mode", platform: platform() })
       .catch(() => {});
-    const err = browser.runtime.lastError?.message ?? "the native host exited";
-    relay(tabId, { event: "done", ok: false, error: err });
-    notify("native host stopped", withInstallHint(err));
-  });
+  };
 
-  try {
-    port.postMessage({
-      cmd: "solve_stream",
-      algorithm: challenge.algorithm,
-      randomData: challenge.randomData,
-      difficulty: challenge.difficulty,
-    });
-  } catch (err) {
+  const stop = () => {
+    if (finished) return false;
+    finished = true;
     solving.delete(tabId);
-    notify("could not ask the host", String(err));
-  }
+    try { transport?.close(); } catch (_) { /* already gone */ }
+    return true;
+  };
+
+  const noHost = (err) => {
+    if (!stop()) return;
+    unblockPage();
+    const message = err?.message ?? String(err);
+    notify("solver host not reachable", withInstallHint(message));
+  };
+
+  transport = AnubisTransport.stream({
+    cmd: "solve_stream",
+    algorithm: challenge.algorithm,
+    randomData: challenge.randomData,
+    difficulty: challenge.difficulty,
+  }, {
+    onFrame(frame) {
+      relay(tabId, frame);
+      if (frame.event === "start") {
+        started = { kernel: frame.kernel, rate: frame.rate };
+        return;
+      }
+      if (frame.event !== "done") return;
+      // A stream has one end, and the challenge is single-use: a duplicate done
+      // frame would navigate twice and the second redemption answers 500
+      // "double_spend".
+      if (finished) return;
+      finished = true;
+      solving.delete(tabId);
+      try { transport?.close(); } catch (_) { /* already gone */ }
+      if (frame.ok) {
+        recordSolve({
+          algorithm: challenge.algorithm,
+          difficulty: challenge.difficulty,
+          engine: frame.kernel || started?.kernel || "native",
+          ms: frame.elapsedMs ?? 0,
+          rate: frame.rate ?? started?.rate ?? 0,
+          url: tabUrl,
+        });
+        browser.tabs.update(tabId, { url: passUrl(tabUrl, challenge, frame) });
+      } else {
+        notify("solve failed", frame.error ?? "unknown error");
+      }
+    },
+    onUnavailable(err) {
+      noHost(err);
+    },
+    onDisconnect(err) {
+      if (finished) return;
+      // Connected, then the host went away before a done frame. The page must
+      // still get its wasm fallback and a final error, as with native messaging.
+      if (!stop()) return;
+      unblockPage();
+      relay(tabId, { event: "done", ok: false,
+                     error: err?.message ?? "the host disconnected" });
+      notify("solver host stopped", withInstallHint(err?.message ?? String(err)));
+    },
+  });
 }
 
 // The content script's auto-detection.

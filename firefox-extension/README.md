@@ -149,8 +149,10 @@ A live `difficulty 12` challenge — 4,000 hashes on average — is solved in
 ```
 page load
    └─ content.js            reads <script id="anubis_challenge">, starts the bar
-   └─ background.js         cancels the page's .wasm, then tries the native host
-        └─ anubis_native.py    (Firefox starts it; 4-byte length + JSON on stdio)
+   └─ background.js         cancels the page's .wasm, then tries the solver host
+        └─ transport.js        picks native messaging and/or WebSocket
+        ├─ anubis_ws_server.py  local WS daemon; JSON text frames
+        └─ anubis_native.py     Firefox starts it; 4-byte length + JSON on stdio
              └─ libanubis_solver.so   the C engine, every backend it finds
    └─ if the host is absent: webgpu/gpu-solver.js  (self-check, then scan)
         sha256   → webgpu/sha256.wgsl, else wasm 4-wide
@@ -163,6 +165,10 @@ page load
 
 Native messaging cannot be used from a content script, so the content script only
 extracts the challenge; everything else happens in the background script.
+The toolbar panel's **Host transport** selector chooses `auto` (WebSocket,
+then native messaging), `websocket`, or `native`. The WebSocket endpoint
+defaults to `ws://127.0.0.1:8765/`; run `python3 ws-host/anubis_ws_server.py`
+to serve it. See [ws-host/README.md](ws-host/README.md).
 
 ## Install
 

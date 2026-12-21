@@ -286,6 +286,116 @@ def solve_streaming(solver, payload: dict, emit) -> None:
     emit(done)
 
 
+class SolverHost:
+    """One lazily-created solver, shared by the stdio and WebSocket hosts."""
+
+    def __init__(self, log=_log):
+        self.log = log
+        self.module = None
+        self.solver = None
+
+    def get_solver(self):
+        if self.solver is None:
+            self.module = _load_solver()
+            # ANUBIS_THREADS pins the worker count; useful for benchmarks that
+            # need a single-threaded number, and on machines with a busy CPU.
+            threads = os.environ.get("ANUBIS_THREADS")
+            solver = self.module.AnubisSolver(
+                threads=int(threads) if threads else None
+            )
+            self.solver = solver
+            self.log(
+                f"libanubis_solver {solver.version} · {solver.threads} threads · "
+                f"sha256 batch {solver.batch_width} · gpu {solver.gpu or 'none'}"
+            )
+        return self.solver
+
+
+def handle_request(request: dict, get_solver, emit):
+    """Run one command. Returns a reply dict, or None after emit()ing frames."""
+    cmd = str(request.get("cmd", "")).lower()
+    try:
+        if cmd == "ping":
+            return {"ok": True, "pong": True}
+        if cmd == "info":
+            s = get_solver()
+            return {
+                "ok": True,
+                "version": s.version,
+                "threads": s.threads,
+                "batchWidth": s.batch_width,
+                "gpu": s.gpu,
+                "kernel": s.active_kernel(),
+                "affinity": s.affinity,
+                "algorithms": sorted(s.ALGORITHMS),
+            }
+        if cmd == "solve_stream":
+            s = get_solver()
+            if not request.get("randomData") or request.get("difficulty") is None:
+                raise ValueError("solve_stream needs randomData and difficulty")
+            if str(request.get("algorithm", "")).lower() not in s.ALGORITHMS:
+                raise ValueError(f"unsupported algorithm {request.get('algorithm')!r}")
+            solve_streaming(s, request, emit)
+            return None
+        if cmd == "get_backends":
+            s = get_solver()
+            return {"ok": True, "backends": s.get_backends(),
+                    "gpu": s.gpu, "active": s.active_kernel()}
+        if cmd == "set_backend":
+            algorithm = str(request.get("algorithm", "")).lower()
+            backend = str(request.get("backend", "auto"))
+            chosen = get_solver().set_backend(algorithm, backend)
+            return {"ok": True, "algorithm": algorithm, "backend": chosen}
+        if cmd == "benchmark":
+            budget = float(request.get("budgetMs", 4000))
+            return {"ok": True,
+                    "benchmark": get_solver().benchmark_backends(
+                        budget_ms=budget)}
+        if cmd == "autotune":
+            budget = float(request.get("budgetMs", 4000))
+            return {"ok": True,
+                    "benchmark": get_solver().autotune_backends(
+                        budget_ms=budget)}
+        if cmd == "solve":
+            algorithm = str(request.get("algorithm", "")).lower()
+            random_data = str(request.get("randomData", ""))
+            difficulty = int(request.get("difficulty", 0))
+            if algorithm not in get_solver().ALGORITHMS:
+                raise ValueError(f"unsupported algorithm {algorithm!r}")
+            # the library's own payload shape, so its parser does the work
+            solution = get_solver().solve({
+                "rules": {"algorithm": algorithm, "difficulty": difficulty},
+                "challenge": {"id": "", "randomData": random_data, "method": algorithm},
+            })
+            return {
+                "ok": True,
+                "algorithm": solution.algorithm,
+                "nonce": int(solution.nonce),
+                "response": solution.response_hex,
+                "elapsedMs": float(solution.elapsed_ms),
+            }
+        if cmd == "verify":
+            algorithm = str(request.get("algorithm", "")).lower()
+            random_data = str(request.get("randomData", ""))
+            difficulty = int(request.get("difficulty", 0))
+            nonce = int(request.get("nonce", 0))
+            native = get_solver()._native  # noqa: SLF001 - same package
+            if algorithm in ("fast", "slow"):
+                ok, digest = native._verify_nibbles(random_data, nonce, difficulty)
+            else:
+                verify = {
+                    "sha256": native.verify_bits,
+                    "wasm-sha256": native.verify_bits,
+                    "argon2id": native.verify_argon2id,
+                    "hashx": native.verify_hashx,
+                }[algorithm]
+                ok, digest = verify(random_data, nonce, difficulty)
+            return {"ok": True, "valid": bool(ok), "response": digest}
+        return {"ok": False, "error": f"unknown command {cmd!r}"}
+    except Exception as err:                      # never die on one bad request
+        return {"ok": False, "error": f"{type(err).__name__}: {err}"}
+
+
 def main(argv: list[str]) -> int:
     # Firefox passes the manifest path and, since 55, the add-on ID. Neither is
     # needed to solve, but logging them makes install problems diagnosable.
@@ -294,22 +404,7 @@ def main(argv: list[str]) -> int:
     if len(argv) > 2:
         _log("add-on id:", argv[2])
 
-    module = _load_solver()
-    solver = None
-
-    def get_solver():
-        nonlocal solver
-        if solver is None:
-            # ANUBIS_THREADS pins the worker count; useful for benchmarks that need
-            # a single-threaded number, and on machines with a busy CPU
-            threads = os.environ.get("ANUBIS_THREADS")
-            solver = module.AnubisSolver(threads=int(threads) if threads else None)
-            _log(
-                f"libanubis_solver {solver.version} · {solver.threads} threads · "
-                f"sha256 batch {solver.batch_width} · gpu {solver.gpu or 'none'}"
-            )
-        return solver
-
+    host = SolverHost()
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
     while True:
@@ -321,90 +416,12 @@ def main(argv: list[str]) -> int:
         if request is None:
             return 0                       # the browser closed the pipe
 
-        cmd = str(request.get("cmd", "")).lower()
-        try:
-            if cmd == "ping":
-                reply = {"ok": True, "pong": True}
-            elif cmd == "info":
-                s = get_solver()
-                reply = {
-                    "ok": True,
-                    "version": s.version,
-                    "threads": s.threads,
-                    "batchWidth": s.batch_width,
-                    "gpu": s.gpu,
-                    "kernel": s.active_kernel(),
-                    "affinity": s.affinity,
-                    "algorithms": sorted(s.ALGORITHMS),
-                }
-            elif cmd == "solve_stream":
-                s = get_solver()
-                if not request.get("randomData") or request.get("difficulty") is None:
-                    raise ValueError("solve_stream needs randomData and difficulty")
-                if str(request.get("algorithm", "")).lower() not in s.ALGORITHMS:
-                    raise ValueError(f"unsupported algorithm {request.get('algorithm')!r}")
-                solve_streaming(s, request,
-                                lambda frame: write_message(stdout, frame))
-                continue
-            elif cmd == "get_backends":
-                s = get_solver()
-                reply = {"ok": True, "backends": s.get_backends(),
-                         "gpu": s.gpu, "active": s.active_kernel()}
-            elif cmd == "set_backend":
-                algorithm = str(request.get("algorithm", "")).lower()
-                backend = str(request.get("backend", "auto"))
-                chosen = get_solver().set_backend(algorithm, backend)
-                reply = {"ok": True, "algorithm": algorithm, "backend": chosen}
-            elif cmd == "benchmark":
-                budget = float(request.get("budgetMs", 4000))
-                reply = {"ok": True,
-                         "benchmark": get_solver().benchmark_backends(
-                             budget_ms=budget)}
-            elif cmd == "autotune":
-                budget = float(request.get("budgetMs", 4000))
-                reply = {"ok": True,
-                         "benchmark": get_solver().autotune_backends(
-                             budget_ms=budget)}
-            elif cmd == "solve":
-                algorithm = str(request.get("algorithm", "")).lower()
-                random_data = str(request.get("randomData", ""))
-                difficulty = int(request.get("difficulty", 0))
-                if algorithm not in get_solver().ALGORITHMS:
-                    raise ValueError(f"unsupported algorithm {algorithm!r}")
-                # the library's own payload shape, so its parser does the work
-                solution = get_solver().solve({
-                    "rules": {"algorithm": algorithm, "difficulty": difficulty},
-                    "challenge": {"id": "", "randomData": random_data, "method": algorithm},
-                })
-                reply = {
-                    "ok": True,
-                    "algorithm": solution.algorithm,
-                    "nonce": int(solution.nonce),
-                    "response": solution.response_hex,
-                    "elapsedMs": float(solution.elapsed_ms),
-                }
-            elif cmd == "verify":
-                algorithm = str(request.get("algorithm", "")).lower()
-                random_data = str(request.get("randomData", ""))
-                difficulty = int(request.get("difficulty", 0))
-                nonce = int(request.get("nonce", 0))
-                native = get_solver()._native  # noqa: SLF001 - same package
-                if algorithm in ("fast", "slow"):
-                    ok, digest = native._verify_nibbles(random_data, nonce, difficulty)
-                else:
-                    verify = {
-                        "sha256": native.verify_bits,
-                        "wasm-sha256": native.verify_bits,
-                        "argon2id": native.verify_argon2id,
-                        "hashx": native.verify_hashx,
-                    }[algorithm]
-                    ok, digest = verify(random_data, nonce, difficulty)
-                reply = {"ok": True, "valid": bool(ok), "response": digest}
-            else:
-                reply = {"ok": False, "error": f"unknown command {cmd!r}"}
-        except Exception as err:                      # never die on one bad request
-            reply = {"ok": False, "error": f"{type(err).__name__}: {err}"}
-
+        reply = handle_request(
+            request, host.get_solver,
+            lambda frame: write_message(stdout, frame),
+        )
+        if reply is None:
+            continue                       # solve_stream already emitted frames
         try:
             write_message(stdout, reply)
         except Exception as err:

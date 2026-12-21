@@ -129,29 +129,31 @@
   let backendRates = null;   // last benchmark: {alg: [{backend, ok, rate}]}
 
   function hostRequest(message, timeoutMs = 60000) {
-    return new Promise((resolve, reject) => {
-      let port;
+    return AnubisTransport.request(message, timeoutMs);
+  }
+
+  async function initHostMode() {
+    const sel = $("host-mode");
+    if (!sel) return;
+    let got = {};
+    try {
+      got = await browser.storage.local.get([
+        "anubis_host_mode", "anubis_ws_url", "anubis_ws_token",
+      ]);
+    } catch (_) { /* defaults below */ }
+    const mode = ["auto", "websocket", "native"].includes(got.anubis_host_mode)
+      ? got.anubis_host_mode : "auto";
+    sel.value = mode;
+    const url = got.anubis_ws_url || AnubisTransport.DEFAULT_WS_URL;
+    $("host-mode-note").textContent = got.anubis_ws_token ? `${url} (token set)` : url;
+    sel.addEventListener("change", async () => {
       try {
-        port = browser.runtime.connectNative("anubis_solver");
+        await browser.storage.local.set({ anubis_host_mode: sel.value });
+        $("bench-note").textContent =
+          `Host mode: ${sel.value}. The next solve or popup request uses it.`;
       } catch (err) {
-        reject(err);
-        return;
+        $("bench-note").textContent = `Could not save host mode: ${err.message || err}`;
       }
-      let settled = false;
-      const finish = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        try { port.disconnect(); } catch (_) {}
-        fn(value);
-      };
-      const timer = setTimeout(() => finish(reject, new Error("native host timed out")), timeoutMs);
-      port.onMessage.addListener((msg) => finish(resolve, msg));
-      port.onDisconnect.addListener(() => {
-        const err = browser.runtime.lastError?.message || "native host disconnected";
-        finish(reject, new Error(err));
-      });
-      port.postMessage(message);
     });
   }
 
@@ -182,7 +184,7 @@
     try {
       state = await hostRequest({ cmd: "get_backends" });
     } catch (err) {
-      el.innerHTML = `<div class="empty">Native host not available: ${esc(err.message || err)}</div>`;
+      el.innerHTML = `<div class="empty">Solver host not available: ${esc(err.message || err)}</div>`;
       return;
     }
     const chosen = state.backends || {};
@@ -237,6 +239,7 @@
   });
 
   renderBackends();
+  initHostMode();
 
   render();
 })();

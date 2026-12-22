@@ -10,6 +10,7 @@ Start with [BEGINNER.md](../BEGINNER.md) if this is your first run.
 | [anubis-browser-extensions.md](anubis-browser-extensions.md) | the draft Anubis PR 2156 browser extensions, and why they are a speed bump rather than a browser check |
 | [anubis-challenge-policy-binding.md](anubis-challenge-policy-binding.md) | Anubis v1.29.x challenge method/extension confusion across policy rules (regression in #2165): full report and PoC |
 | [anubis-additional-findings.md](anubis-additional-findings.md) | Additional Anubis v1.29.1 findings: subrequest `X-Original-Uri` policy bypass, CEL `userAgent` duplicate-header mismatch, CEL `query` ignoring `X-Forwarded-Uri`, `X-Real-IP` trust, OG tag prefetch |
+| [metadata-dos.md](metadata-dos.md) | Live validation of the challenge-metadata memory-amplification DoS: cgroup OOM results, per-challenge RSS cost, and 64 GiB extrapolation |
 | [crowdsec.md](crowdsec.md) | CrowdSec AppSec challenge: PoW, K_epoch via QuickJS, submit signing |
 | [mikudom.md](mikudom.md) | MikuDOM: the fpscanner environment model (profiles, fsid, C/Python API) |
 | [mcaptcha.md](mcaptcha.md) | mCaptcha: bincode String prefix, 128-bit score target, token flow |

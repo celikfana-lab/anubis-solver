@@ -120,6 +120,15 @@ With the default 10,000-entry memory store, 10,000 such challenges hold roughly 
 * Give the store a per-entry byte limit in addition to the entry count, and reject `Set` values above the limit.
 * If large metadata is needed only for display/analytics, cap it at the display boundary and never persist the full attacker-controlled string.
 
+### Live validation
+
+A bounded live validation on a 64 GiB host confirmed that Anubis is OOM-killed
+under 256 MB and 512 MB cgroup caps after 143 and 302 oversized-User-Agent
+requests respectively, at roughly 1.7 MB RSS per challenge. With the default
+10,000-entry memory store this extrapolates to roughly 17 GB, which is a
+memory-exhaustion DoS but probably below the 64 GiB host's limit. Full numbers,
+method, and caveats are in [metadata-dos.md](metadata-dos.md).
+
 ---
 
 ## Finding 2 (Medium, SSRF scope escape): OpenGraph prefetch ignores the target URL path prefix

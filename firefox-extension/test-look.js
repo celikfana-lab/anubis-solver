@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const { pickLook, LOOKS, EASTER_ODDS } = require(join(here, "look.js"));
+const { pickLook, LOOKS, EASTER_ODDS, BYPASS_LOOK } = require(join(here, "look.js"));
 
 let checks = 0;
 let fails = 0;
@@ -49,6 +49,8 @@ check("every look has a title and a mascot", LOOKS.every((l) => l.title && l.mas
 check("every mascot ships with the add-on", LOOKS.every((l) => existsSync(join(here, l.mascot))),
   LOOKS.filter((l) => !existsSync(join(here, l.mascot))).map((l) => l.mascot).join(", "));
 check("the easter egg says the line", LOOKS[1].title === "what is the point of life? to like and sub", LOOKS[1].title);
+check("bypass look says the line", BYPASS_LOOK.title === "私は子供が大好きです。", BYPASS_LOOK.title);
+check("bypass look ships wide.png", existsSync(join(here, BYPASS_LOOK.mascot)), BYPASS_LOOK.mascot);
 
 console.log(`\n${checks - fails}/${checks} checks passed`);
 process.exit(fails ? 1 : 0);

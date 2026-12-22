@@ -47,6 +47,12 @@
                     border: 1px solid #333b48; border-radius: 6px; padding: 4px 6px;
                     font: inherit; }
   .backend .rate { grid-column: 2; color: #6c7484; font-size: 10px; margin-top: -2px; }
+  .toggle { display: flex; align-items: center; gap: 8px; margin: 6px 0 2px;
+            padding: 8px 10px; background: #1c1f26; border: 1px solid #2c323d;
+            border-radius: 9px; cursor: pointer; }
+  .toggle input { width: 15px; height: 15px; margin: 0; accent-color: #58c8ff; }
+  .toggle span { color: #e8eaf0; }
+  .toggle .hint { color: #6c7484; font-size: 10.5px; margin: 4px 0 0 25px; }
 </style>
 </head>
 <body>
@@ -80,6 +86,24 @@
       <span class="rate" id="host-mode-note"></span>
     </div>
   </div>
+
+  <h2>Challenges</h2>
+  <label class="toggle" for="auto-skip">
+    <input type="checkbox" id="auto-skip" checked>
+    <span>Auto skip challenges</span>
+  </label>
+  <p class="note" id="auto-skip-note">When on, the extension solves and skips
+    Anubis challenge pages automatically, attempting the full
+    <code>X-Original-Uri</code> policy bypass first and falling back to solving
+    only if the site is not vulnerable. When off, the page's own solver handles
+    challenges unless you click Solve this page.</p>
+  <label class="toggle" for="allow-remote-bypass">
+    <input type="checkbox" id="allow-remote-bypass">
+    <span>Allow full bypass on remote sites</span>
+  </label>
+  <p class="note" id="allow-remote-bypass-note">Off by default: the full bypass
+    is limited to loopback/private targets (localhost, 127.0.0.0/8, private
+    LAN/VPN ranges). Enable only on systems you are authorized to test.</p>
 
   <h2>Backends per algorithm</h2>
   <div id="backends" class="backends"></div>

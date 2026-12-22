@@ -104,13 +104,61 @@
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (tab && tab.id != null) {
       try {
-        await browser.tabs.executeScript(tab.id, { file: "content.js" });
-      } catch (err) {
-        console.warn("[anubis-solver] cannot inject here:", err);
+        await browser.tabs.sendMessage(tab.id, { type: "anubis-solve-now" });
+      } catch (_) {
+        try {
+          await browser.tabs.executeScript(tab.id, { file: "content.js" });
+          await browser.tabs.executeScript(tab.id, {
+            code: "globalThis.__anubisActivate && globalThis.__anubisActivate();",
+          });
+        } catch (err) {
+          console.warn("[anubis-solver] cannot inject here:", err);
+        }
       }
     }
     window.close();
   });
+
+  // ---- auto skip challenges -------------------------------------------
+  async function initAutoSkip() {
+    const box = $("auto-skip");
+    if (!box) return;
+    let got = {};
+    try {
+      got = await browser.storage.local.get({ anubis_auto_skip: true });
+    } catch (_) { /* default on */ }
+    box.checked = got.anubis_auto_skip !== false;
+    box.addEventListener("change", async () => {
+      try {
+        await browser.storage.local.set({ anubis_auto_skip: box.checked });
+        $("auto-skip-note").textContent = box.checked
+          ? "Auto skip challenges is on: challenge pages are solved and skipped automatically."
+          : "Auto skip challenges is off: the page's own solver handles challenges unless you click Solve this page.";
+      } catch (err) {
+        $("auto-skip-note").textContent = `Could not save auto-skip: ${err.message || err}`;
+      }
+    });
+  }
+
+  async function initRemoteBypass() {
+    const box = $("allow-remote-bypass");
+    if (!box) return;
+    let got = {};
+    try {
+      got = await browser.storage.local.get({ anubis_allow_remote_bypass: false });
+    } catch (_) { /* default off */ }
+    box.checked = got.anubis_allow_remote_bypass === true;
+    box.addEventListener("change", async () => {
+      try {
+        await browser.storage.local.set({ anubis_allow_remote_bypass: box.checked });
+        $("allow-remote-bypass-note").textContent = box.checked
+          ? "Remote full bypass is ON — only use it against systems you are authorized to test."
+          : "Remote full bypass is OFF; bypass attempts stay limited to loopback/private targets.";
+      } catch (err) {
+        $("allow-remote-bypass-note").textContent = `Could not save remote-bypass setting: ${err.message || err}`;
+      }
+    });
+  }
 
 
   // ---- per-algorithm backends -----------------------------------------
@@ -240,6 +288,8 @@
 
   renderBackends();
   initHostMode();
+  initAutoSkip();
+  initRemoteBypass();
 
   render();
 })();

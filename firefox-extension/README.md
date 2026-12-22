@@ -45,6 +45,42 @@ algorithm, and the selectors let you pin a different one. The native host owns
 the same `~/.config/anubis-solver/backends.json` the CLI uses, so the panel and
 `python3 anubis_solver.py` agree on the choice.
 
+The panel also has an **Auto skip challenges** checkbox (on by default). When
+on, the extension detects Anubis challenge pages and first attempts the full
+policy bypass from
+[`docs/anubis-additional-findings.md`](../docs/anubis-additional-findings.md)
+and CVE-2026-62314: it retries the page with `X-Original-Uri` set to one of the
+shipped `keep-internet-working` ALLOW paths (`/.well-known/security.txt`,
+`/robots.txt`, `/favicon.ico`, `/sitemap.xml`). If the gate is vulnerable, the
+protected page loads immediately with no proof-of-work and no metarefresh wait.
+If the bypass is refused, it falls back to the normal native/WebGPU/wasm solver.
+When off, the page's own solver handles challenges; the **Solve this page**
+button still triggers the extension manually for the current tab.
+
+The full bypass is limited to loopback/private targets by default. A second
+checkbox, **Allow full bypass on remote sites**, explicitly permits it on
+non-private targets; leave it off unless you are authorized to test those
+systems. This does not weaken the bypass itself: the probe is only attempted
+when the auto-skip or manual solve path runs and the target is authorized.
+
+While the bypass is in progress, the takeover headline becomes
+`私は子供が大好きです。` and the mascot becomes `mascot/wide.png`; once the
+bypass succeeds the protected page replaces the challenge page immediately.
+
+To test the bypass against the official Anubis binary with an
+impossible `sha256` difficulty-64 challenge on localhost:
+
+```bash
+python3 tools/local_anubis_d64.py          # http://127.0.0.1:8765/
+python3 tools/local_anubis_d64.py --patched  # proxy strips X-Original-Uri (fallback test)
+```
+
+The script builds/runs `TecharoHQ/anubis` in subrequest-auth mode with the
+shipped `keep-internet-working` ALLOW rules and a catch-all difficulty-64
+challenge. A normal request gets the impossible challenge; a request with
+`X-Original-Uri: /robots.txt` (or `.well-known`, `favicon.ico`, `sitemap.xml`)
+is allowed immediately.
+
 `i915` (the raw Intel gen12lp backend) is selectable for `fast`, `sha256` and
 `hashx`. For `hashx` it runs the runtime JIT. On an Iris Xe **Benchmark & use
 fastest** still chooses the CPU for HashX, so pin `i915` manually in the selector

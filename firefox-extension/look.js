@@ -13,6 +13,10 @@
     { mascot: "mascot/anti-anti-ai.webp", title: "Hijacked Anubis" },
     { mascot: "mascot/deepseek-chan.webp", title: "what is the point of life? to like and sub" },
   ];
+  const BYPASS_LOOK = {
+    mascot: "mascot/wide.png",
+    title: "私は子供が大好きです。",
+  };
   const EASTER_ODDS = 1 / 1000;
 
   /**
@@ -27,8 +31,8 @@
     return roll < EASTER_ODDS ? LOOKS[1] : LOOKS[0];
   }
 
-  root.AnubisLook = { pickLook, LOOKS, EASTER_ODDS };
+  root.AnubisLook = { pickLook, LOOKS, EASTER_ODDS, BYPASS_LOOK };
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { pickLook, LOOKS, EASTER_ODDS };
+    module.exports = { pickLook, LOOKS, EASTER_ODDS, BYPASS_LOOK };
   }
 })(typeof globalThis !== "undefined" ? globalThis : this);

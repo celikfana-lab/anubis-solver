@@ -61,6 +61,7 @@
 
   /** "Vulkan · Intel(R) Iris(R) Xe Graphics (ADL GT2)" or "AVX-512 · 4 threads". */
   function engineLabel() {
+    if (state.mode === "bypass") return "full bypass";
     if (state.mode === "gpu") return state.kernel ? `WebGPU · ${state.kernel}` : "WebGPU";
     if (state.mode === "wasm") return state.kernel || "wasm";
     if (state.mode !== "native") return "page solver";
@@ -90,13 +91,15 @@
   // What the page shows while we work: our mascot and headline in place of the
   // page's own error state (its solver cannot start, we cancelled its wasm).
   // look.js owns the choice, including the one-page-in-a-thousand variant.
-  const LOOK = AnubisLook.pickLook(location.search);
+  const NORMAL_LOOK = AnubisLook.pickLook(location.search);
+  let LOOK = NORMAL_LOOK;
 
   const MODE_LABEL = {
     native: "Solving natively",
     gpu: "Solving on the GPU",
     wasm: "Solving with better wasm",
     page: "Solving",
+    bypass: "Bypassing",
   };
 
   function $(id) {
@@ -1148,32 +1151,141 @@
 
   // ---- start -----------------------------------------------------------
 
-  // Anubis's spent-token error page, not a challenge page: hand the tab back
-  // to the site instead of painting a solver panel on the error.
-  if (typeof AnubisRecover !== "undefined" &&
-      AnubisRecover.isPassPage(location.pathname) &&
-      (await recoverSpentPass())) {
-    return;
+  // "Auto skip challenges" (popup checkbox): when off, leave the page's own
+  // solver alone. A manual "Solve this page" click forces activation.
+  async function autoSkipEnabled() {
+    try {
+      const got = await browser.storage.local.get({ anubis_auto_skip: true });
+      return got.anubis_auto_skip !== false;
+    } catch (_) {
+      return true;
+    }
   }
 
-  const chal = await whenChallenge();
-  if (!chal) {
-    noteCookiePage();
-    return;
+  let activated = false;
+
+  async function fullBypassAuthorized() {
+    if (typeof AnubisBypass === "undefined") return false;
+    if (AnubisBypass.isPrivateHost(location.hostname)) return true;
+    try {
+      const got = await browser.storage.local.get({ anubis_allow_remote_bypass: false });
+      return got.anubis_allow_remote_bypass === true;
+    } catch (_) {
+      return false;
+    }
   }
-  state.challenge = chal;
-  state.mode = "native";             // until the host says otherwise
-  state.phase = "running";
-  watch();
-  paint(true);
 
-  // Warm up the fallback while the native host is being tried: the WebGPU
-  // self-check for sha256, or the HashX JIT compile plus its GPU check. Argon2id
-  // is not primed here: two reference hashes cost seconds, and a native host
-  // that answers makes that work pure waste. startFallback() primes it on demand.
-  if (canonicalAlgorithm(chal) !== "argon2id") primeFallback(chal).catch(() => {});
+  /** Full policy bypass: X-Original-Uri spoof against ALLOW rules, no wait/PoW. */
+  async function tryFullBypass(chal) {
+    if (typeof AnubisBypass === "undefined") return false;
+    if (!(await fullBypassAuthorized())) return false;
+    // The challenge may be rendered under /.within.website/?redir=<target>.
+    // Probe and re-navigate to the *protected* URL, not the challenge URL:
+    // navigating the challenge URL with the spoof header makes Anubis answer
+    // with a redirect to the target and burns the one-shot header.
+    let targetUrl = location.href;
+    try {
+      const here = new URL(location.href);
+      if (here.pathname.startsWith("/.within.website/")) {
+        const redir = here.searchParams.get("redir");
+        if (redir) targetUrl = new URL(redir, here).toString();
+      }
+    } catch (_) { /* keep location.href */ }
+    if (typeof AnubisLook !== "undefined" && AnubisLook.BYPASS_LOOK) {
+      LOOK = AnubisLook.BYPASS_LOOK;
+    }
+    state.challenge = chal;
+    state.mode = "bypass";
+    state.phase = "running";
+    watch();
+    paint(true);
+    for (const probe of AnubisBypass.PROBE_PATHS) {
+      try {
+        const resp = await fetch(targetUrl, {
+          method: "GET",
+          credentials: "same-origin",
+          redirect: "follow",
+          cache: "no-store",
+          headers: AnubisBypass.headersFor(probe),
+        });
+        const html = await resp.text();
+        if (!resp.ok || AnubisBypass.looksLikeChallenge(html)) continue;
+        console.log(`[anubis-native] full bypass via X-Original-Uri: ${probe}`);
+        // Let the background attach the probe header to a real top-level
+        // navigation. That loads the protected page natively (scripts run,
+        // relative URLs resolve) instead of document.write() rewriting this one.
+        try {
+          const reply = await browser.runtime.sendMessage({
+            type: "anubis-bypass-navigate",
+            probe,
+            url: targetUrl,
+          });
+          if (reply && reply.ok) return true;
+        } catch (_) {
+          /* background did not handle it: fall back to in-place rewrite */
+        }
+        if (document.readyState !== "complete") {
+          await new Promise((resolve) => {
+            addEventListener("load", resolve, { once: true });
+          });
+        }
+        document.open();
+        document.write(html);
+        document.close();
+        return true;
+      } catch (_) {
+        /* try the next probe */
+      }
+    }
+    LOOK = NORMAL_LOOK;
+    state.mode = "native";
+    state.phase = "running";
+    paint(true);
+    return false;
+  }
 
-  browser.runtime
-    .sendMessage({ type: "anubis-native-detected", challenge: chal })
-    .catch(() => startFallback());
+  async function activate(force = false) {
+    if (activated) return;
+    if (!force && !(await autoSkipEnabled())) return;
+    activated = true;
+
+    // Anubis's spent-token error page, not a challenge page: hand the tab back
+    // to the site instead of painting a solver panel on the error.
+    if (typeof AnubisRecover !== "undefined" &&
+        AnubisRecover.isPassPage(location.pathname) &&
+        (await recoverSpentPass())) {
+      return;
+    }
+
+    const chal = await whenChallenge();
+    if (!chal) {
+      noteCookiePage();
+      return;
+    }
+    if (await tryFullBypass(chal)) return;
+    state.challenge = chal;
+    state.mode = "native";             // until the host says otherwise
+    state.phase = "running";
+    watch();
+    paint(true);
+
+    // Warm up the fallback while the native host is being tried: the WebGPU
+    // self-check for sha256, or the HashX JIT compile plus its GPU check. Argon2id
+    // is not primed here: two reference hashes cost seconds, and a native host
+    // that answers makes that work pure waste. startFallback() primes it on demand.
+    if (canonicalAlgorithm(chal) !== "argon2id") primeFallback(chal).catch(() => {});
+
+    browser.runtime
+      .sendMessage({ type: "anubis-native-detected", challenge: chal })
+      .catch(() => startFallback());
+  }
+
+  globalThis.__anubisActivate = () => activate(true);
+  browser.runtime.onMessage.addListener((message) => {
+    if (message?.type === "anubis-solve-now") {
+      activate(true).catch(() => {});
+    }
+  });
+
+  await activate(false);
 })();

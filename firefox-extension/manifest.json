@@ -61,6 +61,7 @@
         "qrcode.js",
         "panic.js",
         "recover.js",
+        "bypass.js",
         "content.js"
       ],
       "run_at": "document_start",

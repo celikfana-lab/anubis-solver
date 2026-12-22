@@ -28,6 +28,10 @@ const solving = new Map();
 /** tabIds whose challenge we took over: their own wasm module is cancelled */
 const challenged = new Set();
 
+/** tabId -> probe path for a one-shot full-bypass navigation */
+const bypassNext = new Map();
+let bypassHeadersBlocking = false;
+
 /* The page's own solver is cancelled so it cannot race ours. The blocking form
  * needs the webRequestBlocking permission, which is privileged on Firefox for
  * Android: registering with ["blocking"] there throws and would take the whole
@@ -59,9 +63,40 @@ try {
   }
 }
 
+// The full-bypass probe found a working X-Original-Uri path in the content
+// script. Add it as a real request header on the next top-level navigation, so
+// the gate returns the protected page natively (scripts and all) instead of the
+// content script trying to rewrite the document with document.write().
+function onBypassHeaders(details) {
+  if (details.tabId < 0 || details.type !== "main_frame") return {};
+  const entry = bypassNext.get(details.tabId);
+  if (!entry) return {};
+  bypassNext.delete(details.tabId);
+  const headers = (details.requestHeaders || []).filter((h) =>
+    !/^x-original-uri$/i.test(h.name) && !/^x-forwarded-uri$/i.test(h.name));
+  headers.push({ name: "X-Original-Uri", value: entry.probe });
+  headers.push({ name: "X-Forwarded-Uri", value: entry.probe });
+  return { requestHeaders: headers };
+}
+const bypassFilter = { urls: ["<all_urls>"], types: ["main_frame"] };
+try {
+  browser.webRequest.onBeforeSendHeaders.addListener(
+    onBypassHeaders, bypassFilter, ["blocking", "requestHeaders"]);
+  bypassHeadersBlocking = true;
+} catch (err) {
+  console.log(`[anubis-native] header rewriting is not available (${err})`);
+  try {
+    browser.webRequest.onBeforeSendHeaders.addListener(
+      onBypassHeaders, bypassFilter, ["requestHeaders"]);
+  } catch (err2) {
+    console.log(`[anubis-native] onBeforeSendHeaders is not available (${err2})`);
+  }
+}
+
 browser.tabs.onRemoved.addListener((tabId) => {
   challenged.delete(tabId);
   solving.delete(tabId);
+  bypassNext.delete(tabId);
 });
 browser.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === "loading" || info.url) challenged.delete(tabId);
@@ -181,6 +216,20 @@ browser.runtime.onMessage.addListener((message, sender) => {
   if (message.type === "anubis-unblock") {
     if (sender.tab?.id != null) challenged.delete(sender.tab.id);
     return;
+  }
+  if (message.type === "anubis-bypass-navigate") {
+    const tabId = sender.tab?.id;
+    if (tabId == null || !bypassHeadersBlocking) return Promise.resolve({ ok: false });
+    const probe = message.probe;
+    if (typeof probe !== "string" || !probe) return Promise.resolve({ ok: false });
+    bypassNext.set(tabId, { probe });
+    const url = message.url || sender.tab.url;
+    return browser.tabs.update(tabId, { url })
+      .then(() => ({ ok: true }))
+      .catch(() => {
+        bypassNext.delete(tabId);
+        return { ok: false };
+      });
   }
   if (message.type !== "anubis-native-detected") return;
   if (!sender.tab?.id) return;

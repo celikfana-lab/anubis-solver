@@ -17,6 +17,18 @@ page. Exit code is `0` on success and `1` on a failed request.
 | `--impersonate NAME` | `curl_cffi` browser profile, e.g. `chrome`, `chrome120`, `firefox` |
 | `--cve` | try the CVE-2026-62314 fast path (loopback targets only) |
 | `--allow-remote-cve` | allow that fast path for non-loopback targets |
+| `--x-real-ip IP` | value for `X-Real-IP` (default `127.0.0.1`; `none` omits it) |
+| `--transfer-downgrade SOURCE` | opt-in: issue a challenge at `SOURCE` and redeem it against `URL` (Anubis v1.29.x policy-rule downgrade) |
+| `--target-difficulty N` | target rule difficulty used to size the `--transfer-downgrade` wait |
+| `--wait-ms MS` | explicit wait for `--transfer-downgrade` |
+| `--allow-remote-downgrade` | allow `--transfer-downgrade` against non-loopback targets |
+| `--subrequest-spoof DECOY` | opt-in Finding A probe: `URL` is the real path, `DECOY` is sent as `X-Original-Uri` |
+| `--subrequest-query` | opt-in Finding E probe: send `URL` (with query) as `X-Forwarded-Uri` to the check endpoint |
+| `--dup-ua SECOND_UA` | opt-in Finding B probe: send two literal `User-Agent` lines |
+| `--probe-og [HOST]` | opt-in Finding D probe: report whether OG metadata appears on the challenge page |
+| `--probe-x-real-ip IP` | opt-in Finding C probe: request `URL` with a spoofed `X-Real-IP` |
+| `--allow-remote-probes` | allow the opt-in probes against non-loopback targets |
+| `--json` | print transfer/probe results as JSON |
 | `--affinity SPEC` | `pcores` (default), `off`, or a mask like `0,2,4,6` |
 | `--no-verify-gpu` | skip the CPU re-check of GPU hits (benchmarking only) |
 | `--mcaptcha SITEKEY` | treat `URL` as an mCaptcha origin, solve one config, print the token |
@@ -40,6 +52,14 @@ python3 anubis_solver.py https://mcaptcha.example \
 
 # solve an Altcha challenge fetched by hand
 curl -s https://site.example/api/challenge | python3 anubis_solver.py --altcha -
+
+# opt-in policy-finding probes (loopback targets unless --allow-remote-*)
+python3 anubis_solver.py http://127.0.0.1:8923/secure \
+    --transfer-downgrade /meta --target-difficulty 2
+python3 anubis_solver.py http://127.0.0.1:8923/admin/secret \
+    --subrequest-spoof /public/hello
+python3 anubis_solver.py http://127.0.0.1:8923/cel --dup-ua EvilBot
+python3 anubis_solver.py http://127.0.0.1:8923/protected --probe-og
 ```
 
 GPU acceleration is controlled by environment variables, not flags:

@@ -126,7 +126,7 @@ HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 def expected_codename():
     with open(os.environ["ANUBIS_CODENAME_FILE"], encoding="utf-8") as fh:
-        return fh.read().strip()
+        return fh.readline().strip()
 
 
 def load(path):

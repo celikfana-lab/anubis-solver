@@ -20,9 +20,11 @@ challenge = a.AnubisChallenge.from_payload(payload)   # from the JSON dict
 |---|---|
 | `id` | challenge id (the `id` query parameter) |
 | `random_data` | the challenge string that is hashed |
-| `algorithm` | `fast`, `slow`, `sha256`, `wasm-sha256`, `argon2id`, `hashx`, `meatrider`, `tensor`, `tensor-v` |
+| `algorithm` | `fast`, `slow`, `sha256`, `wasm-sha256`, `argon2id`, `hashx`, `meatrider`, `tensor`, `tensor-v`, `metarefresh`, `preact` |
 | `difficulty` | leading zero nibbles (fast/slow) or bits (the rest) |
 | `method` | HTTP method the site expects (`POST` by default) |
+| `extensions` | challenge extensions to satisfy before `pass-challenge` (e.g. `css-load`) |
+| `policy_rule_hash` | rule hash when the payload carries one |
 | `raw` | the original payload |
 
 ## Solving
@@ -36,7 +38,18 @@ solution = solver.solve(challenge)
 `AnubisSolver(lib_path=None, threads=None, budget_ms=0.0)`.
 
 `Solution` fields: `nonce`, `response` (hex string), `elapsed_ms`,
-`algorithm`, `difficulty`.
+`algorithm`, `difficulty`, `wait_ms` (non-zero for `metarefresh`/`preact`,
+which the HTTP client waits out before submitting).
+
+`metarefresh` and `preact` are time-gated methods rather than searches.
+`AnubisClient` waits `difficulty * 800 ms` (`metarefresh`, submitting
+`challenge=`) or hashes and waits `difficulty * 100 ms` (`preact`, submitting
+`result=`). It also performs the `css-load` preflight GET
+`/.within.website/x/cmd/anubis/ext/css-load/<id>` when the challenge declares
+that extension.
+
+`decode_jwt_payload(token)` decodes an Anubis clearance JWT without verifying
+its signature and returns the claims (`policyRule`, `method`, `action`, ...).
 
 `budget_ms` is a soft time limit for the search; `0` means unlimited (the
 solver keeps scanning until it finds a nonce or `max_nonce` is exhausted).
@@ -125,6 +138,37 @@ with a.AnubisClient("http://127.0.0.1:8923", solver=solver) as client:
 `AnubisClient(base_url, solver=None, session=None, max_attempts=...)`; methods
 `get(path="/", **kwargs)`, `pass_challenge(page_url="/")`, `close()`, and the
 context-manager protocol.
+
+### Opt-in policy-finding helpers
+
+These are exploit/probe helpers for the findings in
+[`anubis-challenge-policy-binding.md`](anubis-challenge-policy-binding.md) and
+[`anubis-additional-findings.md`](anubis-additional-findings.md). They are
+**disabled by default**, restricted to loopback/private targets unless the
+corresponding `allow_remote_*` flag is set, and only for authorized testing.
+
+```python
+# Cross-policy downgrade (method/extension confusion in v1.29.x)
+client = a.AnubisClient(base, use_downgrade=True)
+result = client.try_transfer_downgrade("/meta", "/secure", target_difficulty=2)
+print(result.accepted, result.policy_rule, result.method)
+
+# Subrequest-mode probes (Findings A and E)
+client = a.AnubisClient(base, use_probes=True)
+client.probe_subrequest_spoof("/admin/secret", "/public/hello")
+client.probe_subrequest_query("/protected?danger=1")
+
+# Duplicate User-Agent (Finding B), X-Real-IP (C), OG prefetch (D)
+client.probe_duplicate_user_agent("/cel", "EvilBot")
+client.probe_x_real_ip("/xri", "10.0.0.1")
+client.probe_og_prefetch("/ogpage", forwarded_host="attacker.example")
+```
+
+Constructor options: `x_real_ip` (default `"127.0.0.1"`, `None` omits the
+header), `use_downgrade`/`allow_remote_downgrade`,
+`use_probes`/`allow_remote_probes`, and `check_path` (default
+`/.within.website/x/cmd/anubis/api/check`). Each helper returns a
+`TransferDowngradeResult` or `ProbeResult` dataclass with `.to_dict()`.
 
 ## Detecting the gate
 

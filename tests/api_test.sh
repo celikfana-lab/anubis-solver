@@ -60,7 +60,7 @@ contains_codename() { # contains_codename <file> <prefix> <suffix>
     python3 - "$1" "$ROOT/2.120.md" "$2" "$3" <<'PY'
 import sys
 data = open(sys.argv[1], encoding="utf-8", errors="replace").read()
-codename = open(sys.argv[2], encoding="utf-8").read().strip()
+codename = open(sys.argv[2], encoding="utf-8").read().splitlines()[0].strip()
 print(1 if sys.argv[3] + codename + sys.argv[4] in data else 0)
 PY
 }

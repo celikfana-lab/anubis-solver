@@ -442,6 +442,12 @@ the script body and all fields in one bounded pass, and a `pass-challenge`
 response that already returned the final page is used directly, saving the
 extra GET the old curl path paid.
 
+`anubis_raw_challenge.extensions` carries the challenge's raw JSON `extensions`
+array. The fetch layer performs the `css-load` preflight GET
+(`/.within.website/x/cmd/anubis/ext/css-load/<id>`) before `pass-challenge`
+when that extension is declared; `metarefresh` and `preact` are handled with
+their `challenge=`/`result=` parameters.
+
 Successful auth cookies are cached in-process per origin (`ANUBIS_COOKIE_CACHE_TTL`
 seconds, default 3600, `0` disables). Callers that pass explicit `cookies` still
 use their value; a challenge response evicts the cached entry. CPU solves use a

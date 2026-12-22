@@ -137,6 +137,9 @@ typedef struct {
     char id[128];
     char random_data[1024];
     int difficulty;
+    /* Raw JSON array body of the challenge's "extensions" field, e.g.
+     * ["css-load"], or "" when the challenge declares none. */
+    char extensions[256];
 } anubis_raw_challenge;
 
 typedef struct {

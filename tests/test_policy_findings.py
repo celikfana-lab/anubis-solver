@@ -181,6 +181,22 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(401, page(STATE.issue("slow", 2)))
             return
+        if path == "/meta-large":
+            ua = self.headers.get("User-Agent", "")
+            payload = STATE.issue("metarefresh", 0)
+            payload["challenge"]["metadata"] = {
+                "User-Agent": ua[:200] if STATE.strict else ua,
+                "X-Real-IP": self.headers.get("X-Real-IP", ""),
+                "Referer": self.headers.get("Referer", ""),
+            }
+            self._send(401, page(payload))
+            return
+        if path in ("/app../admin", "/app%2e%2e/admin"):
+            if STATE.strict:
+                self._send(400, "Bad Request", "text/plain")
+            else:
+                self._send(200, "PAST BASE PREFIX", "text/plain")
+            return
         if path in ("/", "/admin/secret", "/public/hello"):
             self._send(401, page(STATE.issue("metarefresh", 0)))
             return
@@ -188,17 +204,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check(self) -> None:
         if STATE.strict:
-            uri = self.headers.get("X-Forwarded-Uri", "")
-        else:
             uri = (
-                self.headers.get("X-Original-Uri")
-                or self.headers.get("X-Forwarded-Uri")
+                self.headers.get("X-Forwarded-Uri")
+                or self.headers.get("X-Original-Uri")
                 or ""
             )
-        if uri.startswith("/admin"):
-            self._send(403, "DENY")
-        else:
-            self._send(200, "ALLOW", "text/plain")
+            if not uri:
+                self._send(500, "original URI header missing")
+            elif uri.startswith("/admin"):
+                self._send(403, "DENY")
+            else:
+                self._send(200, "ALLOW", "text/plain")
+            return
+        uri = (
+            self.headers.get("X-Original-Uri")
+            or self.headers.get("X-Forwarded-Uri")
+            or ""
+        )
+        # Vulnerable v1.29.x: URL.Path fallback matches the allow rule that
+        # covers the internal check endpoint regardless of the protected path.
+        self._send(200, "ALLOW", "text/plain")
 
     def _pass(self, q: dict) -> None:
         cid = (q.get("id") or [""])[0]
@@ -354,6 +379,76 @@ class PolicyFindingsTests(unittest.TestCase):
             report = client.probe_duplicate_user_agent("/cel", "EvilBot")
             self.assertEqual(report.status, 200)
             self.assertEqual(len(STATE.seen_uas[-1]), 2)
+
+    def test_metadata_amplification_probe(self) -> None:
+        global STATE
+        with a.AnubisClient(
+            self.base, use_probes=True, allow_remote_probes=True
+        ) as client:
+            report = client.probe_metadata_amplification(
+                "/meta-large", size=8192
+            )
+            self.assertTrue(report.challenged)
+            self.assertTrue(report.details["amplified"])
+            self.assertGreaterEqual(report.details["reflected_bytes"], 8000)
+        STATE = State(strict=True)
+        with a.AnubisClient(
+            self.base, use_probes=True, allow_remote_probes=True
+        ) as client:
+            report = client.probe_metadata_amplification(
+                "/meta-large", size=8192
+            )
+            self.assertTrue(report.challenged)
+            self.assertFalse(report.details["amplified"])
+            self.assertLessEqual(report.details["reflected_bytes"], 200)
+
+    def test_subrequest_path_fallback_probe(self) -> None:
+        global STATE
+        with a.AnubisClient(
+            self.base, use_probes=True, allow_remote_probes=True
+        ) as client:
+            report = client.probe_subrequest_path_fallback("/admin/secret")
+            self.assertTrue(report.allowed)
+            self.assertTrue(report.details["path_fallback_suspected"])
+            missing = client.probe_subrequest_path_fallback(
+                "/admin/secret", send_uri_header=False
+            )
+            self.assertTrue(missing.allowed)
+            self.assertFalse(missing.details["uri_header_sent"])
+        STATE = State(strict=True)
+        with a.AnubisClient(
+            self.base, use_probes=True, allow_remote_probes=True
+        ) as client:
+            report = client.probe_subrequest_path_fallback("/admin/secret")
+            self.assertFalse(report.allowed)
+            missing = client.probe_subrequest_path_fallback(
+                "/admin/secret", send_uri_header=False
+            )
+            self.assertFalse(missing.allowed)
+            self.assertEqual(missing.status, 500)
+
+    def test_strip_base_prefix_probe(self) -> None:
+        global STATE
+        with a.AnubisClient(
+            self.base, use_probes=True, allow_remote_probes=True
+        ) as client:
+            report = client.probe_strip_base_prefix("/app", "/admin")
+            self.assertTrue(report.allowed)
+            self.assertTrue(report.details["bypass"])
+            self.assertEqual(len(report.details["variants"]), 2)
+            self.assertTrue(
+                all(v["allowed"] for v in report.details["variants"])
+            )
+        STATE = State(strict=True)
+        with a.AnubisClient(
+            self.base, use_probes=True, allow_remote_probes=True
+        ) as client:
+            report = client.probe_strip_base_prefix("/app", "/admin")
+            self.assertFalse(report.allowed)
+            self.assertFalse(report.details["bypass"])
+            self.assertFalse(
+                any(v["allowed"] for v in report.details["variants"])
+            )
 
     def test_og_and_x_real_ip_probes(self) -> None:
         with a.AnubisClient(

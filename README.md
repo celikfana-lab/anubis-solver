@@ -1837,25 +1837,34 @@ results in [`results/cve-2026-62314.json`](results/cve-2026-62314.json).
 
 ## Anubis v1.29.x policy findings (opt-in)
 
-`docs/anubis-challenge-policy-binding.md` and
-`docs/anubis-additional-findings.md` describe policy-level issues in Anubis
+`docs/anubis-challenge-policy-binding.md`,
+`docs/anubis-additional-findings.md`,
+`docs/anubis-additional-findings-2.md` and
+`docs/anubis-additional-findings-3.md` describe policy-level issues in Anubis
 v1.29.x: cross-rule challenge-method/extension confusion, subrequest-mode
-`X-Original-Uri`/`query` handling, duplicate `User-Agent` in CEL, default
-`X-Real-IP` trust, and OpenGraph prefetch. The client supports them as opt-in
-helpers (disabled by default, loopback/private targets unless the matching
-`allow_remote_*` flag is set, and only for authorized testing):
+`X-Original-Uri`/`query`/path handling, duplicate `User-Agent` in CEL, default
+`X-Real-IP` trust, OpenGraph prefetch, attacker-sized challenge metadata, and
+`--strip-base-prefix` string-prefix matching. The client supports them as
+opt-in helpers (disabled by default, loopback/private targets unless the
+matching `allow_remote_*` flag is set, and only for authorized testing):
 
 - Python: `AnubisClient(use_downgrade=True).try_transfer_downgrade(...)`;
   `AnubisClient(use_probes=True)` with `probe_subrequest_spoof`,
-  `probe_subrequest_query`, `probe_duplicate_user_agent`,
-  `probe_x_real_ip`, and `probe_og_prefetch`; plus protocol parity for
-  `metarefresh`, `preact` and the `css-load` extension.
+  `probe_subrequest_query`, `probe_subrequest_path_fallback`,
+  `probe_metadata_amplification`, `probe_strip_base_prefix`,
+  `probe_duplicate_user_agent`, `probe_x_real_ip`, and `probe_og_prefetch`;
+  plus protocol parity for `metarefresh`, `preact` and the `css-load`
+  extension.
 - CLI: `--transfer-downgrade`, `--subrequest-spoof`, `--subrequest-query`,
-  `--dup-ua`, `--probe-og`, `--probe-x-real-ip`, `--allow-remote-*`, `--json`.
+  `--subrequest-fallback`, `--subrequest-missing-uri`, `--probe-metadata-amp`,
+  `--probe-strip-base-prefix`, `--dup-ua`, `--probe-og`,
+  `--probe-x-real-ip`, `--allow-remote-*`, `--json`.
 - C fetch: parses challenge `extensions` and performs the `css-load` preflight
   before `pass-challenge`.
 
-`tests/test_policy_findings.py` exercises these against a local fake gate.
+`tests/test_policy_findings.py` exercises these against a local fake gate;
+`tests/test_metadata_dos.py` runs a bounded live RSS comparison for Finding 3-1
+against local betterAnusbis and, when available, an upstream Anubis binary.
 
 ## Tested versions
 
@@ -1888,6 +1897,7 @@ python3 tests/test_local.py               # full flow against a local Anubis
 python3 tests/test_versions.py            # all git tags (builds each in /tmp)
 python3 tests/test_cve_2026_62314.py      # CVE-2026-62314 across tags
 python3 tests/test_policy_findings.py     # v1.29.x policy-finding helpers
+python3 tests/test_metadata_dos.py       # bounded 900 KiB metadata-amplification RSS test
 ```
 
 `test_local.py` and the version matrix build Anubis from a checkout

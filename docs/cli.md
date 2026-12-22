@@ -27,6 +27,10 @@ page. Exit code is `0` on success and `1` on a failed request.
 | `--dup-ua SECOND_UA` | opt-in Finding B probe: send two literal `User-Agent` lines |
 | `--probe-og [HOST]` | opt-in Finding D probe: report whether OG metadata appears on the challenge page |
 | `--probe-x-real-ip IP` | opt-in Finding C probe: request `URL` with a spoofed `X-Real-IP` |
+| `--subrequest-fallback` | opt-in Finding 2-1 probe: send `URL` as both URI headers to the check endpoint and report path fallback |
+| `--subrequest-missing-uri` | opt-in Finding 2-1 probe: request the check endpoint with no original-URI header |
+| `--probe-metadata-amp` | opt-in Finding 3-1 probe: send a 900 KiB `User-Agent` and report challenge metadata amplification |
+| `--probe-strip-base-prefix PREFIX` | opt-in Finding 2-2 probe: request `PREFIX../<URL path>` and its `%2e%2e` form |
 | `--allow-remote-probes` | allow the opt-in probes against non-loopback targets |
 | `--json` | print transfer/probe results as JSON |
 | `--affinity SPEC` | `pcores` (default), `off`, or a mask like `0,2,4,6` |
@@ -60,6 +64,9 @@ python3 anubis_solver.py http://127.0.0.1:8923/admin/secret \
     --subrequest-spoof /public/hello
 python3 anubis_solver.py http://127.0.0.1:8923/cel --dup-ua EvilBot
 python3 anubis_solver.py http://127.0.0.1:8923/protected --probe-og
+python3 anubis_solver.py http://127.0.0.1:8923/admin --subrequest-fallback
+python3 anubis_solver.py http://127.0.0.1:8923/ --probe-metadata-amp
+python3 anubis_solver.py http://127.0.0.1:8923/admin --probe-strip-base-prefix /app
 ```
 
 GPU acceleration is controlled by environment variables, not flags:

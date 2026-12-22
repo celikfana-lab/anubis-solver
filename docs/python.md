@@ -142,8 +142,10 @@ context-manager protocol.
 ### Opt-in policy-finding helpers
 
 These are exploit/probe helpers for the findings in
-[`anubis-challenge-policy-binding.md`](anubis-challenge-policy-binding.md) and
-[`anubis-additional-findings.md`](anubis-additional-findings.md). They are
+[`anubis-challenge-policy-binding.md`](anubis-challenge-policy-binding.md),
+[`anubis-additional-findings.md`](anubis-additional-findings.md),
+[`anubis-additional-findings-2.md`](anubis-additional-findings-2.md) and
+[`anubis-additional-findings-3.md`](anubis-additional-findings-3.md). They are
 **disabled by default**, restricted to loopback/private targets unless the
 corresponding `allow_remote_*` flag is set, and only for authorized testing.
 
@@ -157,6 +159,16 @@ print(result.accepted, result.policy_rule, result.method)
 client = a.AnubisClient(base, use_probes=True)
 client.probe_subrequest_spoof("/admin/secret", "/public/hello")
 client.probe_subrequest_query("/protected?danger=1")
+
+# Subrequest path fallback / missing original-URI header (Findings 2-1)
+client.probe_subrequest_path_fallback("/admin/secret")
+client.probe_subrequest_path_fallback("/admin/secret", send_uri_header=False)
+
+# Attacker-sized challenge metadata (Finding 3-1)
+client.probe_metadata_amplification("/", size=900 * 1024)
+
+# --strip-base-prefix string-prefix confusion (Finding 2-2)
+client.probe_strip_base_prefix("/app", "/admin")
 
 # Duplicate User-Agent (Finding B), X-Real-IP (C), OG prefetch (D)
 client.probe_duplicate_user_agent("/cel", "EvilBot")

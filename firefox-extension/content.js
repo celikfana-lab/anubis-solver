@@ -1204,7 +1204,10 @@
         const resp = await fetch(targetUrl, {
           method: "GET",
           credentials: "same-origin",
-          redirect: "follow",
+          // A fixed gate answers 401 and our local proxy turns that into a 307;
+          // do not follow it into rendering a full challenge page on every
+          // failed probe. A vulnerable gate answers 200 directly.
+          redirect: "manual",
           cache: "no-store",
           headers: AnubisBypass.headersFor(probe),
         });

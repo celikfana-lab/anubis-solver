@@ -73,6 +73,7 @@ impossible `sha256` difficulty-64 challenge on localhost:
 ```bash
 python3 tools/local_anubis_d64.py          # http://127.0.0.1:8765/
 python3 tools/local_anubis_d64.py --patched  # proxy strips X-Original-Uri (fallback test)
+python3 tools/local_anubis_d64.py --difficulty 32 --patched --port 8766
 ```
 
 The script builds/runs `TecharoHQ/anubis` in subrequest-auth mode with the

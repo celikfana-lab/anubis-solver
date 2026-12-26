@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run official Anubis locally with an impossible sha256 d=64 gate.
+"""Run official Anubis locally with a sha256 difficulty-64 (or custom) gate.
 
 This starts the real TecharoHQ/anubis binary in subrequest-auth mode
 (``-target ""``) behind a small Python forward-auth proxy, using the shipped
@@ -12,6 +12,7 @@ Usage:
     python3 tools/local_anubis_d64.py
     python3 tools/local_anubis_d64.py --port 8765 --binary /tmp/anubis-build/anubis
     python3 tools/local_anubis_d64.py --patched   # strip X-Original-Uri, to test refusal
+    python3 tools/local_anubis_d64.py --difficulty 32 --patched --port 8766
 
 Open http://127.0.0.1:<port>/ in Firefox with the extension loaded. With Auto
 skip challenges on (and loopback allowed by default), the extension should show
@@ -41,12 +42,12 @@ DEFAULT_ANUBIS_BIN = Path("/tmp/anubis-build/anubis")
 POLICY = """\
 bots:
   - import: (data)/common/keep-internet-working.yaml
-  - name: impossible-sha256-64
+  - name: impossible-sha256-{difficulty}
     user_agent_regex: .
     action: CHALLENGE
     challenge:
       algorithm: sha256
-      difficulty: 64
+      difficulty: {difficulty}
 status_codes:
   CHALLENGE: 401
   DENY: 403
@@ -275,7 +276,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--anubis-src", type=Path, default=DEFAULT_ANUBIS_SRC)
     parser.add_argument("--patched", action="store_true",
                         help="strip client X-Original-Uri to simulate a fixed gate")
+    parser.add_argument("--no-bypass", action="store_true",
+                        help="alias for --patched: never honor client X-Original-Uri")
+    parser.add_argument("--difficulty", type=int, default=64,
+                        help="sha256 difficulty in leading zero bits (default: 64)")
     args = parser.parse_args(argv)
+    if not 0 <= args.difficulty <= 64:
+        raise SystemExit("--difficulty must be 0..64")
+    patched = args.patched or args.no_bypass
 
     binary = ensure_anubis(args.binary, args.anubis_src)
     try:
@@ -288,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     metrics_port = free_port()
     policy_dir = Path(tempfile.mkdtemp(prefix="anubis-d64-"))
     policy = policy_dir / "policy.yaml"
-    policy.write_text(POLICY)
+    policy.write_text(POLICY.format(difficulty=args.difficulty))
     log_path = policy_dir / "anubis.log"
 
     cmd = [
@@ -309,12 +317,12 @@ def main(argv: list[str] | None = None) -> int:
         wait_http(anubis_port, proc, log_path)
         server = ThreadingHTTPServer(("127.0.0.1", args.port), GateHandler)
         server.anubis_port = anubis_port
-        server.patched = args.patched
+        server.patched = patched
         print(
             f"{anubis_version} ({binary}) listening internally on 127.0.0.1:{anubis_port}\n"
             f"open http://127.0.0.1:{args.port}/ in Firefox\n"
-            f"policy: sha256 difficulty 64 (impossible), keep-internet-working ALLOW rules\n"
-            f"{'PATCHED mode: X-Original-Uri stripped by proxy' if args.patched else 'VULNERABLE mode: Finding A subrequest X-Original-Uri spoof accepted'}\n"
+            f"policy: sha256 difficulty {args.difficulty}, keep-internet-working ALLOW rules\n"
+            f"{'PATCHED mode: X-Original-Uri stripped by proxy (bypass disabled)' if patched else 'VULNERABLE mode: Finding A subrequest X-Original-Uri spoof accepted'}\n"
             f"Anubis log: {log_path}\n"
             "Ctrl-C to stop.\n",
             flush=True,

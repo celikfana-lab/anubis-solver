@@ -16,7 +16,8 @@ from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
 def load(path):
     fds = descriptor_pb2.FileDescriptorSet()
-    fds.ParseFromString(open(path, "rb").read())
+    with open(path, "rb") as f:
+        fds.ParseFromString(f.read())
     by_name = {f.name: f for f in fds.file}
     pool = descriptor_pool.DescriptorPool()
     done = set()

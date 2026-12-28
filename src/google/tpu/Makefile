@@ -6,7 +6,7 @@
 # it must stay -fPIC and must not depend on libtpu being present.
 CC      ?= cc
 CFLAGS  ?= -O2 -g -Wall -Wextra -std=gnu17
-BINS    := pjrt_probe tensor_pjrt sha256_pjrt hashx_pjrt argon2_pjrt
+BINS    := pjrt_probe tensor_pjrt sha256_pjrt hashx_pjrt argon2_pjrt vxc_bench_pjrt
 LIBOBJ  := tpu_backend.o
 SELFTEST := tpu_backend_selftest
 
@@ -25,6 +25,9 @@ hashx_pjrt: hashx_pjrt.c pjrt_c_api.h pjrt_common.h ../../hashx/hashx.c ../../ha
 	$(CC) $(CFLAGS) -I. -I../../hashx -o $@ hashx_pjrt.c ../../hashx/hashx.c -ldl
 
 argon2_pjrt: argon2_pjrt.c pjrt_c_api.h pjrt_common.h
+	$(CC) $(CFLAGS) -I. -o $@ $< -ldl
+
+vxc_bench_pjrt: vxc_bench_pjrt.c pjrt_c_api.h pjrt_common.h
 	$(CC) $(CFLAGS) -I. -o $@ $< -ldl
 
 # Library object for libanubis_solver.so. -fPIC is not optional here.

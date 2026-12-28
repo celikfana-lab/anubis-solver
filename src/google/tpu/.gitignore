@@ -5,3 +5,4 @@ sha256_pjrt
 pjrt_probe
 *.o
 tpu_backend_selftest
+vxc_bench_pjrt

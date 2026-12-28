@@ -797,6 +797,10 @@ class VxcRuntime:
         ]:
             msg.predication = 14
         opmsg = getattr(msg, od.name)
+        # Accessing a message field does not set the oneof case when the
+        # instruction has no operands (halt, branch_absolute, ...); mark it
+        # present explicitly so the native encoder sees the opcode.
+        opmsg.SetInParent()
         op_fdefs = {f.name: f for f in od.fields}
         # Envelope fields are allowed alongside instruction operands.
         env_fdefs = self.all_field_defs[od.slot_kind]

@@ -98,12 +98,16 @@
     var nested = '';
     var passBase = '';
     try {
+      var bp = document.getElementById('anubis_base_prefix');
+      if (bp) {
+        var prefix = JSON.parse(bp.textContent || bp.innerText || '""');
+        if (typeof prefix === 'string') passBase = prefix.replace(/\/+$/, '');
+      }
+    } catch (e) {}
+    try {
       var u = new URL(redir, window.location.href);
       id = u.searchParams.get('id') || '';
       nested = u.searchParams.get('redir') || '';
-      var marker = '/.within.website/';
-      var idx = (u.pathname || '').indexOf(marker);
-      if (idx > 0) passBase = u.pathname.slice(0, idx);
     } catch (e) {}
     if (!id) {
       var im = /[?&]id=([0-9a-fA-F-]{36})/.exec(redir);

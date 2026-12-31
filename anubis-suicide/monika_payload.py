@@ -22,6 +22,8 @@ _TOKENS = (
     ("__FONT_DIALOGUE__", "aller.woff2"),
     ("__FONT_NAME__", "riffic.woff2"),
     ("__MUSIC__", "music.ogg"),
+    ("__INTRO_MUSIC__", "intro_music.ogg"),
+    ("__SPLASH__", "splash.webp"),
 )
 
 

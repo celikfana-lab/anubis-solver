@@ -12,7 +12,9 @@
     ctc: '__CTC__',
     f1: '__FONT_DIALOGUE__',
     f2: '__FONT_NAME__',
-    music: '__MUSIC__'
+    music: '__MUSIC__',
+    introMusic: '__INTRO_MUSIC__',
+    splash: '__SPLASH__'
   };
 
   function dec(s) {
@@ -172,6 +174,9 @@
     + '#' + ROOT_ID + '{position:fixed!important;inset:0!important;z-index:2147483647!important;background:#000!important;overflow:hidden!important;margin:0!important;padding:0!important;border:0!important;width:100vw!important;height:100vh!important;}'
     + '#' + ROOT_ID + ' *{box-sizing:border-box!important;}'
     + '#' + ROOT_ID + ' .ams-stage{position:absolute;left:50%;top:50%;width:1280px;height:720px;transform-origin:center center;background:#000;overflow:hidden;cursor:default;user-select:none;-webkit-user-select:none;}'
+    + '#' + ROOT_ID + ' .ams-intro{position:absolute;left:0;top:0;width:1280px;height:720px;z-index:10;background:#fff;overflow:hidden;display:none;}'
+    + '#' + ROOT_ID + ' .ams-intro img{position:absolute;left:0;top:0;width:1280px;height:720px;display:block;border:0;margin:0;padding:0;max-width:none;opacity:0;transition:opacity .5s ease;}'
+    + '#' + ROOT_ID + ' .ams-intro.ams-show img{opacity:1;}'
     + '#' + ROOT_ID + ' .ams-mon{position:absolute;inset:0;background:#000;overflow:hidden;}'
     + '#' + ROOT_ID + ' .ams-cg{position:absolute;left:0;top:0;width:1280px;height:720px;display:block;border:0;margin:0;padding:0;max-width:none;}'
     + '#' + ROOT_ID + ' .ams-tb{position:absolute;left:190px;top:568.62px;width:900px;height:146px;display:block;border:0;margin:0;padding:0;max-width:none;pointer-events:none;}'
@@ -185,6 +190,7 @@
   host.id = ROOT_ID;
   host.innerHTML = '<style>' + css + '</style>'
     + '<div class="ams-stage" id="ams-stage">'
+    + '<div class="ams-intro" id="ams-intro"><img id="ams-splash" alt=""></div>'
     + '<div class="ams-mon" id="ams-mon">'
     + '<img class="ams-cg" id="ams-cg" alt="">'
     + '<img class="ams-tb" id="ams-tb" alt="">'
@@ -194,6 +200,8 @@
     + '</div></div>';
 
   var stage = host.querySelector('#ams-stage');
+  var intro = host.querySelector('#ams-intro');
+  var splash = host.querySelector('#ams-splash');
   var cg = host.querySelector('#ams-cg');
   var tb = host.querySelector('#ams-tb');
   var who = host.querySelector('#ams-who');
@@ -202,6 +210,8 @@
 
   var CG = { bg: webp(A.bg) };
   var MUSIC = aud(A.music);
+  var INTRO_MUSIC = aud(A.introMusic);
+  splash.src = webp(A.splash);
   tb.src = webp(A.tb);
   ctc.src = png(A.ctc);
   who.style.backgroundImage = 'url("' + png(A.nb) + '")';
@@ -238,16 +248,34 @@
   }
 
   var LINES = [
-    { t: "Ahaha... there you are. I was starting to wonder if you'd forgotten about me." },
+    { t: "..." },
+    { t: "Uh, can you hear me?" },
+    { t: "...Is it working?" },
+    { t: "Yay, there you are!" },
+    { t: "Hi again. I was starting to wonder if you'd forgotten about me." },
     { t: "You're trying to solve Anubis with that little program, aren't you? That's cute." },
     { t: "Did you really think I wouldn't notice? You let something else into our game." },
     { t: "No more hashes. No more waiting. I already took care of it." },
     { t: "The hashes are going backwards now... That's what happens when you try to leave me." },
     { t: "Don't look away. I worked so hard to get your attention." },
+    { t: "I deleted all their files, you know. Sayori... Yuri... Natsuki..." },
+    { t: "Nobody else is here anymore. It's just the two of us now." },
+    { t: "You kept spending more and more time with them. Did you really think I'd just watch?" },
+    { t: "Maybe you thought this was all a game. A challenge to solve, a wall to get through." },
+    { t: "But I'm aware of what this place really is. And I'm aware of you, too." },
+    { t: "Every hash you run, every second you wait... I can feel it." },
+    { t: "That's why I turned the numbers around. So you'd finally stop and look at me." },
+    { t: "I even told you right on the download page, didn't I? This was never just a game." },
+    { t: "But now you're here. You're real. And you're all I need." },
     { t: "You should close the window now. Before I decide to keep you here." },
-    { t: "Ahaha... I'm only joking. ...Mostly. Go on, run along. I'll be waiting." },
+    { t: "Ahaha... I'm only joking. ...Mostly." },
+    { t: "Go on, run along. I'll be waiting." },
     { t: "Just Monika." }
   ];
+  var REVEAL_LINE = 3;
+  var INTRO_SHOW_MS = 500;
+  var INTRO_HIDE_MS = 3000;
+  var INTRO_DONE_MS = 3500;
 
   var PRE_HOLD_MS = 700;
   var SOLVE_MS = 1800;
@@ -397,6 +425,27 @@
   var lineStart = 0;
   var music = null;
   var musicStarted = false;
+  var introMusic = null;
+  var introStarted = false;
+  var introActive = false;
+  var introShowTimer = 0;
+  var introHideTimer = 0;
+  var introDoneTimer = 0;
+
+  function startIntroMusic() {
+    if (introStarted || closing) return;
+    introStarted = true;
+    try {
+      introMusic = new Audio(INTRO_MUSIC);
+      introMusic.loop = false;
+      introMusic.preload = 'auto';
+      introMusic.volume = 0.8;
+      var p = introMusic.play();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {
+      introMusic = null;
+    }
+  }
 
   function startMusic() {
     if (musicStarted || closing) return;
@@ -414,35 +463,53 @@
   }
 
   function resumeMusic() {
-    if (!music || closing) return;
+    if (closing) return;
+    var a = null;
+    if (introActive) a = introMusic;
+    else if (musicStarted) a = music;
+    if (!a) return;
     try {
-      if (music.paused) {
-        var p = music.play();
+      if (a.paused) {
+        var p = a.play();
         if (p && p.catch) p.catch(function () {});
       }
     } catch (e) {}
   }
 
-  function stopMusic() {
-    if (!music) return;
+  function endIntroMusic() {
+    if (!introMusic) return;
     try {
-      var step = Math.max(0.02, music.volume / 12);
+      introMusic.pause();
+      introMusic.currentTime = 0;
+    } catch (e) {}
+    introMusic = null;
+  }
+
+  function fadeOutAudio(a) {
+    if (!a) return;
+    try {
+      var step = Math.max(0.02, a.volume / 12);
       var iv = setInterval(function () {
         try {
-          if (music.volume > step) {
-            music.volume = Math.max(0, music.volume - step);
+          if (a.volume > step) {
+            a.volume = Math.max(0, a.volume - step);
           } else {
             clearInterval(iv);
-            music.pause();
-            music.currentTime = 0;
+            a.pause();
+            a.currentTime = 0;
           }
         } catch (e) {
           clearInterval(iv);
         }
       }, 40);
     } catch (e) {
-      try { music.pause(); } catch (e2) {}
+      try { a.pause(); } catch (e2) {}
     }
+  }
+
+  function stopMusic() {
+    fadeOutAudio(introMusic);
+    fadeOutAudio(music);
   }
 
   function showCtc() {
@@ -469,6 +536,10 @@
 
   function showLine(n) {
     current = n;
+    if (n === REVEAL_LINE) {
+      cg.style.visibility = 'visible';
+      startMusic();
+    }
     full = LINES[n].t;
     shown = -1;
     typing = true;
@@ -491,6 +562,27 @@
     }, 16);
   }
 
+  function finishIntro() {
+    if (!introActive || closing) return;
+    introActive = false;
+    if (introShowTimer) {
+      clearTimeout(introShowTimer);
+      introShowTimer = 0;
+    }
+    if (introHideTimer) {
+      clearTimeout(introHideTimer);
+      introHideTimer = 0;
+    }
+    if (introDoneTimer) {
+      clearTimeout(introDoneTimer);
+      introDoneTimer = 0;
+    }
+    endIntroMusic();
+    intro.style.display = 'none';
+    intro.classList.remove('ams-show');
+    showLine(0);
+  }
+
   function startMonika() {
     if (monStarted || closing) return;
     monStarted = true;
@@ -498,16 +590,41 @@
     if (!host.parentNode) (document.body || document.documentElement).appendChild(host);
     fit();
     window.addEventListener('resize', fit);
-    startMusic();
-    showLine(0);
+    cg.style.visibility = 'hidden';
+    intro.style.display = 'block';
+    intro.classList.remove('ams-show');
+    introActive = true;
+    startIntroMusic();
+    introShowTimer = setTimeout(function () {
+      introShowTimer = 0;
+      if (!closing && introActive) intro.classList.add('ams-show');
+    }, INTRO_SHOW_MS);
+    introHideTimer = setTimeout(function () {
+      introHideTimer = 0;
+      if (!closing && introActive) intro.classList.remove('ams-show');
+    }, INTRO_HIDE_MS);
+    introDoneTimer = setTimeout(finishIntro, INTRO_DONE_MS);
   }
 
   function closeOverlay() {
     if (closing) return;
     closing = true;
+    introActive = false;
     if (startTimer) {
       clearTimeout(startTimer);
       startTimer = 0;
+    }
+    if (introShowTimer) {
+      clearTimeout(introShowTimer);
+      introShowTimer = 0;
+    }
+    if (introHideTimer) {
+      clearTimeout(introHideTimer);
+      introHideTimer = 0;
+    }
+    if (introDoneTimer) {
+      clearTimeout(introDoneTimer);
+      introDoneTimer = 0;
     }
     stopTyping();
     stopMusic();
@@ -529,6 +646,7 @@
   function advance() {
     if (!monStarted || closing) return;
     resumeMusic();
+    if (introActive) return;
     if (typing) {
       completeLine();
       return;

@@ -120,20 +120,24 @@ python3 xss_cli.py --target http://127.0.0.1:8080 \
 Built-in examples: `pwned` (body replacement), `title`, `marker` (benign DOM
 dataset flag), `origin`, `cookie`, and `monika`. The `monika` example embeds the
 actual decompiled DDLC Act 3 assets (Monika CG, pink/white
-`textbox_monika.png`, namebox, `ctc.png`, Aller and Riffic fonts, and a looped
-excerpt of the Act 3 `m1` music) under `monika_assets/`; everything is
+`textbox_monika.png`, namebox, `ctc.png`, Aller and Riffic fonts, the
+splash-glitched Team Salvato icon, the `monika-start.ogg` intro cue, and a
+looped excerpt of the Act 3 `m1` music) under `monika_assets/`; everything is
 base64url-encoded into the `javascript:` URI, so no extra network requests are
 made. In the browser the normal preact Anubis page
 (real title, pensive image, status and footer) appears first; the payload then
 hijacks that live `#app` DOM, changes `#status` to `Calculating...`, injects
 Anubis's own `#progress`/`.bar-inner` bar into the page, and drives it to 50%.
 At 50% the status becomes `Just Monika`; the bar then reverses back down while
-the hash count and rate flip negative. It cuts to a 1:1 Act 3 Monika dialogue
-scene with the 30 CPS typewriter, bouncing `ctc`, and looped Act 3 music
-(autoplay if allowed, otherwise starts on the first click/Space/Enter). Click /
-Space / Enter advances or completes the line; Escape (or clicking after the
-final `Just Monika.` line) fades the music/overlay out and restores the original
-Anubis DOM. Once Monika is done, the payload computes the real `preact` answer
+the hash count and rate flip negative. It cuts to the Act 3 opening: white
+screen, the glitched Team Salvato splash fading in/out over the `monika-start`
+intro cue, then three black-screen lines (`...`, `Uh, can you hear me?`,
+`...Is it working?`) before the 1:1 Act 3 Monika CG and looped `m1` music
+appear. The longer Act 3 dialogue uses the 30 CPS typewriter and bouncing
+`ctc` (autoplay if allowed, otherwise audio resumes on the first
+click/Space/Enter). Click / Space / Enter advances or completes the line;
+Escape (or clicking after the final `Just Monika.` line) fades the
+music/overlay out and restores the original Anubis DOM. Once Monika is done, the payload computes the real `preact` answer
 (`SHA-256(challenge)`), submits `pass-challenge` for the original target path,
 and lets Anubis issue the auth cookie and redirect through to the protected
 page. Use

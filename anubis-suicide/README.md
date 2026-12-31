@@ -56,7 +56,7 @@ shape are still shown and they still count toward the estimate.
 
 ## What is in the catalog
 
-`exploits.py` contains 32 entries derived from the docs, each with its measured
+`exploits.py` contains 38 entries derived from the docs, each with its measured
 per-request CPU, allocations, response size, log size, persistent retention,
 preconditions, and source file. Highlights:
 
@@ -70,7 +70,12 @@ preconditions, and source file. Highlights:
 - OpenGraph HTML / `Content-Type` parse amplification and cached meta re-escape
 - `metarefresh` `redir` 3× / 5× response amplification, `/check` redirect 6×
 - `pass-challenge` retry `redir` 6×, `argon2id` replay, honeypot WARN 6× log
+- `metarefresh`/`preact` validator error echo 3× log, `/check` invalid-protocol
+  3× WARN log, no-target `redir` 6× response
 - challenge metadata store (~1.7 MB RSS/challenge, OOM validation)
+- memory-store FIFO eviction/state reset (25 honeypot hits + 10,000 challenge GETs)
+- memory-store expired-key retention (200 × 500 KB keys still pinned after TTL)
+- Docusaurus dev-server `/webpack-dev-server/invalidate` forced rebuild
 - unfinished POST connection pinning, JA4H 1-byte method panic, honeypot `/24`
   weight poisoning
 
@@ -80,10 +85,73 @@ preconditions, and source file. Highlights:
 |---|---|
 | `anubis_suicide.py` | Tkinter GUI, authorization gate, estimate panel, dry run and bounded runner |
 | `exploits.py` | catalog of measured findings + raw HTTP/1.1 engine (`send_raw`) and challenge flows |
+| `xss_cli.py` | standalone CLI injector/verifier for Additional Findings 18 (`preact` `javascript:` absolute-form XSS) |
+| `monika_payload.py` / `monika_assets/` | builds the embedded DDLC Act 3 `monika` XSS example (compressed CG, textbox, fonts, music) |
 | `mascot/Untitled.png` | existing artwork |
+
+## Preact XSS injector CLI
+
+`xss_cli.py` sends the AF-18 absolute-form `javascript:` request target and checks
+whether the response's `preact_info.redir` contains the injected payload. It is an
+authorized-testing helper for a target whose policy selects `algorithm: preact`.
+
+```bash
+cd anubis-suicide
+
+# List built-in payloads
+python3 xss_cli.py --list-examples
+
+# Print the raw request without sending anything
+python3 xss_cli.py --target http://127.0.0.1:8080 --example pwned --dry-run
+
+# Inject a built-in example and verify preact_info.redir
+python3 xss_cli.py --target http://127.0.0.1:8080 --example pwned --path /protected
+
+# DDLC Monika takeover: live hijack of the real preact page -> 50% Just Monika -> reverse -> Act 3 Monika
+python3 xss_cli.py --target http://127.0.0.1:8080 --example monika \
+  --path /protected --save-html /tmp/anubis-monika.html
+
+# Custom payload, Host override, save the challenge HTML for a browser test
+python3 xss_cli.py --target http://127.0.0.1:8080 \
+  --payload "document.body.innerHTML='XSS'" \
+  --path /admin --host allowed.example --save-html /tmp/anubis-xss.html
+```
+
+Built-in examples: `pwned` (body replacement), `title`, `marker` (benign DOM
+dataset flag), `origin`, `cookie`, and `monika`. The `monika` example embeds the
+actual decompiled DDLC Act 3 assets (Monika CG, pink/white
+`textbox_monika.png`, namebox, `ctc.png`, Aller and Riffic fonts, and a looped
+excerpt of the Act 3 `m1` music) under `monika_assets/`; everything is
+base64url-encoded into the `javascript:` URI, so no extra network requests are
+made. In the browser the normal preact Anubis page
+(real title, pensive image, status and footer) appears first; the payload then
+hijacks that live `#app` DOM, changes `#status` to `Calculating...`, injects
+Anubis's own `#progress`/`.bar-inner` bar into the page, and drives it to 50%.
+At 50% the status becomes `Just Monika`; the bar then reverses back down while
+the hash count and rate flip negative. It cuts to a 1:1 Act 3 Monika dialogue
+scene with the 30 CPS typewriter, bouncing `ctc`, and looped Act 3 music
+(autoplay if allowed, otherwise starts on the first click/Space/Enter). Click /
+Space / Enter advances or completes the line; Escape (or clicking after the
+final `Just Monika.` line) fades the music/overlay out and restores the original
+Anubis DOM. Use
+`--save-html` (or replay the response from the site origin) to load the reflected
+challenge page in a browser.
+
+The tool verifies server-side reflection only; loading the saved HTML in a
+browser with a `preact` rule executes the script. Use `--json` for
+machine-readable output (`payload` is summarized when it is large), `--dry-run`
+to inspect the exact HTTP bytes, and `--insecure` only for lab/self-signed
+targets.
+
+> Only use this against systems you own or have written permission to test.
 
 ## Notes
 
+- `af29_store_eviction` is intentionally heavy (10,025 requests per round by
+  default; override with `opts["eviction_count"]` when scripting). The GUI asks
+  for confirmation before any run estimated above 500 requests.
+- `df19_wds_rebuild` targets a developer docs server (`docs/npm start`), not the
+  Anubis Go binary; use its URL/port as the target.
 - Metrics are the measurements recorded in `../docs/anubis-*findings-*.md`,
   `../docs/metadata-dos.md`, and `../docs/anubis-additional-findings-*.md`.
   Real impact depends on whether the target is unpatched, its flags/policy,

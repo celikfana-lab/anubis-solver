@@ -133,9 +133,12 @@ scene with the 30 CPS typewriter, bouncing `ctc`, and looped Act 3 music
 (autoplay if allowed, otherwise starts on the first click/Space/Enter). Click /
 Space / Enter advances or completes the line; Escape (or clicking after the
 final `Just Monika.` line) fades the music/overlay out and restores the original
-Anubis DOM. Use
-`--save-html` (or replay the response from the site origin) to load the reflected
-challenge page in a browser.
+Anubis DOM. Once Monika is done, the payload computes the real `preact` answer
+(`SHA-256(challenge)`), submits `pass-challenge` for the original target path,
+and lets Anubis issue the auth cookie and redirect through to the protected
+page. Use
+`--save-html` (or replay the response from the site origin with its original
+verification cookie) to load the reflected challenge page in a browser.
 
 The tool verifies server-side reflection only; loading the saved HTML in a
 browser with a `preact` rule executes the script. Use `--json` for

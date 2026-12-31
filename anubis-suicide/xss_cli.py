@@ -59,7 +59,8 @@ EXAMPLES: dict[str, tuple[str | None, str]] = {
     "monika": (
         None,
         "Fake Anubis hash progress -> negative countdown -> DDLC Act 3 Monika "
-        "takeover (embedded CG, pink/white textbox, fonts; no network requests).",
+        "takeover (embedded CG, pink/white textbox, fonts, music); when done it "
+        "solves the real preact challenge and continues to the protected page.",
     ),
 }
 

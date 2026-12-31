@@ -344,9 +344,10 @@ class App(tk.Tk):
             except Exception as exc:  # noqa: BLE001
                 t.insert("end", f"(enter a valid URL to preview the request: {exc})\n", "muted")
         elif e["auto"]:
-            t.insert("end", "Flow: first requests a normal challenge page (to obtain a live id / "
-                            "verification cookie), then sends the amplified request(s). "
-                            "See exploits.py for the exact flow.\n", "mono")
+            t.insert("end", e.get("flow_note",
+                     "Flow: first requests a normal challenge page (to obtain a live id / "
+                     "verification cookie), then sends the amplified request(s). "
+                     "See exploits.py for the exact flow.") + "\n", "mono")
         else:
             t.insert("end", "Manual: this finding needs a backend / opt-in flag / solved challenge "
                             "that this tool does not automate. The description and metrics above "
@@ -446,8 +447,10 @@ class App(tk.Tk):
                 self._log(f"\n[manual] {e['name']} — {e['pre']}")
                 continue
             if e["kind"] == "flow":
-                self._log(f"\n[flow]   {e['name']} — requests a challenge page first, then "
-                          f"sends the amplified request(s). Count={opts['count']}")
+                self._log(f"\n[flow]   {e['name']} — "
+                          + e.get("flow_note", "requests a challenge page first, then "
+                                 "sends the amplified request(s).")
+                          + f" Count={opts['count']}")
                 continue
             reqs = ex.build_preview(e, tgt, opts)
             self._log(f"\n[auto]   {e['name']} — {len(reqs)} request(s) per round")
@@ -478,11 +481,13 @@ class App(tk.Tk):
             return
         opts = self._opts()
         count = opts["count"]
-        if count > 5 or opts["concurrency"] > 2:
+        est = ex.estimate(selected, opts)
+        if count > 5 or opts["concurrency"] > 2 or est["total_requests"] > 500:
             if not messagebox.askyesno(
                 "High volume",
-                f"You are about to send up to ~{count} round(s) across {len(selected)} finding(s) "
-                f"with concurrency {opts['concurrency']}. This can take the target offline.\n\n"
+                f"You are about to send ~{est['total_requests']} HTTP request(s) per run "
+                f"({count} round(s) across {len(selected)} finding(s), block size/concurrency "
+                f"{opts['concurrency']}). This can take the target offline.\n\n"
                 "Continue only if this target is yours or you have written authorization."):
                 return
         metrics = None

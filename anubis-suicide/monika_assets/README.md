@@ -18,4 +18,7 @@ These files are taken from the local decompiled DDLC copy at
 
 `monika_payload.py` in the parent directory base64url-encodes the binary files
 and substitutes them into the template.  The resulting payload is embedded in
-the `javascript:` URI, so it runs without any extra requests.
+the `javascript:` URI, so it runs without any extra requests.  After the
+dialogue closes, the payload computes the real `preact` challenge answer from
+the page's `preact_info` JSON and navigates to `pass-challenge` so Anubis sets
+the auth cookie and redirects to the protected path.

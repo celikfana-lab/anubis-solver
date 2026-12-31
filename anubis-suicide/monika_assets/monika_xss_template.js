@@ -23,6 +23,145 @@
   function woff(s) { return 'data:font/woff2;base64,' + dec(s); }
   function aud(s) { return 'data:audio/ogg;base64,' + dec(s); }
 
+  function sha256(text) {
+    function rr(x, n) { return (x >>> n) | (x << (32 - n)); }
+    var K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ];
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var bytes = [];
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charCodeAt(i);
+      if (c < 0x80) {
+        bytes.push(c);
+      } else if (c < 0x800) {
+        bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      } else {
+        bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+    }
+    var bitLen = bytes.length * 8;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    var hi = Math.floor(bitLen / 0x100000000);
+    var lo = bitLen >>> 0;
+    bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255,
+               (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+    var w = new Array(64);
+    for (var off = 0; off < bytes.length; off += 64) {
+      for (var j = 0; j < 16; j++) {
+        w[j] = ((bytes[off + j * 4] << 24) | (bytes[off + j * 4 + 1] << 16)
+              | (bytes[off + j * 4 + 2] << 8) | bytes[off + j * 4 + 3]) | 0;
+      }
+      for (var j = 16; j < 64; j++) {
+        var s0 = rr(w[j - 15], 7) ^ rr(w[j - 15], 18) ^ (w[j - 15] >>> 3);
+        var s1 = rr(w[j - 2], 17) ^ rr(w[j - 2], 19) ^ (w[j - 2] >>> 10);
+        w[j] = (w[j - 16] + s0 + w[j - 7] + s1) | 0;
+      }
+      var a = H[0], b = H[1], c = H[2], d = H[3];
+      var e = H[4], f = H[5], g = H[6], h = H[7];
+      for (var j = 0; j < 64; j++) {
+        var S1 = rr(e, 6) ^ rr(e, 11) ^ rr(e, 25);
+        var ch = (e & f) ^ ((~e) & g);
+        var t1 = (h + S1 + ch + K[j] + w[j]) | 0;
+        var S0 = rr(a, 2) ^ rr(a, 13) ^ rr(a, 22);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var t2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0;
+        d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0;
+      H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0;
+      H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    var out = '';
+    for (var j = 0; j < 8; j++) out += ('00000000' + (H[j] >>> 0).toString(16)).slice(-8);
+    return out;
+  }
+
+  function challengePassInfo() {
+    var el = document.getElementById('preact_info');
+    if (!el) return null;
+    var info;
+    try { info = JSON.parse(el.textContent || el.innerText || ''); } catch (e) { return null; }
+    if (!info || !info.challenge || !info.redir) return null;
+    var redir = String(info.redir);
+    var id = '';
+    var nested = '';
+    var passBase = '';
+    try {
+      var u = new URL(redir, window.location.href);
+      id = u.searchParams.get('id') || '';
+      nested = u.searchParams.get('redir') || '';
+      var marker = '/.within.website/';
+      var idx = (u.pathname || '').indexOf(marker);
+      if (idx > 0) passBase = u.pathname.slice(0, idx);
+    } catch (e) {}
+    if (!id) {
+      var im = /[?&]id=([0-9a-fA-F-]{36})/.exec(redir);
+      if (im) id = im[1];
+    }
+    if (!nested) {
+      var rm = /[?&]redir=([^&#]*)/.exec(redir);
+      if (rm) {
+        try { nested = decodeURIComponent(rm[1]); } catch (e) { nested = rm[1]; }
+      }
+    }
+    var target = '/';
+    if (nested) {
+      var at = nested.lastIndexOf('@');
+      if (at >= 0) {
+        var slash = nested.indexOf('/', at + 1);
+        if (slash >= 0) {
+          var candidate = nested.slice(slash);
+          if (candidate.charAt(0) === '/' && candidate.indexOf('/.within.website/') !== 0) {
+            target = candidate;
+          }
+        }
+      }
+    }
+    return {
+      id: id,
+      result: sha256(String(info.challenge)),
+      target: target,
+      passBase: passBase,
+      difficulty: Number(info.difficulty) || 0
+    };
+  }
+
+  var passTimer = 0;
+  function passRealChallenge() {
+    if (passTimer) return;
+    var info = challengePassInfo();
+    if (!info || !info.id) return;
+    var wait = 0;
+    try {
+      var ce = document.getElementById('anubis_challenge');
+      if (ce) {
+        var parsed = JSON.parse(ce.textContent || ce.innerText || '');
+        var issued = Date.parse(((parsed || {}).challenge || {}).issuedAt || '');
+        if (!isNaN(issued)) {
+          wait = issued + info.difficulty * 80 - Date.now() + 150;
+        }
+      }
+    } catch (e) {}
+    if (wait < 0) wait = 0;
+    passTimer = setTimeout(function () {
+      var q = '?id=' + encodeURIComponent(info.id)
+        + '&result=' + encodeURIComponent(info.result)
+        + '&redir=' + encodeURIComponent(info.target);
+      window.location.href = info.passBase + '/.within.website/x/cmd/anubis/api/pass-challenge' + q;
+    }, wait);
+  }
+
   var css = ''
     + '@font-face{font-family:AMAller;src:url(' + woff(A.f1) + ') format("woff2");font-weight:normal;font-style:normal;font-display:block;}'
     + '@font-face{font-family:AMRiffic;src:url(' + woff(A.f2) + ') format("woff2");font-weight:normal;font-style:normal;font-display:block;}'
@@ -379,6 +518,8 @@
         if (host.parentNode) host.parentNode.removeChild(host);
       }, 520);
     }
+    // Monika is done: submit the real preact answer and follow Anubis through.
+    setTimeout(passRealChallenge, 560);
   }
 
   function advance() {

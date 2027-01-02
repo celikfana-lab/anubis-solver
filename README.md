@@ -793,6 +793,12 @@ src/dna/                   SHA-256 as a DNA strand-displacement threshold
                            domains, executed in silico by `simdna` with a
                            64-lane Anubis search; ideal threshold semantics,
                            verified against hashlib; see src/dna/README.md
+src/css/                   SHA-256 computed by the browser style engine: a
+                           pure HTML/CSS page (no JavaScript) with 64 nested
+                           round elements, registered boolean custom
+                           properties and 16-bit limbs; 8-byte message edited
+                           with bit checkboxes, verified in Chrome against
+                           hashlib; see src/css/README.md
 src/python/                the solver as raw CPython 3.15 bytecode: a
                            sourceless `anubis315.pyc` hand-assembled by
                            `asm315.py` (opcodes + inline caches, no solver .py),
